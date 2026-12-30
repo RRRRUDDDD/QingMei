@@ -123,7 +123,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
                 children: [
                   QingMeiPageHeader(
                     title: '我的课程',
-                    subtitle: '${biz.displayName}精品课程与公开课 · 共 $_total 门课程',
+                    subtitle: _total > 0 ? '共 $_total 门' : null,
                     icon: Icons.play_circle_rounded,
                     actions: [
                       OutlinedButton.icon(
@@ -132,7 +132,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
                         label: const Text('观看历史'),
                       ),
                       IconButton.outlined(
-                        tooltip: '刷新课程列表',
+                        tooltip: '刷新',
                         onPressed: _loading ? null : () => _loadCourses(reset: true),
                         icon: const Icon(Icons.refresh_rounded, size: 19),
                       ),
@@ -172,7 +172,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载课程列表...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null && _courses.isEmpty)
             SliverFillRemaining(
@@ -187,10 +187,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
               hasScrollBody: false,
               child: QingMeiEmptyView(
                 icon: Icons.ondemand_video_rounded,
-                title: '当前分类暂无课程',
-                subtitle: _tab == CourseFilterTab.open
-                    ? '当前考种暂无公开课，可稍后刷新查看。'
-                    : '您可以切换“公开课”浏览免费试听课程，或确认已登录购课账号。',
+                title: '暂无课程',
                 action: _tab != CourseFilterTab.open
                     ? FilledButton.tonalIcon(
                         onPressed: () {
@@ -198,7 +195,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
                           _loadCourses(reset: true);
                         },
                         icon: const Icon(Icons.explore_outlined, size: 18),
-                        label: const Text('浏览公开课'),
+                        label: const Text('看公开课'),
                       )
                     : null,
               ),
@@ -261,7 +258,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
                                       child: CircularProgressIndicator(strokeWidth: 2),
                                     )
                                   : const Icon(Icons.expand_more_rounded, size: 19),
-                              label: Text(_loadingMore ? '正在加载更多...' : '加载更多'),
+                              label: Text(_loadingMore ? '加载中...' : '加载更多'),
                             ),
                           ),
                         ],

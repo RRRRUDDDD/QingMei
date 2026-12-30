@@ -368,8 +368,16 @@ class QingMeiApi {
         'is_sub_video': isSubVideo,
       })));
 
-  Future<List<LessonWareItem>> courseLessonWares(String lessonId) async {
-    final raw = await transport.invoke('course_lesson_wares', {'lesson_id': lessonId});
+  Future<List<LessonWareItem>> courseLessonWares(
+    String lessonId, {
+    String? productId,
+    String? skuId,
+  }) async {
+    final raw = await transport.invoke('course_lesson_wares', {
+      'lesson_id': lessonId,
+      if (productId != null && productId.isNotEmpty) 'product_id': productId,
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+    });
     return _asMapList(raw).map(LessonWareItem.fromJson).toList();
   }
 
@@ -383,9 +391,18 @@ class QingMeiApi {
         'file_id': fileId,
       })));
 
-  Future<List<AfterClassExerciseItem>> courseAfterClassExercises(String lessonId) async {
-    final raw = await transport
-        .invoke('course_after_class_exercises', {'lesson_id': lessonId});
+  Future<List<AfterClassExerciseItem>> courseAfterClassExercises(
+    String lessonId, {
+    String? productId,
+    String? videoId,
+    bool isSubVideo = false,
+  }) async {
+    final raw = await transport.invoke('course_after_class_exercises', {
+      'lesson_id': lessonId,
+      if (productId != null && productId.isNotEmpty) 'product_id': productId,
+      if (videoId != null && videoId.isNotEmpty) 'video_id': videoId,
+      'is_sub_video': isSubVideo,
+    });
     return _asMapList(raw).map(AfterClassExerciseItem.fromJson).toList();
   }
 

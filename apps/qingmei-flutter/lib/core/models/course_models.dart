@@ -263,6 +263,16 @@ class CoursePackageDetail {
       );
 }
 
+bool _flexBool(dynamic v) {
+  if (v is bool) return v;
+  if (v is num) return v != 0;
+  if (v is String) {
+    final s = v.trim().toLowerCase();
+    return s == '1' || s == 'true' || s == 'yes';
+  }
+  return false;
+}
+
 class WaterMarkDto {
   const WaterMarkDto({
     this.waterSelfMark = false,
@@ -285,12 +295,12 @@ class WaterMarkDto {
   final int? fontSize;
 
   factory WaterMarkDto.fromJson(Map<String, dynamic> json) => WaterMarkDto(
-        waterSelfMark: json['waterSelfMark'] as bool? ?? false,
-        waterThirdMark: json['waterThirdMark'] as bool? ?? false,
-        text: json['text'] as String?,
-        phone: json['phone'] as String?,
+        waterSelfMark: _flexBool(json['waterSelfMark']),
+        waterThirdMark: _flexBool(json['waterThirdMark']),
+        text: json['text']?.toString(),
+        phone: json['phone']?.toString(),
         userId: json['userId']?.toString(),
-        color: json['color'] as String?,
+        color: json['color']?.toString(),
         opacity: (json['opacity'] as num?)?.toDouble(),
         fontSize: (json['fontSize'] as num?)?.toInt(),
       );
@@ -334,7 +344,9 @@ class LessonPlayInfo {
     this.durationSecs = 0,
     this.hasBuy = false,
     this.audition = false,
+    this.saleModel = 0,
     this.supportsAudioOnly = false,
+    this.videoMark = 0,
   });
 
   final String lessonId;
@@ -352,7 +364,9 @@ class LessonPlayInfo {
   final int durationSecs;
   final bool hasBuy;
   final bool audition;
+  final int saleModel;
   final bool supportsAudioOnly;
+  final int videoMark;
 
   bool get isDirectStream =>
       (playUrl != null && playUrl!.trim().isNotEmpty) ||
@@ -369,19 +383,21 @@ class LessonPlayInfo {
         videoSign: json['videoSign'] is Map
             ? TencentVodSign.fromJson(Map<String, dynamic>.from(json['videoSign'] as Map))
             : null,
-        psign: json['psign'] as String?,
-        audioPsign: json['audioPsign'] as String?,
-        licenseUrl: json['licenseUrl'] as String?,
-        playUrl: json['playUrl'] as String?,
-        audioUrl: json['audioUrl'] as String?,
+        psign: json['psign']?.toString(),
+        audioPsign: json['audioPsign']?.toString(),
+        licenseUrl: json['licenseUrl']?.toString(),
+        playUrl: json['playUrl']?.toString(),
+        audioUrl: json['audioUrl']?.toString(),
         waterMarkDto: json['waterMarkDto'] is Map
             ? WaterMarkDto.fromJson(Map<String, dynamic>.from(json['waterMarkDto'] as Map))
             : null,
         lastPlayPosition: (json['lastPlayPosition'] as num?)?.toInt() ?? 0,
         durationSecs: (json['durationSecs'] as num?)?.toInt() ?? 0,
-        hasBuy: json['hasBuy'] as bool? ?? false,
-        audition: json['audition'] as bool? ?? false,
-        supportsAudioOnly: json['supportsAudioOnly'] as bool? ?? false,
+        hasBuy: _flexBool(json['hasBuy']),
+        audition: _flexBool(json['audition']),
+        saleModel: (json['saleModel'] as num?)?.toInt() ?? 0,
+        supportsAudioOnly: _flexBool(json['supportsAudioOnly']),
+        videoMark: (json['videoMark'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -394,6 +410,8 @@ class LessonWareItem {
     this.fileType,
     this.fileSizeBytes,
     this.localCachedPath,
+    this.productId,
+    this.skuId,
   });
 
   final String id;
@@ -403,6 +421,8 @@ class LessonWareItem {
   final String? fileType;
   final int? fileSizeBytes;
   final String? localCachedPath;
+  final String? productId;
+  final String? skuId;
 
   factory LessonWareItem.fromJson(Map<String, dynamic> json) => LessonWareItem(
         id: json['id']?.toString() ?? '',
@@ -412,6 +432,8 @@ class LessonWareItem {
         fileType: json['fileType'] as String?,
         fileSizeBytes: (json['fileSizeBytes'] as num?)?.toInt(),
         localCachedPath: json['localCachedPath'] as String?,
+        productId: json['productId']?.toString(),
+        skuId: json['skuId']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -422,6 +444,8 @@ class LessonWareItem {
         'fileType': fileType,
         'fileSizeBytes': fileSizeBytes,
         'localCachedPath': localCachedPath,
+        'productId': productId,
+        'skuId': skuId,
       };
 }
 
@@ -482,6 +506,8 @@ class AfterClassExerciseItem {
     this.questionCount = 0,
     this.doneCount = 0,
     this.accuracy,
+    this.questionTypeId,
+    this.answerId,
   });
 
   final String exerciseId;
@@ -491,6 +517,8 @@ class AfterClassExerciseItem {
   final int questionCount;
   final int doneCount;
   final double? accuracy;
+  final String? questionTypeId;
+  final String? answerId;
 
   factory AfterClassExerciseItem.fromJson(Map<String, dynamic> json) =>
       AfterClassExerciseItem(
@@ -501,6 +529,8 @@ class AfterClassExerciseItem {
         questionCount: (json['questionCount'] as num?)?.toInt() ?? 0,
         doneCount: (json['doneCount'] as num?)?.toInt() ?? 0,
         accuracy: (json['accuracy'] as num?)?.toDouble(),
+        questionTypeId: json['questionTypeId']?.toString(),
+        answerId: json['answerId']?.toString(),
       );
 }
 

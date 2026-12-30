@@ -44,6 +44,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
 
   late String _activeLessonId;
   String? _activeLessonTitle;
+  String? _resolvedSpecId;
 
   LessonPlayInfo? _playInfo;
   bool _loadingPlay = true;
@@ -54,21 +55,26 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
 
   AiVideoSummary? _aiSummary;
   bool _loadingAi = false;
+  Object? _aiError;
 
   CourseNoteItem? _noteItem;
   bool _loadingNote = false;
   bool _savingNote = false;
+  Object? _noteError;
 
   List<LessonWareItem> _wares = const [];
   bool _loadingWares = false;
+  Object? _waresError;
   final Set<String> _downloadingWareIds = <String>{};
 
   List<AfterClassExerciseItem> _exercises = const [];
   bool _loadingExercises = false;
+  Object? _exercisesError;
 
   RankPeriod _rankPeriod = RankPeriod.daily;
   CourseDurationRankBoard? _rankBoard;
   bool _loadingRank = false;
+  Object? _rankError;
 
   int _currentPositionSecs = 0;
 
@@ -77,12 +83,20 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
           ? widget.courseId!
           : widget.packageId;
 
+  String? get _effectiveSpecId =>
+      (_resolvedSpecId != null && _resolvedSpecId!.isNotEmpty)
+          ? _resolvedSpecId
+          : (widget.specId != null && widget.specId!.isNotEmpty
+              ? widget.specId
+              : null);
+
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 5, vsync: this);
     _activeLessonId = widget.lessonId;
     _activeLessonTitle = widget.lessonTitle;
+    _resolvedSpecId = widget.specId;
     _loadCatalog();
     _loadRank();
     _loadLessonBundle(_activeLessonId);
@@ -95,26 +109,46 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     super.dispose();
   }
 
+  CourseLessonNode? _findLessonInCatalog(
+      List<CourseChapterNode> nodes, String lessonId) {
+    for (final ch in nodes) {
+      for (final lesson in ch.lessons) {
+        if (lesson.lessonId == lessonId) return lesson;
+      }
+      final nested = _findLessonInCatalog(ch.children, lessonId);
+      if (nested != null) return nested;
+    }
+    return null;
+  }
+
   Future<void> _loadCatalog() async {
     setState(() => _loadingCatalog = true);
     try {
       final api = ref.read(qingMeiApiProvider);
       final detail = await api.coursePackageDetail(
         widget.packageId,
-        skuId: widget.specId,
+        skuId: _effectiveSpecId,
       );
+      final hadSpec = _effectiveSpecId != null;
+      final nextSpec =
+          (detail.skuId != null && detail.skuId!.isNotEmpty) ? detail.skuId : _resolvedSpecId;
       var chapters = detail.chapters;
       if (chapters.isEmpty) {
         chapters = await api.courseMainVideos(
           widget.packageId,
-          skuId: detail.skuId ?? widget.specId,
+          skuId: nextSpec,
         );
       }
       if (!mounted) return;
       setState(() {
         _chapters = chapters;
+        _resolvedSpecId = nextSpec;
         _loadingCatalog = false;
       });
+      if (!hadSpec && nextSpec != null && nextSpec.isNotEmpty) {
+        _loadRank();
+        _loadNote(_activeLessonId);
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _loadingCatalog = false);
@@ -126,19 +160,33 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       _activeLessonId = lessonId;
       _loadingPlay = true;
       _playError = null;
+      _playInfo = null;
       _aiSummary = null;
+      _aiError = null;
       _wares = const [];
+      _waresError = null;
       _exercises = const [];
+      _exercisesError = null;
+      _noteError = null;
     });
 
     final api = ref.read(qingMeiApiProvider);
+    final catalogLesson = _findLessonInCatalog(_chapters, lessonId);
+    String? resolvedVideoId = catalogLesson?.fileId ?? catalogLesson?.videoId;
+    bool isSubVideo = false;
 
-    // Load play info first (so fileId is available for AI summary)
+    // Kick off wares & note immediately (independent of play info)
+    final independentTasks = Future.wait([
+      _loadNote(lessonId),
+      _loadWares(lessonId),
+    ]);
+
+    // Load play info first so decrypted fileId & videoMark are available for AI summary & exercises
     try {
       final info = await api.courseLessonPlayInfo(
         lessonId,
-        productId: widget.packageId,
-        skuId: widget.specId,
+        productId: _effectiveCourseId,
+        skuId: _effectiveSpecId,
       );
       if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
@@ -150,8 +198,9 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       });
 
       if (info.fileId != null && info.fileId!.isNotEmpty) {
-        _loadAiSummary(info.fileId!);
+        resolvedVideoId = info.fileId;
       }
+      isSubVideo = info.videoMark == 1;
     } catch (e) {
       if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
@@ -160,16 +209,24 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       });
     }
 
-    // Load secondary study panels in parallel
+    // Load AI summary & after-class exercises using the resolved videoId & videoMark
     await Future.wait([
-      _loadNote(lessonId),
-      _loadWares(lessonId),
-      _loadExercises(lessonId),
+      independentTasks,
+      if (resolvedVideoId != null && resolvedVideoId.isNotEmpty)
+        _loadAiSummary(resolvedVideoId),
+      _loadExercises(
+        lessonId,
+        videoId: resolvedVideoId,
+        isSubVideo: isSubVideo,
+      ),
     ]);
   }
 
   Future<void> _loadAiSummary(String fileId) async {
-    setState(() => _loadingAi = true);
+    setState(() {
+      _loadingAi = true;
+      _aiError = null;
+    });
     try {
       final summary = await ref.read(qingMeiApiProvider).courseAiSummary(fileId);
       if (!mounted) return;
@@ -177,19 +234,25 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         _aiSummary = summary;
         _loadingAi = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
-      setState(() => _loadingAi = false);
+      setState(() {
+        _aiError = e;
+        _loadingAi = false;
+      });
     }
   }
 
   Future<void> _loadNote(String lessonId) async {
-    setState(() => _loadingNote = true);
+    setState(() {
+      _loadingNote = true;
+      _noteError = null;
+    });
     try {
       final note = await ref.read(qingMeiApiProvider).courseGetNote(
             _effectiveCourseId,
             lessonId,
-            specId: widget.specId,
+            specId: _effectiveSpecId,
           );
       if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
@@ -197,16 +260,19 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         _noteController.text = note?.content ?? '';
         _loadingNote = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || _activeLessonId != lessonId) return;
-      setState(() => _loadingNote = false);
+      setState(() {
+        _noteError = e;
+        _loadingNote = false;
+      });
     }
   }
 
   Future<void> _saveNote() async {
     final content = _noteController.text.trim();
     if (content.isEmpty) {
-      showQingMeiSnackBar(context, '请先输入随堂笔记内容', isError: true);
+      showQingMeiSnackBar(context, '请输入笔记内容', isError: true);
       return;
     }
     setState(() => _savingNote = true);
@@ -215,7 +281,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
             SaveCourseNoteRequest(
               noteId: _noteItem?.id,
               courseId: _effectiveCourseId,
-              specId: widget.specId,
+              specId: _effectiveSpecId,
               lessonId: _activeLessonId,
               videoPositionSecs: _playerController.currentPositionSecs,
               content: content,
@@ -226,11 +292,11 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         _noteItem = saved;
         _savingNote = false;
       });
-      showQingMeiSnackBar(context, '随堂笔记已保存');
+      showQingMeiSnackBar(context, '笔记已保存');
     } catch (e) {
       if (!mounted) return;
       setState(() => _savingNote = false);
-      showQingMeiSnackBar(context, '保存笔记失败：$e', isError: true);
+      showQingMeiSnackBar(context, '保存失败：$e', isError: true);
     }
   }
 
@@ -248,17 +314,27 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   }
 
   Future<void> _loadWares(String lessonId) async {
-    setState(() => _loadingWares = true);
+    setState(() {
+      _loadingWares = true;
+      _waresError = null;
+    });
     try {
-      final list = await ref.read(qingMeiApiProvider).courseLessonWares(lessonId);
+      final list = await ref.read(qingMeiApiProvider).courseLessonWares(
+            lessonId,
+            productId: _effectiveCourseId,
+            skuId: _effectiveSpecId,
+          );
       if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
         _wares = list;
         _loadingWares = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || _activeLessonId != lessonId) return;
-      setState(() => _loadingWares = false);
+      setState(() {
+        _waresError = e;
+        _loadingWares = false;
+      });
     }
   }
 
@@ -279,14 +355,14 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       if (localPath != null && localPath.isNotEmpty) {
         final res = await OpenFilex.open(localPath);
         if (mounted && res.type != ResultType.done) {
-          showQingMeiSnackBar(context, '讲义已缓存，打开状态：${res.message}');
+          showQingMeiSnackBar(context, '打开讲义失败：${res.message}', isError: true);
         }
       } else if (mounted) {
-        showQingMeiSnackBar(context, '讲义未返回本地路径', isError: true);
+        showQingMeiSnackBar(context, '无法获取讲义文件', isError: true);
       }
     } catch (e) {
       if (mounted) {
-        showQingMeiSnackBar(context, '下载或打开讲义失败：$e', isError: true);
+        showQingMeiSnackBar(context, '讲义打开失败：$e', isError: true);
       }
     } finally {
       if (mounted) {
@@ -295,28 +371,45 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     }
   }
 
-  Future<void> _loadExercises(String lessonId) async {
-    setState(() => _loadingExercises = true);
+  Future<void> _loadExercises(
+    String lessonId, {
+    String? videoId,
+    bool isSubVideo = false,
+  }) async {
+    setState(() {
+      _loadingExercises = true;
+      _exercisesError = null;
+    });
     try {
-      final list =
-          await ref.read(qingMeiApiProvider).courseAfterClassExercises(lessonId);
+      final list = await ref.read(qingMeiApiProvider).courseAfterClassExercises(
+            lessonId,
+            productId: _effectiveCourseId,
+            videoId: videoId,
+            isSubVideo: isSubVideo,
+          );
       if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
         _exercises = list;
         _loadingExercises = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || _activeLessonId != lessonId) return;
-      setState(() => _loadingExercises = false);
+      setState(() {
+        _exercisesError = e;
+        _loadingExercises = false;
+      });
     }
   }
 
   Future<void> _loadRank() async {
-    setState(() => _loadingRank = true);
+    setState(() {
+      _loadingRank = true;
+      _rankError = null;
+    });
     try {
       final board = await ref.read(qingMeiApiProvider).coursePlayRank(
             _effectiveCourseId,
-            specId: widget.specId,
+            specId: _effectiveSpecId,
             period: _rankPeriod,
           );
       if (!mounted) return;
@@ -324,9 +417,12 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         _rankBoard = board;
         _loadingRank = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
-      setState(() => _loadingRank = false);
+      setState(() {
+        _rankError = e;
+        _loadingRank = false;
+      });
     }
   }
 
@@ -356,7 +452,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
           child: Row(
             children: [
               IconButton.outlined(
-                tooltip: '返回课程目录',
+                tooltip: '返回',
                 visualDensity: VisualDensity.compact,
                 onPressed: _goBack,
                 icon: const Icon(Icons.arrow_back_rounded, size: 19),
@@ -369,7 +465,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                     Text(
                       _activeLessonTitle?.isNotEmpty == true
                           ? _activeLessonTitle!
-                          : '课时学习室',
+                          : '课时播放',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context)
@@ -378,7 +474,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      '当前进度 ${formatDurationSecs(_currentPositionSecs)}'
+                      '${formatDurationSecs(_currentPositionSecs)}'
                       '${_playInfo != null && _playInfo!.durationSecs > 0 ? ' / ${formatDurationSecs(_playInfo!.durationSecs)}' : ''}',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                             color: cs.onSurfaceVariant,
@@ -389,7 +485,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                 ),
               ),
               IconButton.outlined(
-                tooltip: '刷新课时数据',
+                tooltip: '刷新',
                 visualDensity: VisualDensity.compact,
                 onPressed: () => _loadLessonBundle(_activeLessonId),
                 icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -489,7 +585,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
               children: [
                 CircularProgressIndicator(strokeWidth: 2.2),
                 SizedBox(height: 12),
-                Text('正在获取视频播放凭证...'),
+                Text('正在加载视频...'),
               ],
             ),
           ),
@@ -500,7 +596,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     if (_playError != null || _playInfo == null) {
       return QingMeiSectionCard(
         child: QingMeiErrorView(
-          error: _playError ?? '未获取到播放信息',
+          error: _playError ?? '无法获取播放地址',
           onRetry: () => _loadLessonBundle(_activeLessonId),
         ),
       );
@@ -556,13 +652,13 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                   if (info.hasBuy)
                     Chip(
                       avatar: Icon(Icons.verified_rounded, size: 15, color: ext.success),
-                      label: const Text('已购正式课', style: TextStyle(fontSize: 11.5)),
+                      label: const Text('已购', style: TextStyle(fontSize: 11.5)),
                       visualDensity: VisualDensity.compact,
                     )
                   else if (info.audition)
                     Chip(
                       avatar: Icon(Icons.visibility_outlined, size: 15, color: cs.primary),
-                      label: const Text('免费试听', style: TextStyle(fontSize: 11.5)),
+                      label: const Text('试听', style: TextStyle(fontSize: 11.5)),
                       visualDensity: VisualDensity.compact,
                     ),
                   if (info.durationSecs > 0)
@@ -598,7 +694,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
               Icon(Icons.fact_check_outlined, size: 18, color: cs.primary),
               const SizedBox(width: 8),
               Text(
-                '随堂课后练习',
+                '课后练习',
                 style: Theme.of(context)
                     .textTheme
                     .titleSmall
@@ -607,7 +703,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
               const Spacer(),
               if (_exercises.isNotEmpty)
                 Text(
-                  '${_exercises.length} 套练习',
+                  '${_exercises.length} 套',
                   style: Theme.of(context)
                       .textTheme
                       .labelSmall
@@ -618,9 +714,31 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
           const SizedBox(height: 12),
           if (_loadingExercises)
             const LinearProgressIndicator(minHeight: 3)
+          else if (_exercisesError != null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '加载课后练习失败：$_exercisesError',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: cs.error),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _loadExercises(
+                    _activeLessonId,
+                    videoId: _playInfo?.fileId,
+                    isSubVideo: _playInfo?.videoMark == 1,
+                  ),
+                  child: const Text('重试'),
+                ),
+              ],
+            )
           else if (_exercises.isEmpty)
             Text(
-              '本讲暂无配套课后练习。',
+              '暂无课后练习',
               style: Theme.of(context)
                   .textTheme
                   .bodySmall
@@ -637,12 +755,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                       borderRadius: BorderRadius.circular(14),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(14),
-                        onTap: () {
-                          final pid = Uri.encodeComponent(
-                              ex.paperId.isNotEmpty ? ex.paperId : ex.exerciseId);
-                          final t = Uri.encodeComponent(ex.title);
-                          context.push('/exercise/$pid?title=$t');
-                        },
+                        onTap: () => _openAfterClassExercise(context, ex),
                         child: Container(
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
@@ -664,8 +777,10 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      '已做 ${ex.doneCount}/${ex.questionCount} 题'
-                                      '${ex.accuracy != null ? ' · 正确率 ${ex.accuracy!.toStringAsFixed(0)}%' : ''}',
+                                      ex.questionCount > 0
+                                          ? '已做 ${ex.doneCount}/${ex.questionCount} 题'
+                                              '${ex.accuracy != null ? ' · 正确率 ${ex.accuracy!.toStringAsFixed(0)}%' : ''}'
+                                          : '随堂巩固练习',
                                       style: TextStyle(
                                         fontSize: 12,
                                         color: cs.onSurfaceVariant,
@@ -675,13 +790,8 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                                 ),
                               ),
                               FilledButton.tonal(
-                                onPressed: () {
-                                  final pid = Uri.encodeComponent(ex.paperId.isNotEmpty
-                                      ? ex.paperId
-                                      : ex.exerciseId);
-                                  final t = Uri.encodeComponent(ex.title);
-                                  context.push('/exercise/$pid?title=$t');
-                                },
+                                onPressed: () =>
+                                    _openAfterClassExercise(context, ex),
                                 style: FilledButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
                                 ),
@@ -718,8 +828,8 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
             tabs: const [
               Tab(text: '目录'),
               Tab(text: 'AI 重点'),
-              Tab(text: '随堂笔记'),
-              Tab(text: '讲义 PDF'),
+              Tab(text: '笔记'),
+              Tab(text: '讲义'),
               Tab(text: '播放榜'),
             ],
           ),
@@ -752,7 +862,6 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       return const QingMeiEmptyView(
         icon: Icons.toc_rounded,
         title: '暂无目录',
-        subtitle: '当前课程包未返回章节列表。',
       );
     }
 
@@ -874,6 +983,21 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     );
   }
 
+  void _openAfterClassExercise(
+      BuildContext context, AfterClassExerciseItem ex) {
+    final pid = Uri.encodeComponent(
+        ex.paperId.isNotEmpty ? ex.paperId : ex.exerciseId);
+    final query = <String, String>{
+      'title': ex.title,
+      'kindId': '1',
+      if (ex.questionTypeId != null && ex.questionTypeId!.isNotEmpty)
+        'questionTypeId': ex.questionTypeId!,
+      if (ex.answerId != null && ex.answerId!.isNotEmpty)
+        'recordId': ex.answerId!,
+    };
+    context.push('/exercise/$pid?${Uri(queryParameters: query).query}');
+  }
+
   Widget _buildAiSummaryTab(
     BuildContext context,
     ColorScheme cs,
@@ -882,6 +1006,15 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     if (_loadingAi) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
+    if (_aiError != null) {
+      final fid = _playInfo?.fileId;
+      return QingMeiErrorView(
+        error: _aiError!,
+        onRetry: fid != null && fid.isNotEmpty
+            ? () => _loadAiSummary(fid)
+            : () => _loadLessonBundle(_activeLessonId),
+      );
+    }
     final summary = _aiSummary;
     if (summary == null ||
         ((summary.summaryText?.isEmpty ?? true) &&
@@ -889,8 +1022,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
             summary.knowledgeNodes.isEmpty)) {
       return const QingMeiEmptyView(
         icon: Icons.auto_awesome_outlined,
-        title: '暂无 AI 重点提炼',
-        subtitle: '当前视频尚未生成 AI 知识节点或未携带腾讯云 fileId。',
+        title: '暂无 AI 重点',
       );
     }
 
@@ -913,7 +1045,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                     Icon(Icons.auto_awesome_rounded, size: 16, color: cs.primary),
                     const SizedBox(width: 6),
                     const Text(
-                      '本讲核心摘要',
+                      '摘要',
                       style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                     ),
                   ],
@@ -930,7 +1062,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         ],
         if (summary.knowledgeNodes.isNotEmpty) ...[
           Text(
-            '点击时间戳直达视频节点（${summary.knowledgeNodes.length} 个考点）',
+            '考点定位（${summary.knowledgeNodes.length}）',
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
@@ -951,7 +1083,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                     if (context.mounted) {
                       showQingMeiSnackBar(
                         context,
-                        '已跳转至 ${formatDurationSecs(node.startSecs)} · ${node.title}',
+                        '已跳转至 ${formatDurationSecs(node.startSecs)}',
                       );
                     }
                   },
@@ -1068,7 +1200,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                 onPressed: _insertTimestampToNote,
                 icon: const Icon(Icons.more_time_rounded, size: 17),
                 label: Text(
-                  '插入当前时间戳 (${formatDurationSecs(_currentPositionSecs)})',
+                  '插入时间 ${formatDurationSecs(_currentPositionSecs)}',
                 ),
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -1086,13 +1218,30 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                         ),
                       )
                     : const Icon(Icons.save_outlined, size: 17),
-                label: Text(_savingNote ? '保存中...' : '保存笔记'),
+                label: Text(_savingNote ? '保存中...' : '保存'),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
               ),
             ],
           ),
+          if (_noteError != null) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '拉取云端笔记失败：$_noteError',
+                    style: TextStyle(fontSize: 11.5, color: cs.error),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _loadNote(_activeLessonId),
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ],
           if (_noteItem != null && _noteItem!.updatedAt.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
@@ -1108,7 +1257,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
               expands: true,
               textAlignVertical: TextAlignVertical.top,
               decoration: InputDecoration(
-                hintText: '在此记录随堂法条要点、易混对比或老师口诀...\n点击上方按钮可一键插入当前视频播放时间戳。',
+                hintText: '记录本讲笔记...',
                 fillColor: ext.surfacePaper,
                 alignLabelWithHint: true,
               ),
@@ -1127,11 +1276,16 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     if (_loadingWares) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
+    if (_waresError != null) {
+      return QingMeiErrorView(
+        error: _waresError!,
+        onRetry: () => _loadWares(_activeLessonId),
+      );
+    }
     if (_wares.isEmpty) {
       return const QingMeiEmptyView(
         icon: Icons.picture_as_pdf_outlined,
-        title: '本讲暂无配套讲义',
-        subtitle: '当前课时未关联 PDF 讲义或课件资料。',
+        title: '暂无讲义',
       );
     }
 
@@ -1188,7 +1342,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                           ware.fileType!.toUpperCase(),
                         if (ware.fileSizeBytes != null && ware.fileSizeBytes! > 0)
                           formatBytes(ware.fileSizeBytes!),
-                        if (isCached) '已缓存本地',
+                        if (isCached) '已缓存',
                       ].join(' · '),
                       style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
                     ),
@@ -1208,7 +1362,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                         isCached ? Icons.open_in_new_rounded : Icons.download_rounded,
                         size: 16,
                       ),
-                label: Text(isCached ? '打开' : '缓存'),
+                label: Text(isCached ? '打开' : '下载'),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1273,7 +1427,9 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '我的排名：第 ${board!.myRank!.rank} 名 · ${board.myRank!.nickname}',
+                      board!.myRank!.rank > 0
+                          ? '第 ${board.myRank!.rank} 名 · ${board.myRank!.nickname}'
+                          : '未上榜${board.myRank!.nickname.isNotEmpty ? ' · ${board.myRank!.nickname}' : ''}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1299,11 +1455,15 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         Expanded(
           child: _loadingRank
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-              : (board == null || board.entries.isEmpty)
+              : _rankError != null
+                  ? QingMeiErrorView(
+                      error: _rankError!,
+                      onRetry: _loadRank,
+                    )
+                  : (board == null || board.entries.isEmpty)
                   ? const QingMeiEmptyView(
                       icon: Icons.leaderboard_outlined,
-                      title: '暂无播放排行数据',
-                      subtitle: '切换日榜、周榜、月榜或总榜查看更多学习榜单。',
+                      title: '暂无排行数据',
                     )
                   : ListView.separated(
                       padding: const EdgeInsets.fromLTRB(12, 4, 12, 14),

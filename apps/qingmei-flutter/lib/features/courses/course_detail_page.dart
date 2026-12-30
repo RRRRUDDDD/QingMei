@@ -151,7 +151,7 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
                   child: Row(
                     children: [
                       IconButton.outlined(
-                        tooltip: '返回课程列表',
+                        tooltip: '返回',
                         onPressed: _goBack,
                         icon: const Icon(Icons.arrow_back_rounded, size: 19),
                       ),
@@ -168,7 +168,7 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
                         ),
                       ),
                       IconButton.outlined(
-                        tooltip: '刷新课程目录',
+                        tooltip: '刷新',
                         onPressed: _loading ? null : _loadDetail,
                         icon: const Icon(Icons.refresh_rounded, size: 19),
                       ),
@@ -181,7 +181,7 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载课程详情与目录...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null && _detail == null)
             SliverFillRemaining(
@@ -250,7 +250,7 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
                             Icon(Icons.toc_rounded, size: 20, color: cs.primary),
                             const SizedBox(width: 8),
                             Text(
-                              '课程章节目录',
+                              '课程目录',
                               style: Theme.of(context)
                                   .textTheme
                                   .titleMedium
@@ -268,11 +268,10 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
                         ),
                         const SizedBox(height: 12),
                         if (_chapters.isEmpty)
-                          QingMeiSectionCard(
+                          const QingMeiSectionCard(
                             child: QingMeiEmptyView(
                               icon: Icons.video_library_outlined,
-                              title: '暂无可播放课时',
-                              subtitle: '该课程包暂未排课或目录正在更新中。',
+                              title: '暂无课时',
                             ),
                           )
                         else
@@ -385,7 +384,7 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
                   Row(
                     children: [
                       Text(
-                        '总体学习进度',
+                        '学习进度',
                         style: Theme.of(context)
                             .textTheme
                             .labelMedium
@@ -422,7 +421,7 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
             onPressed: () => _openLesson(nextLesson),
             icon: const Icon(Icons.play_arrow_rounded, size: 20),
             label: Text(
-              detail.learnedLessons > 0 ? '继续学习：${nextLesson.title}' : '开始学习第 1 讲',
+              detail.learnedLessons > 0 ? '继续学习：${nextLesson.title}' : '开始学习',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -717,7 +716,7 @@ class _LessonTile extends StatelessWidget {
                         if (lesson.isLive)
                           _SmallBadge(
                             icon: Icons.live_tv_rounded,
-                            label: '直播课',
+                            label: '直播',
                             bg: cs.tertiaryContainer,
                             fg: cs.onTertiaryContainer,
                           ),
