@@ -1243,3 +1243,151 @@ async fn sync_engine_offline_fallback_coalescing_ordered_replay_backoff_and_sess
 
     ok_handle.abort();
 }
+
+#[tokio::test]
+async fn zhuma_login_optimizations_mobile_risk_control_qr_states_and_biz_hydration() {
+    use qingmei_core::auth::normalize_cn_mobile;
+    use qingmei_shared::QrLoginPollStatus;
+
+    assert_eq!(normalize_cn_mobile(" 138 0013-8000 ").unwrap(), "13800138000");
+    assert_eq!(normalize_cn_mobile("+86 13800138000").unwrap(), "13800138000");
+    assert!(normalize_cn_mobile("23800138000").is_err());
+    assert!(normalize_cn_mobile("1380013").is_err());
+
+    let handler: MockHandler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        "/api/office/userLogin/sendSmsLoginCode" => {
+            let captcha = req
+                .headers
+                .get("captchaverifyparam")
+                .map(String::as_str)
+                .unwrap_or("");
+            match captcha {
+                "rate-limit-case" => (
+                    200,
+                    "application/json",
+                    json!({
+                        "status": 1,
+                        "code": 1,
+                        "msg": "短信验证码发送过于频繁，请稍后再试",
+                        "data": null
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                "bad-captcha-case" => (
+                    200,
+                    "application/json",
+                    json!({
+                        "status": 1,
+                        "code": 1,
+                        "msg": "滑块安全验证失败，请重试",
+                        "data": null
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                _ => ok_json(json!({})),
+            }
+        }
+        "/api/userLogin/userLogin" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            match body["qrCode"].as_str().unwrap_or("") {
+                "qr-waiting" => raw_fixture("live_qr_login_pending.json"),
+                "qr-scanned" => (
+                    200,
+                    "application/json",
+                    json!({ "status": 30029, "code": 30029, "msg": "已扫码，请在手机端确认", "data": null })
+                        .to_string()
+                        .into_bytes(),
+                ),
+                "qr-expired" => (
+                    200,
+                    "application/json",
+                    json!({ "status": 30030, "code": 30030, "msg": "二维码已过期", "data": null })
+                        .to_string()
+                        .into_bytes(),
+                ),
+                "qr-cancelled" => (
+                    200,
+                    "application/json",
+                    json!({ "status": 30031, "code": 30031, "msg": "用户已取消登录", "data": null })
+                        .to_string()
+                        .into_bytes(),
+                ),
+                "qr-confirmed" => ok_json(json!({ "token": "fresh-hex-token-90" })),
+                other => panic!("unexpected qrCode: {other}"),
+            }
+        }
+        "/api/office/user/getSimpleUserByTokenV2" => ok_json(json!({
+            "userId": "900000000000000090",
+            "nickname": "法硕学霸",
+            "headimgurl": "https://img.example/avatar.png",
+            "mobile": "138****8000"
+        })),
+        "/api/office/student/businessType/selectBusinessV2" => ok_json(json!([
+            { "businessTypeId": 90 },
+            { "businessTypeId": 104 }
+        ])),
+        other => panic!("unexpected path in auth test: {other}"),
+    });
+
+    let (base_url, _, handle) = spawn_mock_server(handler).await;
+    let store = Arc::new(MemorySessionStore::new(None));
+    let client = QingMeiClient::with_base_urls(store.clone(), &base_url, &base_url).unwrap();
+
+    // Missing captcha param -> RiskControlRequired
+    let missing_err = client.send_sms("138 0013 8000", None).await.unwrap_err();
+    assert!(matches!(missing_err, QingMeiError::RiskControlRequired(_)));
+
+    // Rate-limit message containing "验证码" must NOT be misclassified as Captcha risk control
+    let rate_err = client
+        .send_sms("+86 138-0013-8000", Some("rate-limit-case"))
+        .await
+        .unwrap_err();
+    assert!(matches!(rate_err, QingMeiError::Api { .. }));
+
+    // Genuine slider captcha failure -> risk_control_required = true
+    let risk_res = client
+        .send_sms("13800138000", Some("bad-captcha-case"))
+        .await
+        .unwrap();
+    assert!(!risk_res.success);
+    assert!(risk_res.risk_control_required);
+
+    // Valid captcha param -> success
+    let ok_res = client
+        .send_sms("138 0013 8000", Some("valid-param"))
+        .await
+        .unwrap();
+    assert!(ok_res.success);
+    assert!(!ok_res.risk_control_required);
+
+    // QR poll state mapping
+    assert_eq!(
+        client.poll_qr_login("qr-waiting").await.unwrap().status,
+        QrLoginPollStatus::Waiting
+    );
+    assert_eq!(
+        client.poll_qr_login("qr-scanned").await.unwrap().status,
+        QrLoginPollStatus::Scanned
+    );
+    assert_eq!(
+        client.poll_qr_login("qr-expired").await.unwrap().status,
+        QrLoginPollStatus::Expired
+    );
+    assert_eq!(
+        client.poll_qr_login("qr-cancelled").await.unwrap().status,
+        QrLoginPollStatus::Cancelled
+    );
+
+    // Confirmed QR login persists token and hydrates both user profile AND BusinessType::Fashuo
+    let confirmed = client.poll_qr_login("qr-confirmed").await.unwrap();
+    assert_eq!(confirmed.status, QrLoginPollStatus::Confirmed);
+    let session = confirmed.session.expect("hydrated session");
+    assert!(session.is_authenticated);
+    assert_eq!(session.nickname.as_deref(), Some("法硕学霸"));
+    assert_eq!(session.business_type, BusinessType::Fashuo);
+
+    handle.abort();
+}

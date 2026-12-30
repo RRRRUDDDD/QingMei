@@ -253,8 +253,13 @@ impl QingMeiService {
                 device_id: Some(self.state.client.device_id()),
                 ..AuthSessionInfo::default()
             }),
-            Err(QingMeiError::Network(_)) => Ok(creds.to_public_info()),
-            Err(err) => Err(err.into()),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "auth_status live session check failed; preserving cached local session"
+                );
+                Ok(creds.to_public_info())
+            }
         }
     }
 

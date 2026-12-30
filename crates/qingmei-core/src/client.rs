@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
@@ -278,6 +279,8 @@ impl QingMeiClient {
     ) -> QingMeiResult<Self> {
         let http = reqwest::Client::builder()
             .gzip(true)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) QingMeiClient/0.1")
             .build()?;
 
@@ -586,7 +589,21 @@ impl QingMeiClient {
                 continue;
             }
 
-            let envelope: ApiEnvelope<T> = serde_json::from_str(&raw_text)?;
+            let envelope: ApiEnvelope<T> = match serde_json::from_str(&raw_text) {
+                Ok(env) => env,
+                Err(_) if !http_status.is_success() => {
+                    return Err(QingMeiError::Api {
+                        status: i32::from(http_status.as_u16()),
+                        code: Some(http_status.as_u16().to_string()),
+                        message: format!(
+                            "服务端返回异常 HTTP 状态 {}，请稍后重试",
+                            http_status.as_u16()
+                        ),
+                        trace_id: None,
+                    });
+                }
+                Err(err) => return Err(QingMeiError::Serialization(err)),
+            };
             if should_sign && attempt == 0 && envelope.is_signing_session_retryable() {
                 self.clear_signing_session().await;
                 continue;

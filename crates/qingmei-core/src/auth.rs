@@ -20,6 +20,51 @@ pub const ALIYUN_CAPTCHA_PREFIX: &str = "tc2dox";
 pub const ALIYUN_CAPTCHA_SCRIPT_URL: &str =
     "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js";
 
+/// Normalizes a Mainland China mobile number (strips spaces, hyphens, and optional `+86`/`86` prefix).
+pub fn normalize_cn_mobile(raw: &str) -> QingMeiResult<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '+')
+        .collect();
+    let phone = if cleaned.len() == 13 && cleaned.starts_with("86") {
+        &cleaned[2..]
+    } else {
+        cleaned.as_str()
+    };
+    if phone.len() != 11
+        || !phone.starts_with('1')
+        || !phone.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(QingMeiError::InvalidInput(
+            "请输入有效的 11 位中国大陆手机号".into(),
+        ));
+    }
+    Ok(phone.to_owned())
+}
+
+/// Distinguishes genuine Aliyun Captcha / risk-control rejections from normal SMS rate-limit notices.
+fn is_captcha_risk_message(msg: &str) -> bool {
+    if msg.contains("频繁")
+        || msg.contains("上限")
+        || msg.contains("稍后再试")
+        || msg.contains("稍后重试")
+        || msg.contains("请勿重复")
+    {
+        return false;
+    }
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("captcha")
+        || msg.contains("风控")
+        || msg.contains("人机")
+        || msg.contains("滑块")
+        || msg.contains("图形")
+        || msg.contains("安全验证")
+        || msg.contains("行为验证")
+        || msg.contains("校验失败")
+        || msg.contains("请先验证")
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawLoginTokenData {
@@ -108,6 +153,33 @@ impl QingMeiClient {
             }
         }
 
+        if let Some(msg) = envelope.msg.as_deref() {
+            if msg.contains("已扫码") || msg.contains("待确认") || msg.contains("请在手机") {
+                return Ok(QrLoginPollResult {
+                    status: QrLoginPollStatus::Scanned,
+                    raw_code,
+                    message: envelope.msg,
+                    session: None,
+                });
+            }
+            if msg.contains("过期") || msg.contains("失效") {
+                return Ok(QrLoginPollResult {
+                    status: QrLoginPollStatus::Expired,
+                    raw_code,
+                    message: envelope.msg,
+                    session: None,
+                });
+            }
+            if msg.contains("取消") {
+                return Ok(QrLoginPollResult {
+                    status: QrLoginPollStatus::Cancelled,
+                    raw_code,
+                    message: envelope.msg,
+                    session: None,
+                });
+            }
+        }
+
         Err(QingMeiError::Api {
             status: envelope.status,
             code: raw_code,
@@ -128,12 +200,7 @@ impl QingMeiClient {
         mobile: &str,
         captcha_verify_param: Option<&str>,
     ) -> QingMeiResult<SmsLoginResult> {
-        let phone = mobile.trim();
-        if phone.len() != 11 || !phone.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(QingMeiError::InvalidInput(
-                "mobile number must be 11 ASCII digits".into(),
-            ));
-        }
+        let phone = normalize_cn_mobile(mobile)?;
 
         let captcha_param = match captcha_verify_param
             .map(str::trim)
@@ -143,7 +210,7 @@ impl QingMeiClient {
             None => {
                 return Err(QingMeiError::RiskControlRequired(Box::new(
                     RiskControlChallenge {
-                        message: "official Aliyun Captcha 2.0 verification is required before sending SMS code".into(),
+                        message: "发送短信验证码前请先完成官方阿里云 Captcha 2.0 安全校验".into(),
                         captcha_region: ALIYUN_CAPTCHA_REGION.into(),
                         captcha_scene_id: ALIYUN_CAPTCHA_SCENE_ID.into(),
                         captcha_prefix: ALIYUN_CAPTCHA_PREFIX.into(),
@@ -183,8 +250,8 @@ impl QingMeiClient {
         let msg = envelope
             .msg
             .clone()
-            .unwrap_or_else(|| "failed to send SMS verification code".into());
-        if msg.contains("验证") || msg.contains("captcha") || msg.contains("风控") {
+            .unwrap_or_else(|| "发送短信验证码失败，请稍后重试".into());
+        if is_captcha_risk_message(&msg) {
             return Ok(SmsLoginResult {
                 success: false,
                 risk_control_required: true,
@@ -208,16 +275,15 @@ impl QingMeiClient {
 
     /// Submits phone + SMS verification code (`POST /api/office/userLogin/userLogin`).
     pub async fn login_sms(&self, mobile: &str, sms_code: &str) -> QingMeiResult<SmsLoginResult> {
-        let phone = mobile.trim();
-        let code = sms_code.trim();
-        if phone.len() != 11 || !phone.bytes().all(|b| b.is_ascii_digit()) {
+        let phone = normalize_cn_mobile(mobile)?;
+        let code: String = sms_code
+            .trim()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if code.len() < 4 || code.len() > 8 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err(QingMeiError::InvalidInput(
-                "mobile number must be 11 ASCII digits".into(),
-            ));
-        }
-        if code.is_empty() {
-            return Err(QingMeiError::InvalidInput(
-                "SMS verification code cannot be empty".into(),
+                "请输入有效的 4~6 位数字短信验证码".into(),
             ));
         }
 
@@ -386,7 +452,13 @@ impl QingMeiClient {
         self.clear_signing_session().await;
 
         match self.check_session().await {
-            Ok(info) => Ok(info),
+            Ok(mut info) => {
+                if let Ok(biz) = self.fetch_business_type().await {
+                    info.business_type = biz;
+                }
+                Ok(info)
+            }
+            Err(err @ QingMeiError::SessionExpired(_)) => Err(err),
             Err(_) => Ok(initial.to_public_info()),
         }
     }
