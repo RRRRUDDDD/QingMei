@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Zhuma",
+  "version": "0.1.0",
+  "identifier": "com.zhuma.pureclient",
+  "build": {
+    "beforeDevCommand": {
+      "script": "trunk serve --port 1420",
+      "cwd": "../ui"
+    },
+    "beforeBuildCommand": {
+      "script": "trunk build",
+      "cwd": "../ui"
+    },
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "竹马纯净客户端",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 900,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' asset: tauri: http://tauri.localhost https://tauri.localhost; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://osscdn2.zhongheschool.com https://crmoss.zhongheschool.com https://web.sdk.qcloud.com https://*.qcloud.com https://*.tcplayer.cn https://*.alicdn.com https://*.aliyuncs.com https://*.aliyun.com; style-src 'self' 'unsafe-inline' https://crmoss.zhongheschool.com https://*.zhongheschool.com https://*.qcloud.com https://*.tcplayer.cn https://*.alicdn.com https://*.aliyuncs.com; img-src 'self' asset: tauri: http://tauri.localhost https://tauri.localhost blob: data: https://crmoss.zhongheschool.com https://*.zhongheschool.com https://*.zhumavip.com https://*.qcloud.com https://*.myqcloud.com https://*.alicdn.com https://*.aliyuncs.com; media-src 'self' blob: data: https://*.qcloud.com https://*.myqcloud.com https://*.tcplayer.cn https://*.zhongheschool.com https://*.zhumavip.com; connect-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost https://tauri.localhost https://crmoss.zhongheschool.com https://*.zhongheschool.com https://*.zhumavip.com https://*.qcloud.com https://*.myqcloud.com https://*.tcplayer.cn https://web.sdk.qcloud.com https://*.alicdn.com https://*.aliyuncs.com https://*.aliyun.com; font-src 'self' data: https://*.zhongheschool.com https://*.alicdn.com; worker-src 'self' blob:; frame-src 'self' https://*.alicdn.com https://*.aliyuncs.com https://*.aliyun.com; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}
