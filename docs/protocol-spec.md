@@ -168,7 +168,7 @@ Given a signing session `(aId, sId, sKey, clockOffset)` and an outgoing HTTP req
 
 ### 2.4 Concrete Verified Test Vectors
 
-All 4 test vectors below were computed directly against the extracted module `15866` algorithm and are mirrored in [synthetic_sign_test_vectors.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_sign_test_vectors.json).
+All 4 test vectors below were computed directly against the extracted module `15866` algorithm and are mirrored in [synthetic_sign_test_vectors.json](fixtures/synthetic_sign_test_vectors.json).
 
 Shared synthetic session key across all 4 vectors:
 - `aId`: `qingmei-web-app-01`
@@ -239,7 +239,7 @@ Extracted from `chunk.Login.3e5e9562.js` (module `43565`), `vendor.f3ec2a2c.js` 
      }
      ```
    - Responses:
-     - **Pending** (live verified, see [live_qr_login_pending.json](file:///e:/Downloads/zhuma/docs/fixtures/live_qr_login_pending.json)):
+     - **Pending** (live verified, see [live_qr_login_pending.json](fixtures/live_qr_login_pending.json)):
        `{"status": 30028, "code": 30028, "msg": "扫码登录未登录！", "data": null}`
      - **Confirmed / Success**:
        `{"status": 0, "code": 200, "data": { "token": "<opaque_hex_token>" }}`
@@ -262,11 +262,12 @@ Extracted from `chunk.Login.3e5e9562.js` (module `43565`), `vendor.f3ec2a2c.js` 
        element: "#captcha-element",
        button: "#captcha-button",
        immediate: true,
+       slideStyle: { width: 320, height: 44 }, // mobile narrow-screen fit (with dynamic viewport `rem` scaling on <460dp)
        success: (captchaVerifyParam) => { /* pass as header to sendSmsLoginCode */ },
        captchaVerifyCallback: (captchaVerifyParam) => ({ captchaResult: true, bizResult: true })
      });
      ```
-   - When the client initiates SMS login without a `captchaVerifyParam`, `qingmei-core` returns `QingMeiError::RiskControlRequired { scene_id: "134iaoa7", prefix: "tc2dox", region: "cn" }`. The Flutter client (`apps/qingmei-flutter`) opens an isolated native WebView modal (`webview_windows` via local loopback origin / `webview_flutter` with `https://www.zhumavip.com/` baseUrl) hosting the official Aliyun Captcha 2.0 widget for manual user completion and automatically forwards the resulting `captchaVerifyParam` back to `sendSmsLoginCode`.
+   - When the client initiates SMS login without a `captchaVerifyParam`, `qingmei-core` returns `QingMeiError::RiskControlRequired { scene_id: "134iaoa7", prefix: "tc2dox", region: "cn" }`. The Flutter client (`apps/qingmei-flutter`) opens an isolated native WebView modal (`webview_windows` via local loopback origin / `webview_flutter` with `https://www.zhumavip.com/` baseUrl, tight horizontal padding, `EagerGestureRecognizer`, and viewport-based `rem` scaling for `360dp` mobile screens) hosting the official Aliyun Captcha 2.0 widget for manual user completion and automatically forwards the resulting `captchaVerifyParam` back to `sendSmsLoginCode`.
 2. **Send SMS Verification Code** (unsigned — in `U`):
    - `POST https://www.zhumavip.com/java-api/api/office/userLogin/sendSmsLoginCode`
    - Extra Header: `captchaVerifyParam: <param from official Aliyun Captcha>`
@@ -298,8 +299,11 @@ Extracted from `chunk.Login.3e5e9562.js` (module `43565`), `vendor.f3ec2a2c.js` 
 
 Extracted from `chunk.LessonsVideo.80f07c2b.js`, `app.6f683a84.js` (`TCPlayer` wrapper), and `chunk.AnswerAnalysis.7d8f9011.js`. **No DRM bypass is performed** — the client strictly unpacks the official API's signed TCPlayer parameters and passes them unmodified to the official Tencent Cloud TCPlayer SDK + `v_cube.license`.
 
-### 4.1 Course Lesson Playback (`getLessonsInfoV3` & `getSubLessonsInfoV2`)
+### 4.1 Course Lesson Playback (`selectLessonsInfo`, `getLessonsInfoV3` & `getSubLessonsInfoV2`)
 
+- **Lesson Kind Probe (when `is_sub_video` is unknown)**:
+  - `POST https://www.zhumavip.com/java-api/api/office/package/lesson/selectLessonsInfo`
+  - Body: `{"lessonId": "<id>"}` -> returns `videoMark` (`0` = main video, `1` = sub-video).
 - **Main Video Lesson (`videoMark == 0`)**:
   - `POST https://www.zhumavip.com/java-api/api/office/emall/product/getLessonsInfoV3`
   - Body: `{"productId": "<id>", "lessonId": "<id>", "skuId": "<id>"}`
@@ -339,11 +343,11 @@ Field mapping (`Pe(resp)`):
 
 #### Official TCPlayer Initialization
 
-- **Official TCPlayer SDK URL**: `https://osscdn2.zhongheschool.com/common/defaultType/202410/202410302021260428.js` (exposes `window.TCPlayer`)
+- **Official TCPlayer SDK URL**: `https://osscdn2.zhongheschool.com/common/defaultType/202410/202410302021260428.js` (exposes `window.TCPlayer`), with fallback to Tencent Cloud CDN `https://web.sdk.qcloud.com/player/tcplayer/release/v5.1.0/tcplayer.v5.1.0.min.js` (+ `tcplayer.min.css`).
 - **Default License URL**: `licenseUrl` from response, falling back to `https://license.vod2.myqcloud.com/license/v2/1256142582_1/v_cube.license`
 - **Video vs Audio Mode**:
   - Video mode: `psign = data.psign.psign`
-  - Pure Audio mode (`AUDIO`): `psign = data.psign.yinpin`
+  - Pure Audio mode (`AUDIO`): `psign = data.psign.yinpin` (with `webrtcConfig.receiveVideo = false`)
 - **TCPlayer Config Object**:
   ```js
   window.TCPlayer("player-container-id", {
@@ -353,12 +357,14 @@ Field mapping (`Pe(resp)`):
     us: data.videoSign.us,
     psign: isAudio ? data.psign?.yinpin : data.psign?.psign, // fallback to sign if psign absent
     licenseUrl: data.licenseUrl || "https://license.vod2.myqcloud.com/license/v2/1256142582_1/v_cube.license",
-    playbackRates: [0.5, 1, 1.25, 1.5, 2],
+    playbackRates: [0.75, 1, 1.25, 1.5, 2],
     autoplay: true,
+    startTime: data.lastPlayPosition > 0 ? data.lastPlayPosition : undefined,
+    webrtcConfig: { showLog: false, connectRetryCount: 3, connectRetryDelay: 1, receiveVideo: !isAudio },
     plugins: data.waterMarkDto?.waterThirdMark && data.saleModel !== 0 ? {
       DynamicWatermark: {
         type: "text",
-        color: "rgba(0,0,0,0.26)",
+        color: "rgba(255,255,255,0.28)",
         content: "用户" + user.mobile,
         speed: 0.15,
         opacity: 1,
@@ -367,6 +373,7 @@ Field mapping (`Pe(resp)`):
     } : undefined
   });
   ```
+- **Flutter Native Bridge**: In `apps/qingmei-flutter`, the embedded container runs inside WebView2 over a local loopback HTTP server on Windows (`window.chrome.webview.postMessage`) and `webview_flutter` on Android (`window.QingMeiPlayer.postMessage`), syncing `loadedmetadata` / `timeupdate` / `play` / `pause` / `error` events back to native Flutter controls.
 - **Self Watermark**: Render static overlay `"用户" + user.mobile` when `waterMarkDto.waterSelfMark && saleModel != 0`.
 - **Playback Resume**: If `lastPlayPosition > 0` (seconds), display resume prompt / seek to `lastPlayPosition`.
 - **Playback Gate**: Playable when `(hasBuy || audition) && (validityPeriod == 0 || validityPeriod > currentTime)`.
@@ -438,7 +445,7 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/question/answer/getSubjectiveQuestionPractice` | `MAIN` | `POST` | Signed | Body: `{"catalogId":<id>,"questionTypeId":<id>,"typeId":<t>,"businessTypeId":104\|90,"kindId":1\|6}` (Subjective / Selected Case practice summary) | `{ entiretyPractice, lastPractice }` |
 | `/api/question/v2/preSelectVerify` | `MAIN` | `POST` | Signed | Body: `{"businessTypeId":<biz>,"catalogId":<id>,"questionTypeId":<id>,"kindId":4}` | `{ canPop: 0\|1, ... }` |
 | `/api/office/question/v2/canSelect` | `MAIN` | `GET` | Signed | Query: `businessTypeId, catalogId, kindId, questionId` | `{ canSelect: 0\|1, lastAnswerId }` |
-| `/api/office/question/answer/aiSemanticScoreStatus` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","userId":"<uid>"}` (poll AI subjective grading status) | `{ status: <SCORING\|COMPLETED\|FAILED>, pollInterval }` |
+| `/api/office/question/answer/aiSemanticScoreStatus` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","userId":"<uid>"}` (poll AI subjective grading status after submitting `answerV2` with `executeAiScore: 1, aiSemanticScore: true, answerStatus: "1"`) | `{ status: 1\|2\|3, pollInterval }` (`1`=SCORING, `2`=COMPLETED, `3`=FAILED; fetch scored rubric points via `answerResule`) |
 | `/api/office/question/answer/aiSemanticScoreRetry` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","userId":"<uid>"}` | `{ status }` |
 | `/api/office/aiScoreQuestionBankInfo/keyword/analyze` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","userId":"<uid>","subKeyWordId":"<kwId>"}` | `{ suggestionAnalysis: "<text>" }` |
 | `/api/ai/comment/viewStudentAnswer` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","userId":"<uid>"}` (mark AI comment viewed) | `null` / `{}` |
@@ -448,17 +455,20 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 ### Domain 4: Personal Bank — Wrong, Favorites, Notes, History (`personal_bank.rs`)
 
 > **Sub-type codes (`mineType`)**: `"01"` = Wrong Book (错题本), `"02"` = Favorites (收藏), `"03"` = Question Notes (我的笔记), `"04"` = Practice History (做题历史).
-> **Note**: For Fakao Objective (`businessTypeId == 104 && legalQuestionType == 0`), V2 knowledge-point endpoints are used; for Fakao Subjective / Fashuo, legacy `/api/question/list/selectCatalogByUserId` & `/api/question/bank/mineQuestionList` are used.
+> **Note**: For Fakao Objective (`businessTypeId == 104 && legalQuestionType == 0`), V2 knowledge-point endpoints are used; for by-paper (`kindId=2`), Fakao Subjective, or Fashuo, `/api/office/question/list/selectCatalogByUserId` & `/api/question/bank/mineQuestionList` are used.
 
 | Endpoint | Host | Method | Auth | Request Body | Response `data` Shape |
 |---|---|---|---|---|---|
 | `/api/common/question/bank/mineQuestionBankV2` | `MAIN` | `POST` | Signed | `{"channel":"zhumaWeb","isNew":1,"businessTypeId":104,"includeSingleJudgeQuestions":true,"legalQuestionType":0,"isHomeworkVersion":true}` (Fakao obj) | `{ errorCount, collectCount, noteCount, historyCount }` |
 | `/api/p3/question/answer/mineQuestionBank` | `MAIN` | `POST` | Signed | Same body (Fakao subj / Fashuo) | `{ errorCount, collectCount, noteCount, historyCount }` |
-| `/api/error/question/list/selectCatalogByUserIdV2` | `MAIN` | `POST` | Signed | Filter by `businessTypeId`, `legalQuestionType`, `mineType: "01"`, `includeSingleJudgeQuestions: true` | Knowledge tree with wrong counts |
+| `/api/error/question/list/selectCatalogByUserIdV2` | `MAIN` | `POST` | Signed | Filter by `businessTypeId`, `legalQuestionType`, `mineType: "01"`, `includeSingleJudgeQuestions: true`, `isHomeworkVersion: true` | Knowledge tree with wrong counts |
+| `/api/error/question/getQuestionSetFromKnowledgeListV2` | `MAIN` | `POST` | Signed | Query wrong questions in selected knowledge node (`mineType: "01"`, `catalogId`/`knowledgePointId`, `isHomeworkVersion: true`) | `{ questions: [...] }` |
 | `/api/collection/question/listByKnowledgePoints` | `MAIN` | `POST` | Signed | Same with `mineType: "02"` | Knowledge tree with favorite counts |
 | `/api/collection/question/detailByKnowledgePoints` | `MAIN` | `POST` | Signed | Query questions in selected knowledge node (`mineType: "02"`) | `{ questions: [...] }` |
 | `/api/note/question/list/selectCatalogByUserIdV2` | `MAIN` | `POST` | Signed | Same with `mineType: "03"` | Knowledge tree with note counts |
 | `/api/note/question/mineQuestionListV2` | `MAIN` | `POST` | Signed | Query note questions in selected knowledge node (`mineType: "03"`) | `{ questions: [...] }` |
+| `/api/office/question/list/selectCatalogByUserId` | `MAIN` | `POST` | Signed | Filter by `businessTypeId`, `kindId`, `mineType: "01"\|"02"\|"03"`, `pageFlag: true` (by-paper / Fashuo tree) | Catalog tree with counts |
+| `/api/question/bank/mineQuestionList` | `MAIN` | `POST` | Signed | Query questions in selected catalog node (`mineType: "01"\|"02"\|"03"`, Fashuo / non-V2) | `{ questions: [...] }` |
 | `/api/remove/config/queryUserRemoveConfig` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"userId":"<uid>"}` | `{ id, times: 0\|1\|2\|3 }` (`0`=不移除, `1`=连续做对1次, `2`=2次, `3`=3次) |
 | `/api/remove/config/updateUserRemoveConfig` | `MAIN` | `POST` | Signed | `{"id":<configId>,"times":0\|1\|2\|3}` | `null` / `{}` |
 | `/api/question/answer/record/deleteAnswerRcord` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","questionType":"<t>"}` _(note server spelling `Rcord`)_ | `null` / `{}` |
@@ -483,6 +493,7 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/office/student/grasp/weekGraspStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":90}` | `Array<{ date, graspNum }>` (7-day chart) |
 | `/api/student/grasp/save` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","graspType":0\|1,"answerId":"<id>","businessTypeId":90}` (`0`=未掌握, `1`=已掌握) | `null` / `{}` |
 | `/api/question/answer/indexShorthandDataStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"kindId":3}` (Suji / 速记 stats) | Suji progress stats |
+| `/api/question/bank/shorthandQuestionList` | `MAIN` | `POST` | Signed | `{"catalogId":<id>,"questionTypeId":<id>,"businessTypeId":104,"kindId":3}` (Fakao quick-memory / recite flashcards) | Shorthand flashcard question list |
 | `/api/question/answer/record/reciteStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":90,...}` | Recite statistics |
 
 ### Domain 6: Courses & Playback (`courses.rs`)
@@ -495,15 +506,18 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/office/zhuma/emall/listByTypeId` | `MAIN` | `POST` | Signed | `{"productTypeId":<id>}` (Open-course filter categories & teacher tags) | `Array<{ id, propertyValueInfoList: [...] }>` |
 | `/api/office/zhuma/emall/getOpenClassList` | `MAIN` | `POST` | Signed | `{"propertyId":<id>,"secondPropertyId":<id\|null>,"productTypeId":<id>,"businessTypeId":104\|90,"pageFlag":true,"pageNum":1,"pageSize":12}` | `{ total, list: [...] }` |
 | `/api/office/school/emall/listProductOpenClass` | `MAIN` | `POST` | Public | `{"businessTypeId":104\|90,"pageNum":1,"pageSize":10}` | `{ total, pages, size, productList: [{ id, productId, title, thumbnail, sellPoint, saleCountMsg, teachers: [{ id, name, zhProfessionalTitle, icon }] }] }` (live verified) |
+| `/api/emall/product/detail/static` | `MAIN` | `GET` | Public/Signed | Query: `productId=<id>&appname=zhuma&channel=zhumaWeb` (resolve `skuId` / `productSpecId` when omitted) | `{ product, productSku, skuList / productSpecList, ... }` |
 | `/api/app/emall/product/coursePackage` | `MAIN` | `POST` | Signed | `{"productId":"<id>","skuId":"<id>","userId":"<uid>","level":0,"sortFlag":0\|1}` | `{ product, packageProgressDTOList: [...] }` |
 | `/api/app/emall/product/queryCatalogLayer` | `MAIN` | `POST` | Signed | `{"packageId":<id>,"cataId":<id>,"productId":"<id>","skuId":"<id>","userId":"<uid>","catFlag":<bool>,"hasBuy":<bool>,"sortFlag":0\|1,"level":<n>,...}` | `Array<CourseCatalogNode>` |
 | `/api/app/emall/product/queryMainVideo` | `MAIN` | `POST` | Signed | Same catalog node fields + `knowledgeLevel` | `Array<MainVideoLesson>` (`lessonId`, `lessonName`, `hasGradeSubVideo`, `duration`, `studyStatus`, ...) |
 | `/api/app/emall/product/querySubVideo` | `MAIN` | `POST` | Signed | `{"lessonsId":"<lessonId>","packageId":<id>,"cataId":<id>,"productId":"<id>","skuId":"<id>","userId":"<uid>",...}` | `Array<SubVideoLesson>` |
+| `/api/office/package/lesson/selectLessonsInfo` | `MAIN` | `POST` | Signed | `{"lessonId":"<id>"}` (probe `videoMark`: `0`=main / `1`=sub) | `{ videoMark, ... }` |
 | `/api/office/emall/product/getLessonsInfoV3` | `MAIN` | `POST` | Signed | `{"productId":"<id>","lessonId":"<id>","skuId":"<id>"}` | Lesson play info (see §4.1) |
 | `/api/app/emall/product/getSubLessonsInfoV2` | `MAIN` | `POST` | Signed | Same body when `videoMark == 1` | Sub-lesson play info (see §4.1) |
-| `/api/office/emall/product/getLessonWareListV2` | `MAIN` | `POST` | Signed | `{"lessonId":"<id>"}` | `Array<{ id, wareName, wareUrl, fileType, ... }>` |
-| `/api/video/summery/node/{fileId}` | `MAIN` | `GET` | Signed | Path param `fileId` (`videoId`) _(note server spelling `summery`)_ | AI mind-map / summary tree (`Array<SummaryNode>` or `{ id, children }`) |
-| `/api/crmKnowledgeVideo/queryVideoKnowledgeList` | `MAIN` | `POST` | Signed | `{"videoId":"<videoId>"}` | `{ knowledge: Array<{ id, title, videoTime, ... }> }` |
+| `/api/office/emall/product/getLessonWareListV2` | `MAIN` | `POST` | Signed | `{"lessonId":"<id>"}` | `Array<{ fileId/id, showName/wareName, fileUrl/wareUrl, fileType, ... }>` |
+| `/api/office/app/emall/getWareWithWatermarkV2` | `MAIN` | `POST` | Signed | `{"userId":"<uid>","productId":"<id>","skuId":"<id>","fileId":"<wareId>","fileUrl":"<rawUrl>"}` | `{ fileUrl / wareUrl / url }` (signed watermarked PDF URL) |
+| `/api/video/summery/node/{fileId}` | `MAIN` | `GET` | Signed | Path param `fileId` (`videoId`) _(note server spelling `summery`)_ | AI mind-map tree (`Array` or root object with `content`, `time`, `timeLong`, `children`) |
+| `/api/crmKnowledgeVideo/queryVideoKnowledgeList` | `MAIN` | `POST` | Signed | `{"videoId":"<videoId>"}` | `{ knowledge: Array<{ videoTime, knowledgeContent: [...] }> }` |
 | `/api/question/catalog/getAfterClassExercises` | `MAIN` | `POST` | Signed | `{"productId":"<id>","lessonId":"<id>","videoId":"<vid>","childFlag":<bool>}` | After-class exercise items |
 | `/api/mynote/one` | `MAIN` | `POST` | Signed | `{"productId":"<id>","lessonId":"<id>","productSpecId":"<skuId>"}` | `{ id, noteContent, noteStatus, ... }` |
 | `/api/mynote/add` | `MAIN` | `POST` | Signed | `{"noteContent":"<text>","productId":"<id>","productSpecId":"<skuId>","lessonId":"<id>","noteStatus":0\|1}` | `{ id }` |
@@ -511,7 +525,7 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/mynote/delete/byId` | `MAIN` | `POST` | Signed | `{"id":"<noteId>"}` | `null` / `{}` |
 | `/api/mynote/my/note/list/productspec` | `MAIN` | `POST` | Signed | `{"pageSize":10,"pageNum":1}` | Course-grouped note list |
 | `/api/mynote/my/note/list/page` | `MAIN` | `POST` | Signed | `{"productId":"<id>","productSpecId":"<skuId>","pageSize":10,"pageNum":1}` | Paginated notes for a course spec |
-| `/api/course/duration/rank` | `MAIN` | `POST` | Signed | `{"productId":"<id>","statisticsUnit":<day\|week\|month\|total>,"productSpecId":"<skuId>"}` | `{ durationRankVos: [...], myRank: {...} }` |
+| `/api/course/duration/rank` | `MAIN` | `POST` | Signed | `{"productId":"<id>","statisticsUnit":1\|2\|3\|0,"productSpecId":"<skuId>"}` (`1`=日榜, `2`=周榜, `3`=月榜, `0`=总榜) | `{ durationRankVos: [{ rankOrder, hourNum, minuteNum, ... }], myRank: {...} }` |
 
 ### Domain 7: Study Center (`study_center.rs`)
 
@@ -577,35 +591,35 @@ Clients and `qingmei-core` **MUST NOT** implement or invoke any endpoint belongi
 All 30 fixtures are sanitized (deterministic placeholder `traceId`, zero PII/tokens) and directly deserializable by `serde_json`:
 
 ### Live-Captured Public Fixtures (21)
-- [live_is_grey.json](file:///e:/Downloads/zhuma/docs/fixtures/live_is_grey.json)
-- [live_law_version.json](file:///e:/Downloads/zhuma/docs/fixtures/live_law_version.json)
-- [live_navbar_express_fakao.json](file:///e:/Downloads/zhuma/docs/fixtures/live_navbar_express_fakao.json)
-- [live_navbar_express_fashuo.json](file:///e:/Downloads/zhuma/docs/fixtures/live_navbar_express_fashuo.json)
-- [live_question_type_fakao_obj.json](file:///e:/Downloads/zhuma/docs/fixtures/live_question_type_fakao_obj.json)
-- [live_question_type_fashuo.json](file:///e:/Downloads/zhuma/docs/fixtures/live_question_type_fashuo.json)
-- [live_question_type_selected_case.json](file:///e:/Downloads/zhuma/docs/fixtures/live_question_type_selected_case.json)
-- [live_catalog_fakao_obj.json](file:///e:/Downloads/zhuma/docs/fixtures/live_catalog_fakao_obj.json)
-- [live_laws_tree.json](file:///e:/Downloads/zhuma/docs/fixtures/live_laws_tree.json)
-- [live_laws_detail.json](file:///e:/Downloads/zhuma/docs/fixtures/live_laws_detail.json)
-- [live_open_class_list.json](file:///e:/Downloads/zhuma/docs/fixtures/live_open_class_list.json)
-- [live_experience_tabs.json](file:///e:/Downloads/zhuma/docs/fixtures/live_experience_tabs.json)
-- [live_experience_list.json](file:///e:/Downloads/zhuma/docs/fixtures/live_experience_list.json)
-- [live_experience_detail.json](file:///e:/Downloads/zhuma/docs/fixtures/live_experience_detail.json)
-- [live_news_categories.json](file:///e:/Downloads/zhuma/docs/fixtures/live_news_categories.json)
-- [live_news_list.json](file:///e:/Downloads/zhuma/docs/fixtures/live_news_list.json)
-- [live_news_detail.json](file:///e:/Downloads/zhuma/docs/fixtures/live_news_detail.json)
-- [live_news_hot_news.json](file:///e:/Downloads/zhuma/docs/fixtures/live_news_hot_news.json)
-- [live_news_hot_tags.json](file:///e:/Downloads/zhuma/docs/fixtures/live_news_hot_tags.json)
-- [live_qr_login_pending.json](file:///e:/Downloads/zhuma/docs/fixtures/live_qr_login_pending.json)
-- [live_session_expired.json](file:///e:/Downloads/zhuma/docs/fixtures/live_session_expired.json)
+- [live_is_grey.json](fixtures/live_is_grey.json)
+- [live_law_version.json](fixtures/live_law_version.json)
+- [live_navbar_express_fakao.json](fixtures/live_navbar_express_fakao.json)
+- [live_navbar_express_fashuo.json](fixtures/live_navbar_express_fashuo.json)
+- [live_question_type_fakao_obj.json](fixtures/live_question_type_fakao_obj.json)
+- [live_question_type_fashuo.json](fixtures/live_question_type_fashuo.json)
+- [live_question_type_selected_case.json](fixtures/live_question_type_selected_case.json)
+- [live_catalog_fakao_obj.json](fixtures/live_catalog_fakao_obj.json)
+- [live_laws_tree.json](fixtures/live_laws_tree.json)
+- [live_laws_detail.json](fixtures/live_laws_detail.json)
+- [live_open_class_list.json](fixtures/live_open_class_list.json)
+- [live_experience_tabs.json](fixtures/live_experience_tabs.json)
+- [live_experience_list.json](fixtures/live_experience_list.json)
+- [live_experience_detail.json](fixtures/live_experience_detail.json)
+- [live_news_categories.json](fixtures/live_news_categories.json)
+- [live_news_list.json](fixtures/live_news_list.json)
+- [live_news_detail.json](fixtures/live_news_detail.json)
+- [live_news_hot_news.json](fixtures/live_news_hot_news.json)
+- [live_news_hot_tags.json](fixtures/live_news_hot_tags.json)
+- [live_qr_login_pending.json](fixtures/live_qr_login_pending.json)
+- [live_session_expired.json](fixtures/live_session_expired.json)
 
 ### Synthetic Schema-Accurate Auth-Only Fixtures & Test Vectors (9)
-- [synthetic_sign_test_vectors.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_sign_test_vectors.json)
-- [synthetic_sgn_issue_ok.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_sgn_issue_ok.json)
-- [synthetic_user_info_v2.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_user_info_v2.json)
-- [synthetic_business_select_v2.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_business_select_v2.json)
-- [synthetic_question_paper.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_question_paper.json)
-- [synthetic_mine_question_bank.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_mine_question_bank.json)
-- [synthetic_lesson_info_v3.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_lesson_info_v3.json)
-- [synthetic_tencent_sign.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_tencent_sign.json)
-- [synthetic_study_schedule_month.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_study_schedule_month.json)
+- [synthetic_sign_test_vectors.json](fixtures/synthetic_sign_test_vectors.json)
+- [synthetic_sgn_issue_ok.json](fixtures/synthetic_sgn_issue_ok.json)
+- [synthetic_user_info_v2.json](fixtures/synthetic_user_info_v2.json)
+- [synthetic_business_select_v2.json](fixtures/synthetic_business_select_v2.json)
+- [synthetic_question_paper.json](fixtures/synthetic_question_paper.json)
+- [synthetic_mine_question_bank.json](fixtures/synthetic_mine_question_bank.json)
+- [synthetic_lesson_info_v3.json](fixtures/synthetic_lesson_info_v3.json)
+- [synthetic_tencent_sign.json](fixtures/synthetic_tencent_sign.json)
+- [synthetic_study_schedule_month.json](fixtures/synthetic_study_schedule_month.json)

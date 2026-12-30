@@ -4,7 +4,7 @@
 >
 > **Architecture**:
 > - **Primary Client (`apps/qingmei-flutter`)**: Invokes all 86 methods asynchronously via a dedicated Dart worker `Isolate` calling the C-ABI library `crates/qingmei-ffi` (`qingmei_ffi.dll` on Windows, `libqingmei_ffi.so` on Android), backed by `crates/qingmei-service`.
-> - **Legacy Tauri Client (`apps/qingmei-app`)**: Exposes the exact same 86 methods over Tauri v2 `#[tauri::command(rename_all = "snake_case")]`.
+> - **Legacy Tauri Client (`apps/qingmei-app`)**: Exposes the legacy 86-method Tauri v2 `#[tauri::command(rename_all = "snake_case")]` command set (note: optional parameters added to `course_*` methods in `qingmei-service` are defaulted via `#[serde(default)]` and not backported to `src-tauri`).
 >
 > **C-ABI Exports (`crates/qingmei-ffi`)**:
 > 1. `qingmei_ffi_init(app_data_dir: *const c_char) -> *mut c_char` — initializes SQLite (`qingmei.db`, auto-migrating legacy `zhuma.db`), encrypted session store, HTTP client, and 30s background offline sync loop.
@@ -13,8 +13,8 @@
 > 4. `qingmei_ffi_free_string(ptr: *mut c_char)` — releases heap strings returned by the above functions.
 >
 > **Conventions**:
-> 1. Top-level parameter JSON keys for every method are `snake_case` (matching `qingmei-service::dispatch_json` and `#[tauri::command(rename_all = "snake_case")]` **1-to-1**).
-> 2. Every method returns `Result<T, ApiErrorDto>` where `T` and `ApiErrorDto` live in `qingmei-shared` (`#[serde(rename_all = "camelCase")]`). `ClientPreferences` includes `uiThemeMode` (`system` | `light` | `dark`) and `sidebarCollapsed` (`bool`) with `#[serde(default)]` backward compatibility.
+> 1. Top-level parameter JSON keys for every method are `snake_case` (matching `qingmei-service::dispatch_json` and `#[tauri::command(rename_all = "snake_case")]`). Optional parameters added on `qingmei-service` use `#[serde(default)]` for backward compatibility.
+> 2. Every method returns `Result<T, ApiErrorDto>` where `T` and `ApiErrorDto` live in `qingmei-shared` (`#[serde(rename_all = "camelCase")]`). User-facing `ApiErrorDto.message` strings (network/timeout/HTTP/sync/ware-download) are localized in concise Chinese. `ClientPreferences` includes `uiThemeMode` (`system` | `light` | `dark`) and `sidebarCollapsed` (`bool`) with `#[serde(default)]` backward compatibility.
 > 3. Zero mall/store/cart/orders/coupons/VIP/Meiqia/Baidu/Sentry commands exist in this contract.
 
 ---
@@ -51,6 +51,8 @@
 | `qb_search_questions` | `{ request: QuestionSearchRequest }` | `PageResult<QuestionSearchItem>` |
 | `qb_clear_records` | `{ request: ClearRecordRequest }` | `()` |
 
+> **Question Bank DTO Notes**: `CatalogNode`, `SelectedCaseCatalogItem`, and `PastExamPaperItem` carry optional `questionTypeId` so downstream `exercise_get_paper` calls preserve the exact question bank tree context.
+
 ## 3. Exercise & Offline Sync
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
@@ -63,6 +65,10 @@
 | `sync_get_summary` | `{}` | `SyncQueueSummary` |
 | `sync_list_pending` | `{}` | `Vec<OfflineDraftItem>` |
 | `sync_flush_now` | `{}` | `SyncQueueSummary` |
+
+> **Exercise Notes**:
+> - `PracticeSettings` supports optional `kindId`, `code`, `questionTypeId`, and `singleQuestionMode` (when `true`, loads a single-question paper directly via `/api/question/bank/selectQuestionByIds`, e.g. from search results).
+> - `AiSubjectiveScoreRequest` accepts optional `paperId` and `recordId` to run the full async grading pipeline (`answerV2` with `executeAiScore: 1` -> `aiSemanticScoreStatus` polling -> `answerResule`).
 
 ## 4. Personal Bank & Export
 
@@ -89,24 +95,35 @@
 | `law_recite_cards` | `{ subject_id: Option<String> }` | `Vec<ReciteCardItem>` |
 | `law_mark_recite_card` | `{ request: UpdateReciteCardStatusRequest }` | `()` |
 
+> **Laws & Recite Notes**:
+> - `law_check_version` backfills `totalLaws` / `totalArticles` from local SQLite (`statute_summary`) and gracefully falls back to the local summary when offline if statutes are already cached.
+> - `LawSearchHit` returns both `snippetHtml` (highlighted excerpt) and `contentHtml` (full article body).
+> - `law_recite_cards` transparently falls back to Fakao's `shorthandQuestionList` (`kindId=3`) deck when the active exam is Fakao or Fashuo's `kindId=4` tree has no published chapters.
+
 ## 6. Courses & Playback
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
 | `course_my_list` | `{ business_type: BusinessType, tab: CourseFilterTab, product_type_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<CourseSummary>` |
 | `course_open_list` | `{ query: OpenCourseQuery }` | `PageResult<CourseSummary>` |
-| `course_package_detail` | `{ package_id: String }` | `CoursePackageDetail` |
-| `course_main_videos` | `{ package_id: String, parent_id: Option<String> }` | `Vec<CourseChapterNode>` |
-| `course_sub_videos` | `{ package_id: String, lesson_id: String }` | `Vec<CourseLessonNode>` |
+| `course_package_detail` | `{ package_id: String, sku_id?: Option<String> }` | `CoursePackageDetail` |
+| `course_main_videos` | `{ package_id: String, parent_id: Option<String>, sku_id?: Option<String> }` | `Vec<CourseChapterNode>` |
+| `course_sub_videos` | `{ package_id: String, lesson_id: String, sku_id?: Option<String> }` | `Vec<CourseLessonNode>` |
 | `course_lesson_play_info` | `{ lesson_id: String, product_id: Option<String>, sku_id: Option<String>, is_sub_video: bool }` | `LessonPlayInfo` |
-| `course_lesson_wares` | `{ lesson_id: String }` | `Vec<LessonWareItem>` |
+| `course_lesson_wares` | `{ lesson_id: String, product_id?: Option<String>, sku_id?: Option<String> }` | `Vec<LessonWareItem>` |
 | `course_cache_ware_pdf` | `{ ware: LessonWareItem }` | `LessonWareItem` |
 | `course_ai_summary` | `{ file_id: String }` | `AiVideoSummary` |
-| `course_after_class_exercises` | `{ lesson_id: String }` | `Vec<AfterClassExerciseItem>` |
+| `course_after_class_exercises` | `{ lesson_id: String, product_id?: Option<String>, video_id?: Option<String>, is_sub_video?: bool }` | `Vec<AfterClassExerciseItem>` |
 | `course_get_note` | `{ course_id: String, lesson_id: String, spec_id: Option<String> }` | `Option<CourseNoteItem>` |
 | `course_save_note` | `{ request: SaveCourseNoteRequest }` | `CourseNoteItem` |
 | `course_list_notes` | `{ course_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<CourseNoteItem>` |
 | `course_play_rank` | `{ course_id: String, spec_id: Option<String>, period: RankPeriod }` | `CourseDurationRankBoard` |
+
+> **Courses Notes**:
+> - Optional parameters marked with `?` default via `#[serde(default)]` (`None` / `false`) on `qingmei-service`. When `sku_id` is omitted, `qingmei-core` resolves it via `GET /api/emall/product/detail/static`.
+> - `CoursePackageDetail` includes `skuId`; `LessonWareItem` includes `productId` / `skuId`; `AfterClassExerciseItem` includes `questionTypeId` / `answerId`; `LessonPlayInfo` includes `videoMark` (`0` = main video, `1` = sub-video) with flexible numeric/string/bool deserialization.
+> - `course_cache_ware_pdf` resolves watermarked download URLs via `/api/office/app/emall/getWareWithWatermarkV2` (accepting `https://` and `http://` resolved URLs) before caching locally.
+> - `course_get_note` forwards `spec_id` and falls back to paginated note listing (`/api/mynote/my/note/list/page`) when `/api/mynote/one` returns empty.
 
 ## 7. Study Center
 
@@ -153,11 +170,3 @@
 | `prefs_save` | `{ prefs: ClientPreferences }` | `()` |
 | `cache_get_stats` | `{}` | `CacheStats` |
 | `cache_clear` | `{}` | `CacheStats` |
-
----
-
-## 10. Stage 2 File Ownership Matrix (`apps/qingmei-app/ui`)
-
-- **Frozen Contract Files** (do NOT conflict): `Cargo.toml`, `Trunk.toml`, `index.html`, `src/main.rs`, `src/state.rs`, `src/ipc.rs`, `src/components/mod.rs`, `src/pages/mod.rs`.
-- **Worker C (Question / CBT / Laws / Personal Bank / Shell)**: `styles/app.css`, `src/app.rs`, `src/components/common/**`, `src/pages/question/**`.
-- **Worker D (Courses / TCPlayer / Study Center / Quiz / Experience / News)**: `styles/courses.css`, `public/tcplayer-bridge.js`, `src/components/tcplayer.rs`, `src/pages/course/**`.
