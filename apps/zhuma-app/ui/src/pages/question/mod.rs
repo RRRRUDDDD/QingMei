@@ -1,20 +1,48 @@
-//! Login, Home Workbench, Question Bank, CBT Simulator, Laws, Recite, Personal Bank & Settings (owned by Worker C).
+//! Question Bank, CBT Simulator, Laws & Recite, Personal Bank, Login, Home & Settings pages (owned by Worker C).
 
-use leptos::prelude::*;
+pub mod cbt_exercise;
+pub mod home;
+pub mod laws_recite;
+pub mod login;
+pub mod personal_bank;
+pub mod question_bank;
+pub mod search_question;
+pub mod selected_case;
+pub mod settings;
 
-use crate::state::AppContext;
+pub use cbt_exercise::CbtExercisePage;
+pub use home::HomePage;
+pub use laws_recite::LawsRecitePage;
+pub use login::LoginPage;
+pub use personal_bank::PersonalBankPage;
+pub use question_bank::QuestionBankPage;
+pub use search_question::SearchQuestionPage;
+pub use selected_case::SelectedCasePage;
+pub use settings::SettingsPage;
 
-#[component]
-pub fn QuestionHomePlaceholder() -> impl IntoView {
-    let ctx = use_context::<AppContext>();
-    let biz_label = move || {
-        ctx.map(|c| c.business_type.get().display_name())
-            .unwrap_or("法考")
-    };
-    view! {
-        <section class="zhuma-home-placeholder">
-            <h1>"竹马纯净客户端"</h1>
-            <p>"当前考种：" {biz_label}</p>
-        </section>
+use zhuma_shared::{LessonPlayInfo, TeacherVideoSignInfo, TencentVodSign};
+
+/// Converts signed teacher video explanation metadata into `LessonPlayInfo` for `TcPlayerView`.
+pub fn teacher_sign_to_play_info(
+    question_id: String,
+    sign: TeacherVideoSignInfo,
+) -> LessonPlayInfo {
+    LessonPlayInfo {
+        lesson_id: question_id,
+        title: sign.title.unwrap_or_else(|| "名师视频解析".to_string()),
+        app_id: Some(sign.app_id.clone()),
+        file_id: Some(sign.file_id),
+        video_sign: Some(TencentVodSign {
+            app_id: sign.app_id,
+            t: sign.t,
+            us: sign.us,
+            sign: sign.sign,
+        }),
+        psign: sign.psign,
+        license_url: sign.license_url,
+        play_url: sign.video_url,
+        duration_secs: sign.duration_secs.unwrap_or(0),
+        has_buy: true,
+        ..LessonPlayInfo::default()
     }
 }
