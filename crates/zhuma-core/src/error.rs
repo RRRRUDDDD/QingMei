@@ -57,4 +57,57 @@ impl From<std::io::Error> for ZhumaError {
     }
 }
 
+impl From<ZhumaError> for zhuma_shared::ApiErrorDto {
+    fn from(err: ZhumaError) -> Self {
+        match err {
+            ZhumaError::SessionExpired(message) => Self {
+                code: "SESSION_EXPIRED".into(),
+                message,
+                session_expired: true,
+                ..Self::default()
+            },
+            ZhumaError::RiskControlRequired(challenge) => Self {
+                code: "RISK_CONTROL_REQUIRED".into(),
+                message: challenge.message,
+                risk_control_required: true,
+                captcha_region: Some(challenge.captcha_region),
+                captcha_scene_id: Some(challenge.captcha_scene_id),
+                captcha_prefix: Some(challenge.captcha_prefix),
+                captcha_url: challenge.captcha_url,
+                ..Self::default()
+            },
+            ZhumaError::Api { code, message, .. } => Self {
+                code: code.unwrap_or_else(|| "API_ERROR".into()),
+                message,
+                ..Self::default()
+            },
+            ZhumaError::Network(e) => Self {
+                code: "NETWORK_ERROR".into(),
+                message: e.to_string(),
+                ..Self::default()
+            },
+            ZhumaError::Sign(message) => Self {
+                code: "SIGN_ERROR".into(),
+                message,
+                ..Self::default()
+            },
+            ZhumaError::Storage(message) => Self {
+                code: "STORAGE_ERROR".into(),
+                message,
+                ..Self::default()
+            },
+            ZhumaError::Serialization(e) => Self {
+                code: "SERIALIZATION_ERROR".into(),
+                message: e.to_string(),
+                ..Self::default()
+            },
+            ZhumaError::InvalidInput(message) => Self {
+                code: "INVALID_INPUT".into(),
+                message,
+                ..Self::default()
+            },
+        }
+    }
+}
+
 pub type ZhumaResult<T> = Result<T, ZhumaError>;

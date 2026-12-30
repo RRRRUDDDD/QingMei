@@ -4,6 +4,7 @@ members = [
     "crates/zhuma-shared",
     "crates/zhuma-core",
     "crates/zhuma-cli",
+    "apps/zhuma-app/ui",
 ]
 
 [workspace.package]

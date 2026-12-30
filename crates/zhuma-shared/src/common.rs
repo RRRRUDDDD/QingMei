@@ -262,6 +262,26 @@ pub struct NavbarExpressInfo {
     pub shortcuts: Vec<NavbarShortcutItem>,
 }
 
+/// Structured error returned across the Tauri v2 IPC boundary (`Result<T, ApiErrorDto>`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApiErrorDto {
+    pub code: String,
+    pub message: String,
+    pub session_expired: bool,
+    pub risk_control_required: bool,
+    pub captcha_region: Option<String>,
+    pub captcha_scene_id: Option<String>,
+    pub captcha_prefix: Option<String>,
+    pub captcha_url: Option<String>,
+}
+
+impl std::fmt::Display for ApiErrorDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
 /// Local offline cache statistics for the client settings view.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]

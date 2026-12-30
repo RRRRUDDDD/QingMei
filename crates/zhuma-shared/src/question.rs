@@ -406,6 +406,16 @@ pub struct PersonalBankStats {
     pub wrong_removal_rule: WrongRemovalRule,
 }
 
+/// Personal question bank collection category (`mineType` `"01"` / `"02"` / `"03"`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PersonalBankSection {
+    #[default]
+    Wrong,
+    Favorite,
+    Note,
+}
+
 /// Grouping dimension for wrong questions, favorites, and notes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
