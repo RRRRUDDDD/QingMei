@@ -76,6 +76,27 @@ class SessionNotifier extends Notifier<AuthSessionInfo> {
     state = info;
   }
 
+  /// Hydrates authenticated session state, aligns active exam business type, and refreshes offline sync.
+  Future<void> completeLogin(AuthSessionInfo? info) async {
+    if (info != null) {
+      state = info;
+    } else {
+      await refresh();
+    }
+    if (state.isAuthenticated) {
+      await ref
+          .read(preferencesProvider.notifier)
+          .setDefaultBusinessType(state.businessType);
+      await ref.read(syncSummaryProvider.notifier).refresh();
+      final prefs = ref.read(preferencesProvider);
+      final sync = ref.read(syncSummaryProvider);
+      if (prefs.autoSyncEnabled &&
+          (sync.pendingCount > 0 || sync.failedCount > 0)) {
+        unawaited(ref.read(syncSummaryProvider.notifier).flushNow());
+      }
+    }
+  }
+
   Future<void> switchBusinessType(BusinessType biz) async {
     state = state.copyWith(businessType: biz);
     await ref.read(preferencesProvider.notifier).setDefaultBusinessType(biz);

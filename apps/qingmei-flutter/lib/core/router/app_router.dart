@@ -45,7 +45,10 @@ GoRouter createQingMeiRouter({
       // Standalone routes outside the shell (each renders its own WindowsTitleBar)
       GoRoute(
         path: '/login',
-        pageBuilder: (context, state) => _fadePage(state, const LoginPage()),
+        pageBuilder: (context, state) => _fadePage(
+          state,
+          LoginPage(redirectTo: state.uri.queryParameters['redirect']),
+        ),
       ),
       GoRoute(
         path: '/exercise/:paperId',

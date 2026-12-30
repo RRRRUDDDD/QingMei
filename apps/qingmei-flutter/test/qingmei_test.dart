@@ -10,6 +10,8 @@ import 'package:qingmei/core/ffi/qingmei_ffi.dart';
 import 'package:qingmei/core/models/models.dart';
 import 'package:qingmei/core/state/app_providers.dart';
 import 'package:qingmei/core/theme/qingmei_theme.dart';
+import 'package:qingmei/features/auth/aliyun_captcha_dialog.dart';
+import 'package:qingmei/features/auth/login_page.dart';
 import 'package:qingmei/widgets/app_shell.dart';
 
 /// Deterministic in-memory fake transport for headless Flutter widget & unit tests.
@@ -43,6 +45,52 @@ class FakeQingMeiTransport implements QingMeiTransport {
           'nickname': '青梅考生',
           'businessType': 'fakao',
           'deviceId': 'dev-test-01',
+        };
+      case 'auth_fetch_qr':
+        return {
+          'qrKey': 'qr-key-test-123456789',
+          'qrContent':
+              'https://www.zhumavip.com/java-api/api/office/userLogin/scanQrCode?action=login&qrCode=qr-key-test-123456789',
+          'expiresInSecs': 120,
+        };
+      case 'auth_poll_qr':
+        return {
+          'status': 'waiting',
+          'rawCode': '30028',
+          'message': '扫码登录未登录！',
+          'session': null,
+        };
+      case 'auth_send_sms':
+        final captcha = params?['captcha_verify_param'] as String?;
+        if (captcha == null || captcha.isEmpty) {
+          throw const ApiErrorDto(
+            code: 'RISK_CONTROL_REQUIRED',
+            message: '发送短信验证码前请先完成官方阿里云 Captcha 2.0 安全校验',
+            riskControlRequired: true,
+            captchaRegion: 'cn',
+            captchaSceneId: '134iaoa7',
+            captchaPrefix: 'tc2dox',
+            captchaUrl:
+                'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js',
+          );
+        }
+        return {
+          'success': true,
+          'riskControlRequired': false,
+          'message': '短信验证码已发送',
+        };
+      case 'auth_login_sms':
+        return {
+          'success': true,
+          'riskControlRequired': false,
+          'message': '登录成功',
+          'session': {
+            'isAuthenticated': true,
+            'userId': '90001',
+            'nickname': '法硕新考生',
+            'businessType': 'fashuo',
+            'deviceId': 'dev-test-01',
+          },
         };
       case 'sync_get_summary':
       case 'sync_flush_now':
@@ -325,6 +373,99 @@ void main() {
       await tester.tap(find.text('Ctrl+K'));
       await tester.pumpAndSettle();
       expect(find.text('切换浅色/深色/系统'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Zhuma Login Flow Optimizations', () {
+    test('Phone normalization, safe redirect sanitization, and Aliyun Captcha HTML builder', () {
+      expect(normalizeZhumaMobile(' 138 0013-8000 '), '13800138000');
+      expect(normalizeZhumaMobile('+86 13800138000'), '13800138000');
+
+      expect(sanitizeLoginRedirect('/courses'), '/courses');
+      expect(sanitizeLoginRedirect('/course/123?title=abc'), '/course/123?title=abc');
+      expect(sanitizeLoginRedirect('/login'), '/');
+      expect(sanitizeLoginRedirect('https://evil.example'), '/');
+      expect(sanitizeLoginRedirect('//evil.example'), '/');
+      expect(sanitizeLoginRedirect(null), '/');
+
+      final html = buildAliyunCaptchaHtml(
+        region: 'cn',
+        sceneId: '134iaoa7',
+        prefix: 'tc2dox',
+        scriptUrl: 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js',
+        isDark: false,
+      );
+      expect(html, contains('window.AliyunCaptchaConfig'));
+      expect(html, contains('window.initAliyunCaptcha'));
+      expect(html, contains('134iaoa7'));
+      expect(html, contains('tc2dox'));
+      expect(html, contains('captchaVerifyCallback'));
+    });
+
+    testWidgets('QR countdown stays visible on 30028 waiting and SMS captcha auto-resends',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      final container = ProviderContainer(
+        overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+      );
+      addTearDown(container.dispose);
+
+      var captchaLaunched = 0;
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: LoginPage(
+              captchaDialogLauncher: (
+                context, {
+                required region,
+                required sceneId,
+                required prefix,
+                scriptUrl,
+                hintMessage,
+              }) async {
+                captchaLaunched += 1;
+                expect(region, 'cn');
+                expect(sceneId, '134iaoa7');
+                expect(prefix, 'tc2dox');
+                return 'verified-aliyun-param-token';
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+
+      // QR poll returned 30028 ("扫码登录未登录！"), yet countdown MUST remain visible!
+      expect(fake.invokedMethods, contains('auth_poll_qr'));
+      expect(find.textContaining('二维码有效期还剩'), findsOneWidget);
+      expect(find.text('扫码登录未登录！'), findsNothing);
+
+      // Switch to SMS tab -> QR polling pauses
+      await tester.tap(find.text('手机验证码登录'));
+      await tester.pumpAndSettle();
+      final pollsBeforeSms =
+          fake.invokedMethods.where((m) => m == 'auth_poll_qr').length;
+      await tester.pump(const Duration(seconds: 3));
+      final pollsAfterSms =
+          fake.invokedMethods.where((m) => m == 'auth_poll_qr').length;
+      expect(pollsAfterSms, pollsBeforeSms);
+
+      // Enter formatted phone number and tap "获取验证码" -> auto-launches captcha and resends
+      await tester.enterText(find.byType(TextField).first, '138 0013 8000');
+      await tester.tap(find.text('获取验证码'));
+      await tester.pumpAndSettle();
+
+      expect(captchaLaunched, 1);
+      expect(
+        fake.invokedMethods.where((m) => m == 'auth_send_sms').length,
+        2,
+      );
+      expect(find.textContaining('重发'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

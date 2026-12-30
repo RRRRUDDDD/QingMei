@@ -191,7 +191,20 @@ class QingMeiErrorView extends StatelessWidget {
         children: [
           if (isSessionExpired)
             FilledButton.icon(
-              onPressed: () => context.go('/login'),
+              onPressed: () {
+                String target = '/login';
+                try {
+                  final currentUri = GoRouterState.of(context).uri.toString();
+                  if (currentUri.startsWith('/') &&
+                      !currentUri.startsWith('/login')) {
+                    target = Uri(
+                      path: '/login',
+                      queryParameters: {'redirect': currentUri},
+                    ).toString();
+                  }
+                } catch (_) {}
+                context.go(target);
+              },
               icon: const Icon(Icons.login_rounded, size: 18),
               label: const Text('前往登录'),
             ),
