@@ -245,12 +245,13 @@ Extracted from `chunk.Login.3e5e9562.js` (module `43565`), `vendor.f3ec2a2c.js` 
        `{"status": 0, "code": 200, "data": { "token": "<opaque_hex_token>" }}`
 3. **Post-Login Token Binding**:
    - Store `token` and pass it identically as `token`, `mtoken`, and `stoken` headers.
-   - Immediately hydrate user profile via `GET /java-api/api/office/user/getSimpleUserByTokenV2` (signed — triggers `/api/x/sgn/issue`).
+   - Immediately hydrate user profile via `GET /java-api/api/office/user/getSimpleUserByTokenV2` (signed — triggers `/api/x/sgn/issue`), then best-effort hydrate the user's active exam business type via `GET /java-api/api/office/student/businessType/selectBusinessV2` (`104` Fakao / `90` Fashuo).
+   - Non-`200` poll responses map `30028` to `Waiting`, and inspect server status messages for `Scanned` / `Expired` / `Cancelled` lifecycle transitions.
 
 ### 3.2 Phone + SMS Login (Official Aliyun Captcha 2.0)
 
 1. **Official Human Verification (Aliyun Captcha 2.0 — NEVER bypass)**:
-   - Official frontend loads `https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js` and calls:
+   - Official frontend sets `window.AliyunCaptchaConfig = { region: "cn", prefix: "tc2dox" }` before loading `https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js`, then calls:
      ```js
      window.initAliyunCaptcha({
        region: "cn",
@@ -260,27 +261,29 @@ Extracted from `chunk.Login.3e5e9562.js` (module `43565`), `vendor.f3ec2a2c.js` 
        mode: "embed",
        element: "#captcha-element",
        button: "#captcha-button",
-       success: (captchaVerifyParam) => { /* pass as header to sendSmsLoginCode */ }
+       immediate: true,
+       success: (captchaVerifyParam) => { /* pass as header to sendSmsLoginCode */ },
+       captchaVerifyCallback: (captchaVerifyParam) => ({ captchaResult: true, bizResult: true })
      });
      ```
-   - When the client initiates SMS login without a `captchaVerifyParam`, `qingmei-core` returns `QingMeiError::RiskControlRequired { scene_id: "134iaoa7", prefix: "tc2dox", region: "cn" }` so the Tauri/Leptos UI renders the official Aliyun Captcha widget for manual user verification and passes the resulting `captchaVerifyParam` string back.
+   - When the client initiates SMS login without a `captchaVerifyParam`, `qingmei-core` returns `QingMeiError::RiskControlRequired { scene_id: "134iaoa7", prefix: "tc2dox", region: "cn" }`. The Flutter client (`apps/qingmei-flutter`) opens an isolated native WebView modal (`webview_windows` via local loopback origin / `webview_flutter` with `https://www.zhumavip.com/` baseUrl) hosting the official Aliyun Captcha 2.0 widget for manual user completion and automatically forwards the resulting `captchaVerifyParam` back to `sendSmsLoginCode`.
 2. **Send SMS Verification Code** (unsigned — in `U`):
    - `POST https://www.zhumavip.com/java-api/api/office/userLogin/sendSmsLoginCode`
    - Extra Header: `captchaVerifyParam: <param from official Aliyun Captcha>`
-   - Body: `{"mobile": "<11-digit phone matching ^\\d{11}$>"}`
-   - Cooldown: 60 seconds on `code == 200`.
+   - Body: `{"mobile": "<11-digit Mainland China phone normalized from spaces/hyphens/+86>"}`
+   - Cooldown: 60 seconds on `code == 200`. Rate-limit errors (`频繁` / `上限` / `稍后再试`) are returned as standard API errors rather than misclassified as Captcha challenges.
 3. **Submit SMS Code** (unsigned — in `U`):
    - `POST https://www.zhumavip.com/java-api/api/office/userLogin/userLogin`
    - Body:
      ```json
      {
        "mobile": "<11-digit phone>",
-       "code": "<4-digit SMS code>",
+       "code": "<4-6 digit SMS code>",
        "authType": "sms",
        "latestUtmSource": ""
      }
      ```
-   - Success response: `code == 200`, `data.token`. Then call `getSimpleUserByTokenV2`.
+   - Success response: `code == 200`, `data.token`. Then call `getSimpleUserByTokenV2` and best-effort `selectBusinessV2`.
 
 ### 3.3 Profile Hydration & Logout
 

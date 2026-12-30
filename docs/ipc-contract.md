@@ -33,6 +33,10 @@
 | `session_switch_business_type` | `{ business_type: BusinessType }` | `()` |
 | `session_navbar_express` | `{ business_type: BusinessType }` | `NavbarExpressInfo` |
 
+> **Auth Notes**:
+> - `auth_status` preserves cached local credentials on transient non-`SessionExpired` probe errors (offline / upstream hiccup tolerance) and clears the session on `30007`/`30008`.
+> - `auth_poll_qr` and `auth_login_sms` hydrate both user profile (`getSimpleUserByTokenV2`) and active `BusinessType` (`selectBusinessV2`) upon login; `auth_send_sms` normalizes Mainland China phone inputs and distinguishes Aliyun Captcha 2.0 challenges (`RISK_CONTROL_REQUIRED` / `riskControlRequired: true`) from SMS rate-limit errors.
+
 ## 2. Question Bank
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
