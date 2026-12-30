@@ -102,3 +102,11 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# window_manager (via cnativeapi) is only used on Windows desktop; skip building
+# its native C++ library on non-Windows platforms (avoids requiring Linux GTK3/X11
+# headers during `flutter test` on Ubuntu CI and keeps the Android APK lean).
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [android, ios, linux, macos]
