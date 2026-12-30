@@ -1,0 +1,331 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:qingmei/app.dart';
+import 'package:qingmei/core/ffi/qingmei_api.dart';
+import 'package:qingmei/core/ffi/qingmei_ffi.dart';
+import 'package:qingmei/core/models/models.dart';
+import 'package:qingmei/core/state/app_providers.dart';
+import 'package:qingmei/core/theme/qingmei_theme.dart';
+import 'package:qingmei/widgets/app_shell.dart';
+
+/// Deterministic in-memory fake transport for headless Flutter widget & unit tests.
+class FakeQingMeiTransport implements QingMeiTransport {
+  final StreamController<SyncQueueSummary> _syncCtrl =
+      StreamController<SyncQueueSummary>.broadcast();
+  final List<String> invokedMethods = [];
+  ClientPreferences storedPrefs = const ClientPreferences();
+
+  @override
+  Stream<SyncQueueSummary> get syncEvents => _syncCtrl.stream;
+
+  @override
+  Future<void> initialize(String appDataDir) async {}
+
+  @override
+  Future<dynamic> invoke(String method, [Map<String, dynamic>? params]) async {
+    invokedMethods.add(method);
+    switch (method) {
+      case 'prefs_get':
+        return storedPrefs.toJson();
+      case 'prefs_save':
+        storedPrefs = ClientPreferences.fromJson(
+          Map<String, dynamic>.from(params?['prefs'] as Map),
+        );
+        return null;
+      case 'auth_status':
+        return {
+          'isAuthenticated': true,
+          'userId': '10001',
+          'nickname': '青梅考生',
+          'businessType': 'fakao',
+          'deviceId': 'dev-test-01',
+        };
+      case 'sync_get_summary':
+      case 'sync_flush_now':
+        return {
+          'pendingCount': 0,
+          'failedCount': 0,
+          'isSyncing': false,
+        };
+      case 'session_navbar_express':
+        return {
+          'businessType': 'fakao',
+          'title': '2026 国家统一法律职业资格考试',
+          'motto': '每天进步一点点，法考必过！',
+          'countdownDays': 88,
+          'shortcuts': [],
+        };
+      case 'pb_stats':
+        return {
+          'businessType': 'fakao',
+          'wrongCount': 12,
+          'favoriteCount': 8,
+          'noteCount': 5,
+          'historyCount': 19,
+          'totalDoneCount': 320,
+          'accuracyRate': 82.5,
+          'wrongRemovalRule': 'never',
+        };
+      case 'study_today_tasks':
+        return [
+          {
+            'id': 't1',
+            'title': '民法总则精讲第 3 讲',
+            'courseTitle': '2026 民法系统班',
+            'status': 'unlearned',
+          },
+        ];
+      case 'exp_list':
+        return {
+          'records': [
+            {
+              'id': 'e1',
+              'title': '在职四个月高分通过法考主客观经验总结',
+              'authorName': '上岸学长',
+              'scoreBadge': '客观215 / 主观128',
+              'readCount': 1280,
+              'likeCount': 96,
+              'isLiked': false,
+            },
+          ],
+          'total': 1,
+          'pageNum': 1,
+          'pageSize': 20,
+          'hasMore': false,
+        };
+      case 'cache_get_stats':
+      case 'cache_clear':
+        return {
+          'statuteVersion': '2026.1',
+          'statuteArticleCount': 4200,
+          'cachedQuestionCount': 30,
+          'cachedWareCount': 2,
+          'dbSizeBytes': 1048576,
+        };
+      case 'sync_list_pending':
+        return [];
+      default:
+        return {};
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _syncCtrl.close();
+  }
+}
+
+void main() {
+  group('FFI Codec & DTO Roundtrip Tests', () {
+    test('FfiCodec encodes params and decodes success / error envelopes', () {
+      expect(FfiCodec.encodeParams(null), '{}');
+      expect(FfiCodec.encodeParams({}), '{}');
+      expect(
+        FfiCodec.encodeParams({'business_type': 'fakao', 'page_num': 1}),
+        '{"business_type":"fakao","page_num":1}',
+      );
+
+      final okData = FfiCodec.decodeEnvelope(
+        '{"ok":true,"data":{"uiThemeMode":"dark","sidebarCollapsed":true,"cbtTheme":"theme2"}}',
+      );
+      final prefs = ClientPreferences.fromJson(Map<String, dynamic>.from(okData as Map));
+      expect(prefs.uiThemeMode, UiThemeMode.dark);
+      expect(prefs.sidebarCollapsed, true);
+      expect(prefs.cbtTheme, CbtTheme.theme2);
+
+      expect(
+        () => FfiCodec.decodeEnvelope(
+          '{"ok":false,"error":{"code":"SESSION_EXPIRED","message":"登录已失效","sessionExpired":true,"riskControlRequired":false}}',
+        ),
+        throwsA(
+          isA<ApiErrorDto>()
+              .having((e) => e.code, 'code', 'SESSION_EXPIRED')
+              .having((e) => e.sessionExpired, 'sessionExpired', true),
+        ),
+      );
+    });
+
+    test('Native Windows FFI DLL roundtrip (prefs & QR) when library is present', () async {
+      if (!Platform.isWindows) return;
+      final dllFile = File('windows/native/qingmei_ffi.dll');
+      if (!dllFile.existsSync()) return;
+
+      final transport = NativeFfiTransport();
+      final tempDir = await Directory.systemTemp.createTemp('qingmei_flutter_ffi_test_');
+      try {
+        final api = QingMeiApi(transport);
+        await api.initialize(tempDir.path);
+
+        final initial = await api.prefsGet();
+        expect(initial.uiThemeMode, UiThemeMode.system);
+
+        await api.prefsSave(initial.copyWith(
+          uiThemeMode: UiThemeMode.dark,
+          sidebarCollapsed: true,
+          cbtTheme: CbtTheme.theme3,
+        ));
+        final reloaded = await api.prefsGet();
+        expect(reloaded.uiThemeMode, UiThemeMode.dark);
+        expect(reloaded.sidebarCollapsed, true);
+        expect(reloaded.cbtTheme, CbtTheme.theme3);
+
+        final qr = await api.authFetchQr();
+        expect(qr.qrContent, contains('zhumavip.com'));
+        expect(qr.expiresInSecs, 120);
+      } finally {
+        await transport.dispose();
+        try {
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        } catch (_) {
+          // Static Rust SQLite handle inside qingmei_ffi.dll remains open until process exit on Windows.
+        }
+      }
+    });
+  });
+
+  group('QingMei MD3 × NotebookLM Three-State Theme & CBT Palette Tests', () {
+    test('Light & Dark themes match QingMei Jade Teal & NotebookLM surface tokens', () {
+      final light = QingMeiTheme.light();
+      final dark = QingMeiTheme.dark();
+
+      expect(light.useMaterial3, isTrue);
+      expect(dark.useMaterial3, isTrue);
+      expect(light.colorScheme.primary, const Color(0xFF006A60));
+      expect(dark.colorScheme.primary, const Color(0xFF7FD5C7));
+
+      final lightExt = light.extension<QingMeiColors>()!;
+      final darkExt = dark.extension<QingMeiColors>()!;
+      expect(lightExt.canvas, const Color(0xFFEFF4F3));
+      expect(lightExt.surfacePaper, const Color(0xFFFFFFFF));
+      expect(darkExt.canvas, const Color(0xFF0E1413));
+      expect(darkExt.surfacePaper, const Color(0xFF161D1C));
+
+      // All 5 CBT palettes exist and remain independent of UI theme mode
+      final palettes = CbtTheme.values.map(CbtThemePalette.of).toList();
+      expect(palettes.length, 5);
+      expect(palettes.map((p) => p.background).toSet().length, 5);
+      expect(CbtThemePalette.of(CbtTheme.theme5).isDark, isTrue);
+      expect(CbtThemePalette.of(CbtTheme.theme2).isDark, isFalse);
+    });
+
+    testWidgets('Three-state UiThemeMode switches MaterialApp.themeMode and persists',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      final container = ProviderContainer(
+        overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const QingMeiApp(skipBootstrap: true, initialLocation: '/settings'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      MaterialApp app() => tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(app().themeMode, ThemeMode.system);
+
+      await container.read(preferencesProvider.notifier).setUiThemeMode(UiThemeMode.dark);
+      await tester.pumpAndSettle();
+      expect(app().themeMode, ThemeMode.dark);
+      expect(fake.storedPrefs.uiThemeMode, UiThemeMode.dark);
+
+      await container.read(preferencesProvider.notifier).setUiThemeMode(UiThemeMode.light);
+      await tester.pumpAndSettle();
+      expect(app().themeMode, ThemeMode.light);
+      expect(fake.storedPrefs.uiThemeMode, UiThemeMode.light);
+    });
+  });
+
+  group('Three-Device Viewport Breakpoint Adaptive Shell Tests', () {
+    Future<void> pumpAtSize(
+      WidgetTester tester,
+      Size size,
+      FakeQingMeiTransport fake, {
+      bool forceWindowsTitleBar = false,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: QingMeiApp(
+            skipBootstrap: true,
+            forceShowWindowsTitleBarForTest: forceWindowsTitleBar,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('Phone 360x780 renders 5-Tab NavigationBar without overflow', (tester) async {
+      final fake = FakeQingMeiTransport();
+      await pumpAtSize(tester, const Size(360, 780), fake);
+
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.byType(NavigationRail), findsNothing);
+      expect(find.text('工作台'), findsWidgets);
+      expect(find.text('题库'), findsWidgets);
+      expect(find.text('课程'), findsWidgets);
+      expect(find.text('错题本'), findsWidgets);
+      expect(find.text('法条'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Pad 820x1180 & 1180x820 renders 80dp NavigationRail', (tester) async {
+      final fake = FakeQingMeiTransport();
+      await pumpAtSize(tester, const Size(820, 1180), fake);
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await pumpAtSize(tester, const Size(1180, 820), fake);
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Desktop 1440x900 renders custom titlebar, collapsible sidebar & Ctrl+K palette',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      await pumpAtSize(
+        tester,
+        const Size(1440, 900),
+        fake,
+        forceWindowsTitleBar: true,
+      );
+
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.text('核心学习'), findsOneWidget);
+      expect(find.text('学习中心'), findsOneWidget);
+      expect(find.text('拓展与工具'), findsOneWidget);
+      expect(find.text('Ctrl+K'), findsOneWidget);
+      expect(kAllNavDestinations.length, 17);
+
+      // Collapse sidebar to 80dp NavigationRail
+      await tester.tap(find.byTooltip('折叠侧栏'));
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(fake.storedPrefs.sidebarCollapsed, isTrue);
+
+      // Open Ctrl+K command palette via titlebar pill
+      await tester.tap(find.text('Ctrl+K'));
+      await tester.pumpAndSettle();
+      expect(find.text('切换浅色/深色/系统'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}

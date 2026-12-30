@@ -1,0 +1,1514 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/models/models.dart';
+import '../../core/state/app_providers.dart';
+import '../../core/theme/qingmei_theme.dart';
+import '../../widgets/adaptive_modal.dart';
+import '../../widgets/state_views.dart';
+
+class QuestionBankPage extends ConsumerStatefulWidget {
+  const QuestionBankPage({super.key});
+
+  @override
+  ConsumerState<QuestionBankPage> createState() => _QuestionBankPageState();
+}
+
+class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
+  BusinessType? _loadedBiz;
+  int _activeSegment = 0; // 0: 考点刷题, 1: 历年真题, 2: 智能组卷
+
+  // Lobby & Catalog
+  bool _loadingLobby = true;
+  Object? _lobbyError;
+  QuestionBankLobby? _lobby;
+  CatalogMode _catalogMode = CatalogMode.knowledgeNetwork;
+  final Set<String> _expandedSubjectIds = <String>{};
+  final Map<String, List<CatalogNode>> _subjectTrees = {};
+  final Set<String> _loadingSubjectIds = <String>{};
+
+  // Past Exams
+  bool _pastExamsSubjective = false;
+  bool _loadingPastExams = false;
+  Object? _pastExamsError;
+  List<PastExamYearGroup> _pastExams = const [];
+
+  // Smart Volumes
+  bool _loadingSmart = false;
+  Object? _smartError;
+  SmartVolumeFilterOptions? _smartFilters;
+  List<SmartVolumeCatalogItem> _smartVolumes = const [];
+  final Set<String> _selectedSmartSubjects = <String>{};
+  final Set<String> _selectedSmartYears = <String>{};
+  final Set<String> _selectedSmartTypes = <String>{};
+  String? _selectedSmartDifficulty;
+  int _smartQuestionCount = 20;
+  bool _smartExcludeDone = false;
+  bool _generatingSmart = false;
+
+  // Practice settings
+  PracticeSettings _practiceSettings = const PracticeSettings(questionCount: 15);
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      final prefs = ref.read(preferencesProvider);
+      _practiceSettings = PracticeSettings(
+        questionCount: prefs.defaultQuestionCount,
+      );
+      _loadAllForCurrentBiz();
+    });
+  }
+
+  Future<void> _loadAllForCurrentBiz() async {
+    final biz = ref.read(activeBusinessTypeProvider);
+    _loadedBiz = biz;
+    _expandedSubjectIds.clear();
+    _subjectTrees.clear();
+    _selectedSmartSubjects.clear();
+    _selectedSmartYears.clear();
+    _selectedSmartTypes.clear();
+    _selectedSmartDifficulty = null;
+
+    await Future.wait([
+      _loadLobby(biz),
+      _loadPastExams(biz),
+      _loadSmartVolumes(biz),
+    ]);
+  }
+
+  Future<void> _loadLobby(BusinessType biz) async {
+    if (mounted) {
+      setState(() {
+        _loadingLobby = true;
+        _lobbyError = null;
+      });
+    }
+    try {
+      final lobby = await ref.read(qingMeiApiProvider).qbLobby(biz);
+      if (!mounted) return;
+      setState(() {
+        _lobby = lobby;
+        _loadingLobby = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lobbyError = e;
+        _loadingLobby = false;
+      });
+    }
+  }
+
+  Future<void> _loadPastExams(BusinessType biz) async {
+    if (mounted) {
+      setState(() {
+        _loadingPastExams = true;
+        _pastExamsError = null;
+      });
+    }
+    try {
+      final groups = await ref
+          .read(qingMeiApiProvider)
+          .qbPastExams(biz, isSubjective: _pastExamsSubjective);
+      if (!mounted) return;
+      setState(() {
+        _pastExams = groups;
+        _loadingPastExams = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pastExamsError = e;
+        _loadingPastExams = false;
+      });
+    }
+  }
+
+  Future<void> _loadSmartVolumes(BusinessType biz) async {
+    if (mounted) {
+      setState(() {
+        _loadingSmart = true;
+        _smartError = null;
+      });
+    }
+    try {
+      final api = ref.read(qingMeiApiProvider);
+      final results = await Future.wait([
+        api.qbSmartVolumeFilters(biz),
+        api.qbSmartVolumes(biz),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _smartFilters = results[0] as SmartVolumeFilterOptions;
+        _smartVolumes = results[1] as List<SmartVolumeCatalogItem>;
+        _loadingSmart = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _smartError = e;
+        _loadingSmart = false;
+      });
+    }
+  }
+
+  Future<void> _toggleSubjectTree(QuestionTypeItem subject) async {
+    final subjectKey = subject.subjectId ?? subject.id;
+    if (_expandedSubjectIds.contains(subjectKey)) {
+      setState(() => _expandedSubjectIds.remove(subjectKey));
+      return;
+    }
+    setState(() => _expandedSubjectIds.add(subjectKey));
+    await _fetchSubjectTree(subjectKey);
+  }
+
+  Future<void> _fetchSubjectTree(String subjectKey) async {
+    final cacheKey = '${_catalogMode.name}:$subjectKey';
+    if (_subjectTrees.containsKey(cacheKey)) return;
+
+    setState(() => _loadingSubjectIds.add(subjectKey));
+    try {
+      final biz = ref.read(activeBusinessTypeProvider);
+      final nodes = await ref.read(qingMeiApiProvider).qbCatalogTree(
+            biz,
+            subjectKey,
+            mode: _catalogMode,
+          );
+      if (!mounted) return;
+      setState(() {
+        _subjectTrees[cacheKey] = nodes;
+        _loadingSubjectIds.remove(subjectKey);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingSubjectIds.remove(subjectKey));
+      showQingMeiSnackBar(
+        context,
+        e is ApiErrorDto ? e.message : '加载目录树失败：$e',
+        isError: true,
+      );
+    }
+  }
+
+  void _openExercise(String id, String title, {bool isSubjective = false}) {
+    context.go(
+      '/exercise/${Uri.encodeComponent(id)}?title=${Uri.encodeComponent(title)}&subjective=$isSubjective',
+    );
+  }
+
+  Future<void> _generateSmartVolume() async {
+    setState(() => _generatingSmart = true);
+    try {
+      final biz = ref.read(activeBusinessTypeProvider);
+      final created = await ref.read(qingMeiApiProvider).qbGenerateSmartVolume(
+            SmartVolumeRequest(
+              businessType: biz,
+              subjectIds: _selectedSmartSubjects.toList(),
+              years: _selectedSmartYears.toList(),
+              questionTypeIds: _selectedSmartTypes.toList(),
+              difficulty: _selectedSmartDifficulty,
+              questionCount: _smartQuestionCount,
+              excludeDone: _smartExcludeDone,
+            ),
+          );
+      if (!mounted) return;
+      setState(() {
+        _smartVolumes = [created, ..._smartVolumes];
+        _generatingSmart = false;
+      });
+      showQingMeiSnackBar(context, '智能组卷成功：「${created.title}」');
+      _openExercise(created.id, created.title, isSubjective: false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _generatingSmart = false);
+      showQingMeiSnackBar(
+        context,
+        e is ApiErrorDto ? e.message : '智能组卷失败：$e',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _showPracticeSettingsModal() async {
+    int count = _practiceSettings.questionCount;
+    bool excludeDone = _practiceSettings.excludeDone;
+    bool onlyWrong = _practiceSettings.onlyWrong;
+    final startYearCtrl = TextEditingController(
+      text: _practiceSettings.startYear?.toString() ?? '',
+    );
+    final endYearCtrl = TextEditingController(
+      text: _practiceSettings.endYear?.toString() ?? '',
+    );
+
+    final confirmed = await showAdaptiveDialogOrSheet<bool>(
+      context: context,
+      title: '刷题偏好设置',
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '每次抽题数量：$count 题',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final n in [10, 15, 20, 30, 50])
+                      ChoiceChip(
+                        label: Text('$n 题'),
+                        selected: count == n,
+                        onSelected: (_) => setModalState(() => count = n),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('跳过已做题目'),
+                  subtitle: const Text('优先抽取未练习的新题'),
+                  value: excludeDone,
+                  onChanged: (v) => setModalState(() => excludeDone = v),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('仅刷错题'),
+                  subtitle: const Text('针对历史错题进行强化复盘'),
+                  value: onlyWrong,
+                  onChanged: (v) => setModalState(() => onlyWrong = v),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '真题年份区间（选填）',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: startYearCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: '起始年份',
+                          hintText: '如 2018',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: Text('至'),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: endYearCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: '结束年份',
+                          hintText: '如 2025',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+      actionsBuilder: (ctx) => [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: const Text('保存设置'),
+        ),
+      ],
+    );
+
+    if (confirmed == true && mounted) {
+      final startYear = int.tryParse(startYearCtrl.text.trim());
+      final endYear = int.tryParse(endYearCtrl.text.trim());
+      setState(() {
+        _practiceSettings = PracticeSettings(
+          questionCount: count,
+          startYear: startYear,
+          endYear: endYear,
+          excludeDone: excludeDone,
+          onlyWrong: onlyWrong,
+        );
+      });
+      final prefs = ref.read(preferencesProvider);
+      await ref
+          .read(preferencesProvider.notifier)
+          .update(prefs.copyWith(defaultQuestionCount: count));
+      if (mounted) {
+        showQingMeiSnackBar(context, '刷题偏好已更新（每次 $count 题）');
+      }
+    }
+
+    startYearCtrl.dispose();
+    endYearCtrl.dispose();
+  }
+
+  Future<void> _showClearRecordsModal() async {
+    ClearRecordScope scope = ClearRecordScope.objective1;
+    bool clearAll = true;
+    bool submitting = false;
+
+    await showAdaptiveDialogOrSheet<void>(
+      context: context,
+      title: '清空做题记录',
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: cs.errorContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: cs.error, size: 20),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          '清空记录后对应模块的进度将重置，且不可撤销，请谨慎操作。',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '选择清空范围',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in const [
+                      (ClearRecordScope.objective1, '客观卷一'),
+                      (ClearRecordScope.objective2, '客观卷二'),
+                      (ClearRecordScope.subjective, '主观题'),
+                      (ClearRecordScope.suji, '速记/法条'),
+                    ])
+                      ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: scope == entry.$1,
+                        onSelected: (_) => setModalState(() => scope = entry.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: clearAll,
+                  onChanged: (v) => setModalState(() => clearAll = v ?? true),
+                  title: const Text('清空该范围下全部章节进度'),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+                      child: const Text('取消'),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.error,
+                        foregroundColor: cs.onError,
+                      ),
+                      onPressed: submitting
+                          ? null
+                          : () async {
+                              setModalState(() => submitting = true);
+                              try {
+                                final biz = ref.read(activeBusinessTypeProvider);
+                                await ref
+                                    .read(qingMeiApiProvider)
+                                    .qbClearRecords(
+                                      ClearRecordRequest(
+                                        businessType: biz,
+                                        scope: scope,
+                                        clearAll: clearAll,
+                                      ),
+                                    );
+                                if (ctx.mounted) Navigator.of(ctx).pop();
+                                if (mounted) {
+                                  showQingMeiSnackBar(context, '做题记录已清空');
+                                  _loadAllForCurrentBiz();
+                                }
+                              } catch (e) {
+                                setModalState(() => submitting = false);
+                                if (mounted) {
+                                  showQingMeiSnackBar(
+                                    context,
+                                    e is ApiErrorDto ? e.message : '清空失败：$e',
+                                    isError: true,
+                                  );
+                                }
+                              }
+                            },
+                      icon: submitting
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.delete_outline_rounded, size: 18),
+                      label: const Text('确认清空'),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final biz = ref.watch(activeBusinessTypeProvider);
+    if (_loadedBiz != null && _loadedBiz != biz) {
+      Future.microtask(_loadAllForCurrentBiz);
+    }
+
+    final width = MediaQuery.sizeOf(context).width;
+    final isPhone = QingMeiBreakpoints.isPhone(width);
+    final pad = isPhone ? 14.0 : 24.0;
+    final cs = Theme.of(context).colorScheme;
+    final ext = context.qmColors;
+
+    return RefreshIndicator(
+      onRefresh: _loadAllForCurrentBiz,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(pad, isPhone ? 12 : 20, pad, 28),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
+                QingMeiPageHeader(
+                  title: '${biz.displayName}题库大厅',
+                  subtitle: '考点体系刷题 · 历年真题模考 · 智能按需组卷',
+                  icon: Icons.quiz_rounded,
+                  actions: [
+                    OutlinedButton.icon(
+                      onPressed: _showPracticeSettingsModal,
+                      icon: const Icon(Icons.tune_rounded, size: 17),
+                      label: Text('抽题 ${_practiceSettings.questionCount} 题'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _showClearRecordsModal,
+                      icon: const Icon(Icons.cleaning_services_rounded, size: 17),
+                      label: const Text('清空记录'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                _QuickBankShortcuts(businessType: biz),
+                const SizedBox(height: 16),
+                if (_lobby?.continuePaperId != null &&
+                    _lobby!.continuePaperId!.isNotEmpty) ...[
+                  QingMeiSectionCard(
+                    color: cs.primaryContainer.withValues(alpha: 0.42),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    onTap: () => _openExercise(
+                      _lobby!.continuePaperId!,
+                      _lobby!.continuePaperTitle ?? '继续上次刷题',
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.history_rounded, color: cs.primary, size: 22),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '继续上次刷题进度',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelMedium
+                                    ?.copyWith(
+                                      color: cs.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                              Text(
+                                _lobby!.continuePaperTitle ??
+                                    _lobby!.continuePaperId!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: () => _openExercise(
+                            _lobby!.continuePaperId!,
+                            _lobby!.continuePaperTitle ?? '继续刷题',
+                          ),
+                          child: const Text('继续'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                // Segmented switcher
+                SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment<int>(
+                      value: 0,
+                      icon: Icon(Icons.account_tree_rounded, size: 17),
+                      label: Text('考点刷题'),
+                    ),
+                    ButtonSegment<int>(
+                      value: 1,
+                      icon: Icon(Icons.history_edu_rounded, size: 17),
+                      label: Text('历年真题'),
+                    ),
+                    ButtonSegment<int>(
+                      value: 2,
+                      icon: Icon(Icons.auto_awesome_rounded, size: 17),
+                      label: Text('智能组卷'),
+                    ),
+                  ],
+                  selected: {_activeSegment},
+                  onSelectionChanged: (set) {
+                    setState(() => _activeSegment = set.first);
+                  },
+                ),
+                const SizedBox(height: 18),
+                if (_activeSegment == 0)
+                  _buildCatalogSection(cs, ext)
+                else if (_activeSegment == 1)
+                  _buildPastExamsSection(cs, ext)
+                else
+                  _buildSmartVolumeSection(cs, ext),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCatalogSection(ColorScheme cs, QingMeiColors ext) {
+    if (_loadingLobby) {
+      return const QingMeiLoadingView(message: '正在加载科目与考点目录...');
+    }
+    if (_lobbyError != null) {
+      return QingMeiErrorView(
+        error: _lobbyError!,
+        onRetry: () => _loadLobby(ref.read(activeBusinessTypeProvider)),
+      );
+    }
+    final subjects = _lobby?.subjects ?? const <QuestionTypeItem>[];
+    if (subjects.isEmpty) {
+      return const QingMeiEmptyView(
+        icon: Icons.folder_open_rounded,
+        title: '暂无科目目录',
+        subtitle: '请切换考试类型或稍后下拉刷新',
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              '目录维度：',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelLarge
+                  ?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            ChoiceChip(
+              avatar: const Icon(Icons.hub_rounded, size: 16),
+              label: const Text('知识网'),
+              selected: _catalogMode == CatalogMode.knowledgeNetwork,
+              onSelected: (_) {
+                if (_catalogMode != CatalogMode.knowledgeNetwork) {
+                  setState(() => _catalogMode = CatalogMode.knowledgeNetwork);
+                  for (final id in _expandedSubjectIds) {
+                    _fetchSubjectTree(id);
+                  }
+                }
+              },
+            ),
+            ChoiceChip(
+              avatar: const Icon(Icons.format_list_numbered_rounded, size: 16),
+              label: const Text('章节目录'),
+              selected: _catalogMode == CatalogMode.chapter,
+              onSelected: (_) {
+                if (_catalogMode != CatalogMode.chapter) {
+                  setState(() => _catalogMode = CatalogMode.chapter);
+                  for (final id in _expandedSubjectIds) {
+                    _fetchSubjectTree(id);
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        for (int i = 0; i < subjects.length; i++) ...[
+          if (i > 0) const SizedBox(height: 12),
+          _buildSubjectCard(subjects[i], cs, ext),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSubjectCard(
+    QuestionTypeItem subject,
+    ColorScheme cs,
+    QingMeiColors ext,
+  ) {
+    final subjectKey = subject.subjectId ?? subject.id;
+    final expanded = _expandedSubjectIds.contains(subjectKey);
+    final loadingTree = _loadingSubjectIds.contains(subjectKey);
+    final cacheKey = '${_catalogMode.name}:$subjectKey';
+    final nodes = _subjectTrees[cacheKey] ?? const <CatalogNode>[];
+    final progress = subject.totalCount > 0
+        ? (subject.doneCount / subject.totalCount).clamp(0.0, 1.0)
+        : 0.0;
+
+    return QingMeiSectionCard(
+      color: ext.surfacePaper,
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => _toggleSubjectTree(subject),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: subject.isSubjective
+                              ? cs.tertiaryContainer
+                              : cs.primaryContainer,
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: Icon(
+                          subject.isSubjective
+                              ? Icons.edit_document
+                              : Icons.menu_book_rounded,
+                          size: 20,
+                          color: subject.isSubjective
+                              ? cs.onTertiaryContainer
+                              : cs.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    subject.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                if (subject.isSubjective) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: cs.tertiaryContainer,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '主观',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: cs.onTertiaryContainer,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '已刷 ${subject.doneCount}/${subject.totalCount} 题 · 掌握率 ${subject.masteryRate.toStringAsFixed(1)}%',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: cs.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonal(
+                        onPressed: () => _openExercise(
+                          subject.id,
+                          subject.name,
+                          isSubjective: subject.isSubjective,
+                        ),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        child: const Text('直接刷题'),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        expanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 5,
+                      backgroundColor: ext.surfaceContainer,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            const Divider(height: 1),
+            if (loadingTree)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 10),
+                    Text('正在加载考点树...'),
+                  ],
+                ),
+              )
+            else if (nodes.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  '该科目暂无细分考点节点，可直接点击右上角「直接刷题」开始。',
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: cs.onSurfaceVariant),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                child: Column(
+                  children: [
+                    for (final node in nodes)
+                      _CatalogTreeTile(
+                        node: node,
+                        depth: 0,
+                        isSubjective: subject.isSubjective,
+                        onPractice: (n) => _openExercise(
+                          n.id,
+                          n.name,
+                          isSubjective: subject.isSubjective,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPastExamsSection(ColorScheme cs, QingMeiColors ext) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ChoiceChip(
+              label: const Text('客观题真题'),
+              selected: !_pastExamsSubjective,
+              onSelected: (_) {
+                if (_pastExamsSubjective) {
+                  setState(() => _pastExamsSubjective = false);
+                  _loadPastExams(ref.read(activeBusinessTypeProvider));
+                }
+              },
+            ),
+            ChoiceChip(
+              label: const Text('主观题真题'),
+              selected: _pastExamsSubjective,
+              onSelected: (_) {
+                if (!_pastExamsSubjective) {
+                  setState(() => _pastExamsSubjective = true);
+                  _loadPastExams(ref.read(activeBusinessTypeProvider));
+                }
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        if (_loadingPastExams)
+          const QingMeiLoadingView(message: '正在加载历年真题卷...')
+        else if (_pastExamsError != null)
+          QingMeiErrorView(
+            error: _pastExamsError!,
+            onRetry: () => _loadPastExams(ref.read(activeBusinessTypeProvider)),
+          )
+        else if (_pastExams.isEmpty)
+          const QingMeiEmptyView(
+            icon: Icons.history_edu_rounded,
+            title: '暂无历年真题数据',
+            subtitle: '尝试切换客观/主观题筛选或稍后重试',
+          )
+        else
+          Column(
+            children: [
+              for (int i = 0; i < _pastExams.length; i++) ...[
+                if (i > 0) const SizedBox(height: 14),
+                QingMeiSectionCard(
+                  color: ext.surfacePaper,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.primaryContainer,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${_pastExams[i].year} 年',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                color: cs.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            '共 ${_pastExams[i].papers.length} 套试卷',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: cs.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      for (int j = 0; j < _pastExams[i].papers.length; j++) ...[
+                        if (j > 0) const Divider(height: 14),
+                        _PastExamRow(
+                          paper: _pastExams[i].papers[j],
+                          onStart: () => _openExercise(
+                            _pastExams[i].papers[j].paperId,
+                            _pastExams[i].papers[j].title,
+                            isSubjective: _pastExams[i].papers[j].isSubjective ||
+                                _pastExamsSubjective,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSmartVolumeSection(ColorScheme cs, QingMeiColors ext) {
+    if (_loadingSmart) {
+      return const QingMeiLoadingView(message: '正在加载智能组卷条件...');
+    }
+    if (_smartError != null) {
+      return QingMeiErrorView(
+        error: _smartError!,
+        onRetry: () => _loadSmartVolumes(ref.read(activeBusinessTypeProvider)),
+      );
+    }
+
+    final filters = _smartFilters;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        QingMeiSectionCard(
+          color: ext.surfacePaper,
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.auto_awesome_rounded, color: cs.primary, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '定制专属智能试卷',
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              if (filters != null && filters.subjects.isNotEmpty) ...[
+                Text(
+                  '选择科目（可多选，不选默认全科）',
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final item in filters.subjects)
+                      FilterChip(
+                        label: Text(item.label),
+                        selected: _selectedSmartSubjects.contains(item.id),
+                        onSelected: (v) {
+                          setState(() {
+                            if (v) {
+                              _selectedSmartSubjects.add(item.id);
+                            } else {
+                              _selectedSmartSubjects.remove(item.id);
+                            }
+                          });
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (filters != null && filters.years.isNotEmpty) ...[
+                Text(
+                  '年份范围',
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final item in filters.years)
+                      FilterChip(
+                        label: Text(item.label),
+                        selected: _selectedSmartYears.contains(item.id),
+                        onSelected: (v) {
+                          setState(() {
+                            if (v) {
+                              _selectedSmartYears.add(item.id);
+                            } else {
+                              _selectedSmartYears.remove(item.id);
+                            }
+                          });
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (filters != null && filters.questionTypes.isNotEmpty) ...[
+                Text(
+                  '题型筛选',
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final item in filters.questionTypes)
+                      FilterChip(
+                        label: Text(item.label),
+                        selected: _selectedSmartTypes.contains(item.id),
+                        onSelected: (v) {
+                          setState(() {
+                            if (v) {
+                              _selectedSmartTypes.add(item.id);
+                            } else {
+                              _selectedSmartTypes.remove(item.id);
+                            }
+                          });
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (filters != null && filters.difficulties.isNotEmpty) ...[
+                Text(
+                  '题目难度',
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('不限难度'),
+                      selected: _selectedSmartDifficulty == null,
+                      onSelected: (_) =>
+                          setState(() => _selectedSmartDifficulty = null),
+                    ),
+                    for (final item in filters.difficulties)
+                      ChoiceChip(
+                        label: Text(item.label),
+                        selected: _selectedSmartDifficulty == item.id,
+                        onSelected: (_) =>
+                            setState(() => _selectedSmartDifficulty = item.id),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+              Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '组卷题量：',
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  for (final n in [10, 20, 30, 50])
+                    ChoiceChip(
+                      label: Text('$n 题'),
+                      selected: _smartQuestionCount == n,
+                      onSelected: (_) =>
+                          setState(() => _smartQuestionCount = n),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('排除已做过的题目'),
+                value: _smartExcludeDone,
+                onChanged: (v) => setState(() => _smartExcludeDone = v),
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: _generatingSmart ? null : _generateSmartVolume,
+                icon: _generatingSmart
+                    ? const SizedBox(
+                        width: 17,
+                        height: 17,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.auto_fix_high_rounded, size: 18),
+                label: Text(_generatingSmart ? '正在智能组卷...' : '生成并开始刷题'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          '已生成的智能试卷（${_smartVolumes.length}）',
+          style: Theme.of(context)
+              .textTheme
+              .titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 10),
+        if (_smartVolumes.isEmpty)
+          const QingMeiEmptyView(
+            icon: Icons.description_outlined,
+            title: '还没有生成过智能试卷',
+            subtitle: '在上方选择科目与题量后点击「生成并开始刷题」',
+          )
+        else
+          Column(
+            children: [
+              for (int i = 0; i < _smartVolumes.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                QingMeiSectionCard(
+                  color: ext.surfacePaper,
+                  padding: const EdgeInsets.all(14),
+                  onTap: () => _openExercise(
+                    _smartVolumes[i].id,
+                    _smartVolumes[i].title,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: cs.primaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.assignment_rounded,
+                          size: 20,
+                          color: cs.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _smartVolumes[i].title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              [
+                                '已做 ${_smartVolumes[i].doneCount}/${_smartVolumes[i].totalCount} 题',
+                                if (_smartVolumes[i].accuracy != null)
+                                  '正确率 ${_smartVolumes[i].accuracy!.toStringAsFixed(1)}%',
+                                if (_smartVolumes[i].createdAt != null &&
+                                    _smartVolumes[i].createdAt!.isNotEmpty)
+                                  _smartVolumes[i].createdAt!,
+                              ].join(' · '),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: cs.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: () => _openExercise(
+                          _smartVolumes[i].id,
+                          _smartVolumes[i].title,
+                        ),
+                        child: const Text('进入'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _QuickBankShortcuts extends StatelessWidget {
+  const _QuickBankShortcuts({required this.businessType});
+  final BusinessType businessType;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (businessType == BusinessType.fakao)
+          ActionChip(
+            avatar: Icon(Icons.cases_rounded, size: 17, color: cs.primary),
+            label: const Text('精选案例'),
+            onPressed: () => context.go('/selected-case'),
+          ),
+        ActionChip(
+          avatar: Icon(Icons.manage_search_rounded, size: 17, color: cs.primary),
+          label: const Text('搜题直达'),
+          onPressed: () => context.go('/search-question'),
+        ),
+        ActionChip(
+          avatar: Icon(Icons.style_rounded, size: 17, color: cs.primary),
+          label: const Text('985背诵 / 法条'),
+          onPressed: () => context.go('/laws-recite'),
+        ),
+        ActionChip(
+          avatar: Icon(Icons.folder_special_rounded, size: 17, color: cs.primary),
+          label: const Text('我的错题本'),
+          onPressed: () => context.go('/personal-bank'),
+        ),
+      ],
+    );
+  }
+}
+
+class _CatalogTreeTile extends StatefulWidget {
+  const _CatalogTreeTile({
+    required this.node,
+    required this.depth,
+    required this.isSubjective,
+    required this.onPractice,
+  });
+
+  final CatalogNode node;
+  final int depth;
+  final bool isSubjective;
+  final ValueChanged<CatalogNode> onPractice;
+
+  @override
+  State<_CatalogTreeTile> createState() => _CatalogTreeTileState();
+}
+
+class _CatalogTreeTileState extends State<_CatalogTreeTile> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final hasChildren = widget.node.children.isNotEmpty;
+    final leftIndent = (widget.depth * 14.0).clamp(0.0, 42.0);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () {
+            if (hasChildren) {
+              setState(() => _expanded = !_expanded);
+            } else {
+              widget.onPractice(widget.node);
+            }
+          },
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(leftIndent + 8, 9, 8, 9),
+            child: Row(
+              children: [
+                if (hasChildren)
+                  Icon(
+                    _expanded
+                        ? Icons.expand_more_rounded
+                        : Icons.chevron_right_rounded,
+                    size: 18,
+                    color: cs.onSurfaceVariant,
+                  )
+                else
+                  Icon(
+                    Icons.circle,
+                    size: 6,
+                    color: cs.primary.withValues(alpha: 0.65),
+                  ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.node.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontWeight: widget.depth == 0
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                      ),
+                      Text(
+                        '${widget.node.doneCount}/${widget.node.totalCount} 题 · 掌握 ${widget.node.masteryRate.toStringAsFixed(0)}%',
+                        style: Theme.of(context)
+                            .textTheme
+                            .labelSmall
+                            ?.copyWith(color: cs.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => widget.onPractice(widget.node),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('刷题'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (hasChildren && _expanded)
+          for (final child in widget.node.children)
+            _CatalogTreeTile(
+              node: child,
+              depth: widget.depth + 1,
+              isSubjective: widget.isSubjective,
+              onPractice: widget.onPractice,
+            ),
+      ],
+    );
+  }
+}
+
+class _PastExamRow extends StatelessWidget {
+  const _PastExamRow({required this.paper, required this.onStart});
+  final PastExamPaperItem paper;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onStart,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    paper.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      if (paper.subjectName != null &&
+                          paper.subjectName!.isNotEmpty)
+                        paper.subjectName!,
+                      '已答 ${paper.doneCount}/${paper.totalCount} 题',
+                      if (paper.score != null)
+                        '得分 ${paper.score!.toStringAsFixed(1)}',
+                    ].join(' · '),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.tonal(
+              onPressed: onStart,
+              child: Text(paper.doneCount > 0 ? '继续' : '模考'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
