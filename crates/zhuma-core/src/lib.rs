@@ -6,6 +6,7 @@ pub mod client;
 pub mod error;
 pub mod signer;
 pub mod storage;
+pub mod video_cipher;
 
 pub use client::{
     ApiEnvelope, FileSessionStore, MemorySessionStore, SessionCredentials, SessionStore,

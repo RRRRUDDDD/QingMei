@@ -327,14 +327,41 @@ async fn run_smoke(args: SmokeArgs, store: Arc<FileSessionStore>) -> Result<(), 
         fs_lobby.subjects.len()
     );
 
-    // 5. Main API: experience category tabs
+    // 5. Main API: experience category tabs & list
     let exp_tabs = client.quiz_news().experience_categories().await?;
+    let exp_posts = client.quiz_news().experience_posts(None, 1, 3).await?;
     println!(
-        "[OK] MAIN GET  /api/experience/category/getCategoryTab -> {} categories",
-        exp_tabs.len()
+        "[OK] MAIN GET/POST /api/experience/* -> {} categories, total_posts={}, fetched={}",
+        exp_tabs.len(),
+        exp_posts.total,
+        exp_posts.records.len()
     );
 
-    // 6. Main API: pcNews categories, list, hot news, hot tags
+    // 6. Main API: public open courses
+    let open_courses = client
+        .courses()
+        .open_courses(&zhuma_shared::OpenCourseQuery {
+            business_type: BusinessType::Fakao,
+            category_id: None,
+            teacher_id: None,
+            page_num: 1,
+            page_size: 5,
+        })
+        .await?;
+    println!(
+        "[OK] MAIN POST /api/office/school/emall/listProductOpenClass -> total={}, fetched={}",
+        open_courses.total,
+        open_courses.records.len()
+    );
+
+    // 7. CDN API: electronic statutes tree
+    let law_tree = client.laws_recite().fetch_law_tree().await?;
+    println!(
+        "[OK] CDN  GET  /api/laws/listV2 -> {} top-level statute categories",
+        law_tree.len()
+    );
+
+    // 8. Main API: pcNews categories, list, hot news, hot tags
     let news_cats = client
         .quiz_news()
         .news_categories(BusinessType::Fakao)

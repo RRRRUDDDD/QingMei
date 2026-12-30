@@ -1,8 +1,16 @@
 use serde::Deserialize;
+use serde_json::json;
 use zhuma_shared::{AuthSessionInfo, BusinessType, NavbarExpressInfo, NavbarShortcutItem};
 
 use crate::client::ZhumaClient;
 use crate::error::ZhumaResult;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBusinessItem {
+    #[serde(alias = "id")]
+    business_type_id: i32,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +30,8 @@ struct RawExpressBanner {
     #[serde(default, deserialize_with = "zhuma_shared::flex::de_flex_opt_string")]
     front_color: Option<String>,
     days: Option<i64>,
+    #[serde(default, deserialize_with = "zhuma_shared::flex::de_flex_opt_string")]
+    exam_date: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +67,49 @@ impl<'a> SessionApi<'a> {
     /// Probes session liveness (`getSimpleUserByTokenV2`) and returns the current session info.
     pub async fn check_session(&self) -> ZhumaResult<AuthSessionInfo> {
         self.client.check_session().await
+    }
+
+    /// Fetches the user's ordered business types (`GET /api/office/student/businessType/selectBusinessV2`).
+    ///
+    /// The first element represents the currently active exam type (Fakao 104 or Fashuo 90).
+    pub async fn business_types(&self) -> ZhumaResult<Vec<BusinessType>> {
+        let list: Vec<RawBusinessItem> = self
+            .client
+            .get_main(
+                "/api/office/student/businessType/selectBusinessV2",
+                &[("moduleId", "02,03".to_owned()), ("type", "0".to_owned())],
+            )
+            .await?;
+
+        let mut mapped: Vec<BusinessType> = list
+            .into_iter()
+            .filter_map(|item| BusinessType::from_id(item.business_type_id))
+            .collect();
+        if mapped.is_empty() {
+            mapped.push(BusinessType::Fakao);
+        }
+        if let Some(&active) = mapped.first() {
+            if let Some(mut creds) = self.client.session_store().load()? {
+                creds.business_type = active;
+                let _ = self.client.session_store().save(&creds);
+            }
+        }
+        Ok(mapped)
+    }
+
+    /// Queries available question-bank business types (`POST /api/office/question/businesstype/list`).
+    pub async fn question_business_types(&self) -> ZhumaResult<Vec<BusinessType>> {
+        let list: Vec<RawBusinessItem> = self
+            .client
+            .post_main(
+                "/api/office/question/businesstype/list",
+                &json!({ "moudleId": "02,03", "platform": "00" }),
+            )
+            .await?;
+        Ok(list
+            .into_iter()
+            .filter_map(|item| BusinessType::from_id(item.business_type_id))
+            .collect())
     }
 
     /// Fetches the user's currently selected business type (`selectBusinessV2`).
@@ -112,7 +165,7 @@ impl<'a> SessionApi<'a> {
                 .unwrap_or_default(),
             motto: express.as_ref().and_then(|e| e.documents.clone()),
             front_color: express.as_ref().and_then(|e| e.front_color.clone()),
-            exam_date: None,
+            exam_date: express.as_ref().and_then(|e| e.exam_date.clone()),
             countdown_days: express.and_then(|e| e.days),
             shortcuts,
         })
