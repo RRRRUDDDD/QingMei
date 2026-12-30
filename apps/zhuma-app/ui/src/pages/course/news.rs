@@ -1,0 +1,387 @@
+//! Exam Preparation News page — category stream, Feishu rich-text detail view,
+//! plus Hot News & Hot Tags sidebar (strictly zero mall/commercial links; owned by Worker D).
+
+use leptos::prelude::*;
+use zhuma_shared::{HotTagItem, NewsCategory, NewsDetail, NewsSummary, PageResult};
+
+use crate::ipc;
+use crate::pages::course::helpers::{sanitize_rich_html, PaginationBar};
+use crate::state::AppContext;
+
+#[component]
+pub fn NewsPage() -> impl IntoView {
+    let ctx = use_context::<AppContext>().unwrap_or_default();
+
+    let categories = RwSignal::new(Vec::<NewsCategory>::new());
+    let selected_cat = RwSignal::new(Option::<String>::None);
+    let selected_tag = RwSignal::new(Option::<String>::None);
+    let page = RwSignal::new(1_u32);
+
+    let loading = RwSignal::new(true);
+    let error_msg = RwSignal::new(Option::<String>::None);
+    let list_data = RwSignal::new(PageResult::<NewsSummary>::default());
+    let hot_news = RwSignal::new(Vec::<NewsSummary>::new());
+    let hot_tags = RwSignal::new(Vec::<HotTagItem>::new());
+
+    // Detail view state
+    let active_news_id = RwSignal::new(Option::<String>::None);
+    let detail = RwSignal::new(Option::<NewsDetail>::None);
+    let loading_detail = RwSignal::new(false);
+
+    // Load categories, hot news, and hot tags whenever business_type changes
+    Effect::new(move |_| {
+        let biz = ctx.business_type.get();
+        selected_cat.set(None);
+        selected_tag.set(None);
+        active_news_id.set(None);
+        page.set(1);
+        leptos::task::spawn_local(async move {
+            if let Ok(mut cats) = ipc::news_categories(biz).await {
+                cats.sort_by_key(|c| c.sort_order);
+                categories.set(cats);
+            }
+            if let Ok(hot) = ipc::news_hot(biz).await {
+                hot_news.set(hot);
+            }
+            if let Ok(tags) = ipc::news_hot_tags(biz).await {
+                hot_tags.set(tags);
+            }
+        });
+    });
+
+    // Load news list whenever business_type, category, tag, or page changes
+    Effect::new(move |_| {
+        let biz = ctx.business_type.get();
+        let cat = selected_cat.get();
+        let tag = selected_tag.get();
+        let p = page.get();
+        loading.set(true);
+        error_msg.set(None);
+        leptos::task::spawn_local(async move {
+            match ipc::news_list(biz, cat, tag, p, 12).await {
+                Ok(res) => list_data.set(res),
+                Err(e) => error_msg.set(Some(e.to_string())),
+            }
+            loading.set(false);
+        });
+    });
+
+    // Load news detail when active_news_id is set
+    Effect::new(move |_| {
+        let Some(nid) = active_news_id.get() else {
+            detail.set(None);
+            return;
+        };
+        loading_detail.set(true);
+        leptos::task::spawn_local(async move {
+            match ipc::news_detail(nid).await {
+                Ok(d) => detail.set(Some(d)),
+                Err(e) => {
+                    detail.set(None);
+                    ctx.notify(format!("加载资讯详情失败：{e}"));
+                }
+            }
+            loading_detail.set(false);
+        });
+    });
+
+    let has_more = Signal::derive(move || list_data.get().has_more);
+    let total = Signal::derive(move || list_data.get().total);
+
+    view! {
+        <section class="zhuma-course-shell">
+            <div class="zhuma-c-header">
+                <div class="zhuma-c-title-group">
+                    <h2 class="zhuma-c-title">"备考资讯"</h2>
+                    <span class="zhuma-c-badge">
+                        {move || ctx.business_type.get().display_name()}
+                    </span>
+                    {move || {
+                        selected_tag.get().map(|t| view! {
+                            <button
+                                type="button"
+                                class="zhuma-c-chip active"
+                                on:click=move |_| {
+                                    selected_tag.set(None);
+                                    page.set(1);
+                                }
+                            >
+                                {format!("标签：#{t} ×")}
+                            </button>
+                        })
+                    }}
+                </div>
+                {move || {
+                    active_news_id.get().is_some().then(|| view! {
+                        <button
+                            type="button"
+                            class="zhuma-c-btn"
+                            on:click=move |_| active_news_id.set(None)
+                        >
+                            "← 返回资讯列表"
+                        </button>
+                    })
+                }}
+            </div>
+
+            <div class="zhuma-news-layout">
+                // Main column: either Detail view or Category stream
+                <div>
+                    {move || {
+                        if active_news_id.get().is_some() {
+                            if loading_detail.get() {
+                                return view! { <div class="zhuma-c-loading">"正在加载资讯正文..."</div> }.into_any();
+                            }
+                            let Some(d) = detail.get() else {
+                                return view! { <div class="zhuma-c-empty">"未找到该资讯正文。"</div> }.into_any();
+                            };
+                            let html = sanitize_rich_html(&d.content_html);
+                            let s = d.summary;
+                            return view! {
+                                <article class="zhuma-c-card zhuma-c-stack">
+                                    <h1 style="margin: 0; font-size: 22px; line-height: 1.4;">{s.title}</h1>
+                                    <div class="zhuma-c-row zhuma-course-meta">
+                                        {s.category_name.map(|c| view! { <span class="zhuma-c-badge">{c}</span> })}
+                                        {d.author.map(|a| view! { <span>"作者：" {a}</span> })}
+                                        {d.source.map(|src| view! { <span>"来源：" {src}</span> })}
+                                        {s.published_at.map(|t| view! { <span>{t}</span> })}
+                                        <span>{format!("阅读 {}", s.read_count)}</span>
+                                    </div>
+                                    {(!s.tags.is_empty()).then(|| view! {
+                                        <div class="zhuma-c-row">
+                                            {s.tags
+                                                .into_iter()
+                                                .map(|tg| {
+                                                    let tg_click = tg.clone();
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            class="zhuma-c-chip"
+                                                            on:click=move |_| {
+                                                                selected_tag.set(Some(tg_click.clone()));
+                                                                active_news_id.set(None);
+                                                                page.set(1);
+                                                            }
+                                                        >
+                                                            {format!("#{tg}")}
+                                                        </button>
+                                                    }
+                                                })
+                                                .collect_view()}
+                                        </div>
+                                    })}
+                                    <div
+                                        class="zhuma-richtext-body"
+                                        style="padding-top: 12px; border-top: 1px solid var(--border, #e2e8f0);"
+                                        inner_html=html
+                                    ></div>
+                                </article>
+                            }.into_any();
+                        }
+
+                        view! {
+                            <div>
+                                <div class="zhuma-c-chip-bar" role="tablist">
+                                    <button
+                                        type="button"
+                                        class=move || {
+                                            if selected_cat.get().is_none() {
+                                                "zhuma-c-chip active"
+                                            } else {
+                                                "zhuma-c-chip"
+                                            }
+                                        }
+                                        on:click=move |_| {
+                                            selected_cat.set(None);
+                                            page.set(1);
+                                        }
+                                    >
+                                        "全部资讯"
+                                    </button>
+                                    {move || {
+                                        categories
+                                            .get()
+                                            .into_iter()
+                                            .map(|cat| {
+                                                let cid_cmp = cat.id.clone();
+                                                let cid_set = cat.id.clone();
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class=move || {
+                                                            if selected_cat.get().as_deref() == Some(cid_cmp.as_str()) {
+                                                                "zhuma-c-chip active"
+                                                            } else {
+                                                                "zhuma-c-chip"
+                                                            }
+                                                        }
+                                                        on:click=move |_| {
+                                                            selected_cat.set(Some(cid_set.clone()));
+                                                            page.set(1);
+                                                        }
+                                                    >
+                                                        {cat.name}
+                                                    </button>
+                                                }
+                                            })
+                                            .collect_view()
+                                    }}
+                                </div>
+
+                                {move || {
+                                    error_msg
+                                        .get()
+                                        .map(|err| view! { <div class="zhuma-c-error">{err}</div> })
+                                }}
+
+                                {move || {
+                                    if loading.get() {
+                                        view! { <div class="zhuma-c-loading">"正在加载备考资讯..."</div> }.into_any()
+                                    } else {
+                                        let list = list_data.get().records;
+                                        if list.is_empty() {
+                                            view! { <div class="zhuma-c-empty">"当前分类下暂无资讯文章。"</div> }.into_any()
+                                        } else {
+                                            view! {
+                                                <div class="zhuma-c-stack">
+                                                    {list
+                                                        .into_iter()
+                                                        .map(|item| {
+                                                            let nid_open = item.id.clone();
+                                                            let nid_btn = item.id.clone();
+                                                            view! {
+                                                                <article class="zhuma-c-card">
+                                                                    <div class="zhuma-c-between" style="margin-bottom: 6px;">
+                                                                        <div class="zhuma-c-row">
+                                                                            {item.category_name.map(|c| view! {
+                                                                                <span class="zhuma-c-badge">{c}</span>
+                                                                            })}
+                                                                            {item.published_at.map(|t| view! {
+                                                                                <span class="zhuma-course-meta">{t}</span>
+                                                                            })}
+                                                                        </div>
+                                                                        <span class="zhuma-course-meta">{format!("阅读 {}", item.read_count)}</span>
+                                                                    </div>
+                                                                    <h3
+                                                                        style="margin: 0 0 8px; font-size: 16px; line-height: 1.45; cursor: pointer;"
+                                                                        on:click=move |_| active_news_id.set(Some(nid_open.clone()))
+                                                                    >
+                                                                        {item.title}
+                                                                    </h3>
+                                                                    {item.summary.map(|sum| view! {
+                                                                        <p class="zhuma-course-meta" style="margin: 0 0 10px; line-height: 1.6;">{sum}</p>
+                                                                    })}
+                                                                    <div class="zhuma-c-between">
+                                                                        <div class="zhuma-c-row">
+                                                                            {item.tags
+                                                                                .into_iter()
+                                                                                .take(3)
+                                                                                .map(|t| view! { <span class="zhuma-c-badge zhuma-c-badge-slate">{format!("#{t}")}</span> })
+                                                                                .collect_view()}
+                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            class="zhuma-c-btn"
+                                                                            on:click=move |_| active_news_id.set(Some(nid_btn.clone()))
+                                                                        >
+                                                                            "阅读详情"
+                                                                        </button>
+                                                                    </div>
+                                                                </article>
+                                                            }
+                                                        })
+                                                        .collect_view()}
+                                                </div>
+                                            }.into_any()
+                                        }
+                                    }
+                                }}
+
+                                <PaginationBar page=page has_more=has_more total=total />
+                            </div>
+                        }.into_any()
+                    }}
+                </div>
+
+                // Sidebar: Hot News & Hot Tags (strictly non-commercial)
+                <aside class="zhuma-c-stack">
+                    <div class="zhuma-c-card">
+                        <h3 style="margin: 0 0 12px; font-size: 16px;">"热门资讯"</h3>
+                        {move || {
+                            let list = hot_news.get();
+                            if list.is_empty() {
+                                view! { <div class="zhuma-course-meta">"暂无热门资讯。"</div> }.into_any()
+                            } else {
+                                view! {
+                                    <div class="zhuma-c-stack" style="gap: 8px;">
+                                        {list
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(idx, item)| {
+                                                let nid = item.id.clone();
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="zhuma-ai-node-btn"
+                                                        on:click=move |_| active_news_id.set(Some(nid.clone()))
+                                                    >
+                                                        <div class="zhuma-c-row" style="align-items: flex-start;">
+                                                            <span class="zhuma-c-badge">{format!("{}", idx + 1)}</span>
+                                                            <span style="font-size: 13px; line-height: 1.45; font-weight: 500;">{item.title}</span>
+                                                        </div>
+                                                    </button>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </div>
+                                }.into_any()
+                            }
+                        }}
+                    </div>
+
+                    <div class="zhuma-c-card">
+                        <h3 style="margin: 0 0 12px; font-size: 16px;">"热门标签"</h3>
+                        {move || {
+                            let tags = hot_tags.get();
+                            if tags.is_empty() {
+                                view! { <div class="zhuma-course-meta">"暂无热门标签。"</div> }.into_any()
+                            } else {
+                                view! {
+                                    <div class="zhuma-c-row">
+                                        {tags
+                                            .into_iter()
+                                            .map(|tag| {
+                                                let name_cmp = tag.name.clone();
+                                                let name_set = tag.name.clone();
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class=move || {
+                                                            if selected_tag.get().as_deref() == Some(name_cmp.as_str()) {
+                                                                "zhuma-c-chip active"
+                                                            } else {
+                                                                "zhuma-c-chip"
+                                                            }
+                                                        }
+                                                        on:click=move |_| {
+                                                            selected_tag.set(Some(name_set.clone()));
+                                                            active_news_id.set(None);
+                                                            page.set(1);
+                                                        }
+                                                    >
+                                                        {format!("#{}", tag.name)}
+                                                        {tag.count.map(|c| format!(" ({c})")).unwrap_or_default()}
+                                                    </button>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </div>
+                                }.into_any()
+                            }
+                        }}
+                    </div>
+                </aside>
+            </div>
+        </section>
+    }
+}
