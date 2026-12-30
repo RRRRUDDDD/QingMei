@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/zhuma-shared",
-    "crates/zhuma-core",
-    "crates/zhuma-cli",
-    "apps/zhuma-app/ui",
-    "apps/zhuma-app/src-tauri",
+    "crates/qingmei-shared",
+    "crates/qingmei-core",
+    "crates/qingmei-cli",
+    "apps/qingmei-app/ui",
+    "apps/qingmei-app/src-tauri",
 ]
 
 [workspace.package]
@@ -15,8 +15,8 @@ license = "MIT"
 rust-version = "1.95"
 
 [workspace.dependencies]
-zhuma-shared = { path = "crates/zhuma-shared" }
-zhuma-core = { path = "crates/zhuma-core" }
+qingmei-shared = { path = "crates/qingmei-shared" }
+qingmei-core = { path = "crates/qingmei-core" }
 
 # Serialization & time (wasm32 + native compatible)
 serde = { version = "1.0", features = ["derive"] }

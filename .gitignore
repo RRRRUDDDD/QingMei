@@ -20,14 +20,24 @@
 credentials.json
 session.json
 .zhuma/
+.qingmei/
 
 # Frontend / Trunk / Tauri / Android build artifacts
-apps/zhuma-app/ui/dist
-apps/zhuma-app/src-tauri/gen/android/app/build
-apps/zhuma-app/src-tauri/gen/android/.gradle
-apps/zhuma-app/src-tauri/gen/android/local.properties
+apps/qingmei-app/ui/dist
+apps/qingmei-app/src-tauri/gen/android/app/build
+apps/qingmei-app/src-tauri/gen/android/.gradle
+apps/qingmei-app/src-tauri/gen/android/local.properties
 *.apk
 *.aab
+
+# Flutter compiled Rust FFI binaries (built locally or in CI)
+apps/qingmei-flutter/windows/native/*.dll
+apps/qingmei-flutter/android/app/src/main/jniLibs/**/*.so
+apps/qingmei-flutter/android/build/
+apps/qingmei-flutter/android/.gradle/
+apps/qingmei-flutter/android/local.properties
+apps/qingmei-flutter/build/
+apps/qingmei-flutter/.dart_tool/
 
 # OS / Editor / Temp files
 .DS_Store
