@@ -1,6 +1,6 @@
 # QingMei（青梅）— Zhuma (`zhumavip.com`) Client Protocol Specification
 
-> **Project**: **QingMei（青梅）** — 竹马第三方全栈纯 Rust 多端去商城客户端（[`https://github.com/RRRRUDDDD/QingMei`](https://github.com/RRRRUDDDD/QingMei)）
+> **Project**: **QingMei（青梅）** — 竹马第三方真原生多端（Flutter + Rust 核心）去商城纯净学习客户端（[`https://github.com/RRRRUDDDD/QingMei`](https://github.com/RRRRUDDDD/QingMei)）
 >
 > **Source**: Extracted strictly read-only from live publicly accessible frontend bundles (`https://www.zhumavip.com/`, build `2026_12_29_14_22_45`: `app.6f683a84.js`, `vendor.f3ec2a2c.js`, and 60+ route/shared chunks) and verified via strictly read-only HTTP probes against public endpoints.
 >
@@ -67,7 +67,7 @@ All JSON endpoints return:
 ### 1.4 64-Bit Snowflake ID Warning (`>= 15` Digits)
 
 The official frontend (`initInterceptors` in module `15866`) applies a regex `transformResponse` (`/"(\w+)":(\d{15,})/g -> "$1":"$2"`) to 35+ question/catalog/history/video APIs because the Java backend serializes 64-bit Snowflake IDs as **JSON numbers** (exceeding JS IEEE-754 safe integer precision).
-In Rust (`zhuma-shared` / `zhuma-core`), IDs such as `id`, `answerId`, `questionId`, `lessonId`, `userId`, `catalogId`, `errorAnswerId` **SHOULD deserialize flexibly from either a JSON number (`i64`/`u64`) or a JSON string** into `String` (or a dedicated `FlexId` helper) so both raw live responses and stringified fixtures deserialize losslessly.
+In Rust (`qingmei-shared` / `qingmei-core`), IDs such as `id`, `answerId`, `questionId`, `lessonId`, `userId`, `catalogId`, `errorAnswerId` **SHOULD deserialize flexibly from either a JSON number (`i64`/`u64`) or a JSON string** into `String` (or a dedicated `FlexId` helper) so both raw live responses and stringified fixtures deserialize losslessly.
 
 ---
 
@@ -129,7 +129,7 @@ Given a signing session `(aId, sId, sKey, clockOffset)` and an outgoing HTTP req
 3. **`CANONICAL_QUERY`**:
    - Parse the request's query string (after `?`) using standard `application/x-www-form-urlencoded` rules (`URLSearchParams`: `+` -> space, `%XX` -> UTF-8 bytes, duplicate keys preserved). If there are no query parameters, this field is `""`.
    - Sort `(key, value)` pairs by code-unit order: `cmp(k1, k2) != 0 ? cmp(k1, k2) : cmp(v1, v2)` (for BMP/ASCII/UTF-8 strings without unpaired surrogates, standard lexicographical `str::cmp` on Rust `&str` is identical to JS UTF-16 `<` / `>` for all ASCII and standard Chinese BMP characters; for non-BMP astral characters, sort by UTF-16 code units `s.encode_utf16()` to guarantee 100% parity with JS).
-   - Encode every key and value with `encode_component_zhuma(s)`:
+   - Encode every key and value with `encode_component_qingmei(s)`:
      - Percent-encode all UTF-8 bytes **except** unreserved set `A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, and `*` (`*` stays literal `*`!).
      - Space (`0x20`) is encoded as `+` (NOT `%20`).
      - Note that `!`, `'`, `(`, `)`, `~` ARE percent-encoded as uppercase `%21`, `%27`, `%28`, `%29`, `%7E`.
@@ -171,7 +171,7 @@ Given a signing session `(aId, sId, sKey, clockOffset)` and an outgoing HTTP req
 All 4 test vectors below were computed directly against the extracted module `15866` algorithm and are mirrored in [synthetic_sign_test_vectors.json](file:///e:/Downloads/zhuma/docs/fixtures/synthetic_sign_test_vectors.json).
 
 Shared synthetic session key across all 4 vectors:
-- `aId`: `zhuma-web-app-01`
+- `aId`: `qingmei-web-app-01`
 - `sId`: `a1b2c3d4e5f64789a0b1c2d3e4f56789`
 - `sKey` (Base64): `MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=` (32 raw ASCII bytes `0123456789abcdef0123456789abcdef`)
 
@@ -263,7 +263,7 @@ Extracted from `chunk.Login.3e5e9562.js` (module `43565`), `vendor.f3ec2a2c.js` 
        success: (captchaVerifyParam) => { /* pass as header to sendSmsLoginCode */ }
      });
      ```
-   - When the client initiates SMS login without a `captchaVerifyParam`, `zhuma-core` returns `ZhumaError::RiskControlRequired { scene_id: "134iaoa7", prefix: "tc2dox", region: "cn" }` so the Tauri/Leptos UI renders the official Aliyun Captcha widget for manual user verification and passes the resulting `captchaVerifyParam` string back.
+   - When the client initiates SMS login without a `captchaVerifyParam`, `qingmei-core` returns `QingMeiError::RiskControlRequired { scene_id: "134iaoa7", prefix: "tc2dox", region: "cn" }` so the Tauri/Leptos UI renders the official Aliyun Captcha widget for manual user verification and passes the resulting `captchaVerifyParam` string back.
 2. **Send SMS Verification Code** (unsigned — in `U`):
    - `POST https://www.zhumavip.com/java-api/api/office/userLogin/sendSmsLoginCode`
    - Extra Header: `captchaVerifyParam: <param from official Aliyun Captcha>`
@@ -561,7 +561,7 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 
 ## 6. Strictly Excluded Domains (Zero Mall / Zero Tracking)
 
-Clients and `zhuma-core` **MUST NOT** implement or invoke any endpoint belonging to:
+Clients and `qingmei-core` **MUST NOT** implement or invoke any endpoint belonging to:
 - Mall / Store / Books / Face-to-face sales (`/api/newYear/*`, `/api/office/doubleTwelve/*`, `/api/office/school/emall/product/hotList`, `/api/product/listV3/*`, `/api/sem/*`)
 - Shopping Cart & Orders (`/api/office/shopping/car/*`, `/api/orderSearch/*`, `/api/app/order/*`, `/api/third/*`, `/api/userAddress/*`)
 - Coupons, Points & VIP Membership (`/api/office/userCoupon/*`, `/api/pointTask/*`, `/api/user/member/*`, `/api/activityNewUser/*`, `/api/office/lottery/*`)

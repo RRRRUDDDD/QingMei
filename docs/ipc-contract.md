@@ -1,14 +1,21 @@
-# QingMei（青梅）— Zhuma Tauri v2 IPC Contract (`src-tauri` <-> `zhuma-ui`)
+# QingMei（青梅）— Service, FFI & IPC Contract (`qingmei-service` / `qingmei-ffi` / `src-tauri`)
 
-> **Project**: **QingMei（青梅）** — 竹马第三方全栈纯 Rust 多端去商城客户端（[`https://github.com/RRRRUDDDD/QingMei`](https://github.com/RRRRUDDDD/QingMei)）
+> **Project**: **QingMei（青梅）** — 竹马第三方真原生多端（Windows + Android）去商城纯净学习客户端（[`https://github.com/RRRRUDDDD/QingMei`](https://github.com/RRRRUDDDD/QingMei)）
 >
-> **Status**: FROZEN contract for Stage 2 parallel workers (Worker A `zhuma-core`, Worker B `src-tauri`, Worker C `zhuma-ui` Question/Tools, Worker D `zhuma-ui` Courses/StudyCenter).
+> **Architecture**:
+> - **Primary Client (`apps/qingmei-flutter`)**: Invokes all 86 methods asynchronously via a dedicated Dart worker `Isolate` calling the C-ABI library `crates/qingmei-ffi` (`qingmei_ffi.dll` on Windows, `libqingmei_ffi.so` on Android), backed by `crates/qingmei-service`.
+> - **Legacy Tauri Client (`apps/qingmei-app`)**: Exposes the exact same 86 methods over Tauri v2 `#[tauri::command(rename_all = "snake_case")]`.
+>
+> **C-ABI Exports (`crates/qingmei-ffi`)**:
+> 1. `qingmei_ffi_init(app_data_dir: *const c_char) -> *mut c_char` — initializes SQLite (`qingmei.db`, auto-migrating legacy `zhuma.db`), encrypted session store, HTTP client, and 30s background offline sync loop.
+> 2. `qingmei_ffi_invoke(method: *const c_char, params_json: *const c_char) -> *mut c_char` — dispatches any of the 86 methods below and returns `{"ok":true,"data":...}` or `{"ok":false,"error":ApiErrorDto}`.
+> 3. `qingmei_ffi_take_sync_event() -> *mut c_char` — pops the oldest queued `SyncQueueSummary` JSON event (or returns `NULL` when idle).
+> 4. `qingmei_ffi_free_string(ptr: *mut c_char)` — releases heap strings returned by the above functions.
 >
 > **Conventions**:
-> 1. Every `#[tauri::command(rename_all = "snake_case")]` MUST use `rename_all = "snake_case"` so Rust parameter names match the JSON argument keys sent by `apps/zhuma-app/ui/src/ipc.rs` **1-to-1** with zero camelCase mismatch.
-> 2. Every command returns `Result<T, ApiErrorDto>` where `T` and `ApiErrorDto` live in `zhuma-shared` (with `From<ZhumaError> for ApiErrorDto` implemented in `zhuma-core`).
+> 1. Top-level parameter JSON keys for every method are `snake_case` (matching `qingmei-service::dispatch_json` and `#[tauri::command(rename_all = "snake_case")]` **1-to-1**).
+> 2. Every method returns `Result<T, ApiErrorDto>` where `T` and `ApiErrorDto` live in `qingmei-shared` (`#[serde(rename_all = "camelCase")]`). `ClientPreferences` includes `uiThemeMode` (`system` | `light` | `dark`) and `sidebarCollapsed` (`bool`) with `#[serde(default)]` backward compatibility.
 > 3. Zero mall/store/cart/orders/coupons/VIP/Meiqia/Baidu/Sentry commands exist in this contract.
-> 4. All complex DTO payloads serialize via `zhuma-shared` (`#[serde(rename_all = "camelCase")]`). Top-level Tauri command argument keys are `snake_case`.
 
 ---
 
@@ -145,7 +152,7 @@
 
 ---
 
-## 10. Stage 2 File Ownership Matrix (`apps/zhuma-app/ui`)
+## 10. Stage 2 File Ownership Matrix (`apps/qingmei-app/ui`)
 
 - **Frozen Contract Files** (do NOT conflict): `Cargo.toml`, `Trunk.toml`, `index.html`, `src/main.rs`, `src/state.rs`, `src/ipc.rs`, `src/components/mod.rs`, `src/pages/mod.rs`.
 - **Worker C (Question / CBT / Laws / Personal Bank / Shell)**: `styles/app.css`, `src/app.rs`, `src/components/common/**`, `src/pages/question/**`.
