@@ -9,7 +9,7 @@ use zhuma_shared::{
 };
 
 use crate::ipc;
-use crate::pages::course::helpers::{sanitize_rich_html, PaginationBar};
+use crate::pages::course::helpers::{format_timestamp_datetime, sanitize_rich_html, PaginationBar};
 use crate::state::AppContext;
 
 #[component]
@@ -261,7 +261,7 @@ pub fn QaPage() -> impl IntoView {
                                                         })}
                                                     </div>
                                                     <span class="zhuma-course-meta">
-                                                        {format!("{} · {} 条回复", item.created_at, item.reply_count)}
+                                                        {format!("{} · {} 条回复", format_timestamp_datetime(&item.created_at), item.reply_count)}
                                                     </span>
                                                 </div>
 
@@ -308,7 +308,7 @@ pub fn QaPage() -> impl IntoView {
                                                                                                     {ans.author_name}
                                                                                                     {ans.author_role.map(|r| format!(" ({r})")).unwrap_or_default()}
                                                                                                 </strong>
-                                                                                                <span>{ans.created_at}</span>
+                                                                                                <span>{format_timestamp_datetime(&ans.created_at)}</span>
                                                                                             </div>
                                                                                             <div class="zhuma-richtext-body" inner_html=ans_html></div>
                                                                                         </div>

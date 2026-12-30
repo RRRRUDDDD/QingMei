@@ -28,6 +28,37 @@ fn schedule_status_badge(status: ScheduleStatus) -> (&'static str, &'static str)
     }
 }
 
+fn default_banner_motto(is_fakao: bool) -> &'static str {
+    if is_fakao {
+        "专注真题、知识网、主观机考与法条检索，零干扰高效提分。"
+    } else {
+        "法条离线检索 + 985 背诵卡片 + 历年真题，稳步夯实专业基础。"
+    }
+}
+
+fn format_banner_motto(motto: Option<&str>, countdown_days: Option<i64>, is_fakao: bool) -> String {
+    let Some(raw) = motto.map(str::trim).filter(|m| !m.is_empty()) else {
+        return default_banner_motto(is_fakao).to_string();
+    };
+    const PLACEHOLDERS: [&str; 4] = ["【】", "【 】", "[]", "[ ]"];
+    let has_placeholder = PLACEHOLDERS.iter().any(|p| raw.contains(p));
+    if !has_placeholder {
+        return raw.to_string();
+    }
+    if let Some(days) = countdown_days {
+        let days_str = days.to_string();
+        let mut rendered = raw.to_string();
+        for pat in PLACEHOLDERS {
+            if rendered.contains(pat) {
+                rendered = rendered.replace(pat, &days_str);
+            }
+        }
+        rendered
+    } else {
+        default_banner_motto(is_fakao).to_string()
+    }
+}
+
 #[component]
 pub fn HomePage() -> impl IntoView {
     let ctx = expect_context::<AppContext>();
@@ -112,17 +143,10 @@ pub fn HomePage() -> impl IntoView {
                     </h1>
                     <p style="margin:0;font-size:14px;opacity:0.92;">
                         {move || {
-                            express
-                                .get()
-                                .and_then(|e| e.motto)
-                                .filter(|m| !m.is_empty())
-                                .unwrap_or_else(|| {
-                                    if is_fakao() {
-                                        "专注真题、知识网、主观机考与法条检索，零干扰高效提分。".to_string()
-                                    } else {
-                                        "法条离线检索 + 985 背诵卡片 + 历年真题，稳步夯实专业基础。".to_string()
-                                    }
-                                })
+                            let info = express.get();
+                            let motto = info.as_ref().and_then(|e| e.motto.as_deref());
+                            let days = info.as_ref().and_then(|e| e.countdown_days);
+                            format_banner_motto(motto, days, is_fakao())
                         }}
                     </p>
                 </div>
@@ -407,5 +431,38 @@ pub fn HomePage() -> impl IntoView {
                 </div>
             </Show>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_banner_motto;
+
+    #[test]
+    fn replaces_fullwidth_and_ascii_bracket_placeholders() {
+        assert_eq!(
+            format_banner_motto(Some("距2027年客观题考试还有 【】 天"), Some(255), true),
+            "距2027年客观题考试还有 255 天"
+        );
+        assert_eq!(
+            format_banner_motto(Some("距考试还有 [] 天"), Some(99), true),
+            "距考试还有 99 天"
+        );
+    }
+
+    #[test]
+    fn falls_back_without_raw_brackets_when_days_missing() {
+        let rendered = format_banner_motto(Some("距2027年客观题考试还有 【】 天"), None, true);
+        assert!(!rendered.contains("【】"));
+        assert!(!rendered.contains("[]"));
+        assert!(!rendered.is_empty());
+    }
+
+    #[test]
+    fn keeps_plain_motto_unchanged() {
+        assert_eq!(
+            format_banner_motto(Some("星光不问赶路人"), None, false),
+            "星光不问赶路人"
+        );
     }
 }

@@ -4,6 +4,7 @@
 //! - Exam Type switcher (Fakao / Fashuo) calling `ipc::session_switch_business_type`
 //! - Pure-study navigation with ZERO mall/store/cart/orders/coupons/VIP links.
 
+use gloo_timers::callback::Timeout;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
@@ -241,7 +242,7 @@ fn page_title_for_path(path: &str) -> &'static str {
     } else if path.starts_with("/news") {
         "备考资讯"
     } else {
-        "竹马纯净客户端"
+        "QingMei 青梅"
     }
 }
 
@@ -319,7 +320,26 @@ pub fn AppShell(children: Children) -> impl IntoView {
         _ => "/login".to_string(),
     };
 
-    let close_drawer = Callback::new(move |()| drawer_open.set(false));
+    // Close the mobile drawer automatically after navigation settles.
+    Effect::new(move |_| {
+        let _ = location.pathname.get();
+        if drawer_open.get_untracked() {
+            drawer_open.set(false);
+        }
+    });
+
+    // Defer closing the drawer past the current DOM click dispatch so `<Show>`
+    // never unmounts an active event listener closure synchronously.
+    let defer_close_drawer = move || {
+        Timeout::new(0, move || {
+            if drawer_open.try_get_untracked().unwrap_or(false) {
+                let _ = drawer_open.try_set(false);
+            }
+        })
+        .forget();
+    };
+
+    let close_drawer = Callback::new(move |()| defer_close_drawer());
 
     view! {
         <div class=move || {
@@ -339,8 +359,8 @@ pub fn AppShell(children: Children) -> impl IntoView {
                 }>
                     <div class="zhuma-sidebar-header">
                         <A href="/" attr:class="zhuma-brand">
-                            <span class="zhuma-brand-mark">"竹"</span>
-                            <span class="zhuma-brand-text">"竹马纯净版"</span>
+                            <span class="zhuma-brand-mark">"梅"</span>
+                            <span class="zhuma-brand-text">"QingMei 青梅"</span>
                         </A>
                         <button
                             type="button"
@@ -440,7 +460,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
             <Show when=move || drawer_open.get()>
                 <div
                     class="zhuma-drawer-backdrop"
-                    on:click=move |_| drawer_open.set(false)
+                    on:click=move |_| defer_close_drawer()
                 >
                     <div
                         class="zhuma-drawer"
@@ -448,13 +468,13 @@ pub fn AppShell(children: Children) -> impl IntoView {
                     >
                         <div class="zhuma-drawer-header">
                             <span class="zhuma-brand">
-                                <span class="zhuma-brand-mark">"竹"</span>
-                                <span>"竹马纯净版"</span>
+                                <span class="zhuma-brand-mark">"梅"</span>
+                                <span>"QingMei 青梅"</span>
                             </span>
                             <button
                                 type="button"
                                 class="zhuma-btn zhuma-btn--sm zhuma-btn--ghost"
-                                on:click=move |_| drawer_open.set(false)
+                                on:click=move |_| defer_close_drawer()
                             >
                                 "✕"
                             </button>

@@ -7,7 +7,7 @@ use zhuma_shared::{
 };
 
 use crate::ipc;
-use crate::pages::course::helpers::{sanitize_rich_html, PaginationBar};
+use crate::pages::course::helpers::{format_timestamp_date, sanitize_rich_html, PaginationBar};
 use crate::state::AppContext;
 
 #[component]
@@ -157,7 +157,7 @@ pub fn ExperiencePage() -> impl IntoView {
                                 <div class="zhuma-c-row zhuma-course-meta">
                                     {s.author_name.map(|a| view! { <strong>{a}</strong> })}
                                     {s.exam_year.map(|y| view! { <span class="zhuma-c-badge">{format!("{y} 考季")}</span> })}
-                                    {s.published_at.map(|t| view! { <span>{t}</span> })}
+                                    {s.published_at.map(|t| view! { <span>{format_timestamp_date(&t)}</span> })}
                                     <span>{format!("阅读 {}", s.views_display.unwrap_or_else(|| s.read_count.to_string()))}</span>
                                 </div>
                                 <button

@@ -8,7 +8,7 @@ use leptos_router::components::A;
 use zhuma_shared::{CourseNoteItem, PageResult, SaveCourseNoteRequest};
 
 use crate::ipc;
-use crate::pages::course::helpers::{format_duration, PaginationBar};
+use crate::pages::course::helpers::{format_duration, format_timestamp_datetime, PaginationBar};
 use crate::state::AppContext;
 
 #[component]
@@ -210,7 +210,7 @@ pub fn CourseNotesPage() -> impl IntoView {
                                                                             {note.video_position_secs.map(|pos| view! {
                                                                                 <span class="zhuma-c-badge">{format!("视频 {}", format_duration(pos))}</span>
                                                                             })}
-                                                                            <span class="zhuma-course-meta">{note.updated_at.clone()}</span>
+                                                                            <span class="zhuma-course-meta">{format_timestamp_datetime(&note.updated_at)}</span>
                                                                         </div>
                                                                         <div class="zhuma-c-row">
                                                                             <A href=play_href attr:class="zhuma-c-btn-ghost">"回看课时"</A>

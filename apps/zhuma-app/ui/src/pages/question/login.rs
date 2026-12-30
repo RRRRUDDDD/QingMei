@@ -298,20 +298,20 @@ pub fn LoginPage() -> impl IntoView {
     view! {
         <div class="zhuma-login-shell">
             <div class="zhuma-login-card zhuma-stack">
-                <div class="zhuma-row-between">
-                    <div class="zhuma-brand">
-                        <span class="zhuma-brand-mark">"竹"</span>
-                        <div>
-                            <div>"竹马纯净客户端"</div>
-                            <div style="font-size:12px;color:var(--text-muted);font-weight:400;">
-                                "法考 · 法硕 纯净备考工作台（零商城无广告）"
+                <div class="zhuma-login-header">
+                    <div class="zhuma-login-brand">
+                        <span class="zhuma-brand-mark">"梅"</span>
+                        <div class="zhuma-login-brand-text">
+                            <div class="zhuma-login-title">"QingMei 青梅"</div>
+                            <div class="zhuma-login-subtitle">
+                                "竹马纯净学习端 · 法考/法硕零商城备考工作台"
                             </div>
                         </div>
                     </div>
-                    <A href="/" attr:class="zhuma-btn zhuma-btn--sm zhuma-btn--ghost">"暂不登录"</A>
+                    <A href="/" attr:class="zhuma-btn zhuma-btn--sm zhuma-btn--ghost zhuma-login-skip">"暂不登录"</A>
                 </div>
 
-                <div class="zhuma-tabs" role="tablist">
+                <div class="zhuma-tabs zhuma-login-tabs" role="tablist">
                     <button
                         type="button"
                         role="tab"
@@ -476,7 +476,7 @@ pub fn LoginPage() -> impl IntoView {
                             class="zhuma-btn zhuma-btn--primary"
                             disabled=move || sms_submitting.get()
                         >
-                            {move || if sms_submitting.get() { "正在登录..." } else { "登录竹马客户端" }}
+                            {move || if sms_submitting.get() { "正在登录..." } else { "登录 QingMei 青梅" }}
                         </button>
                     </form>
                 </Show>

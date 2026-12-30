@@ -5,7 +5,9 @@ use leptos::prelude::*;
 use zhuma_shared::{HotTagItem, NewsCategory, NewsDetail, NewsSummary, PageResult};
 
 use crate::ipc;
-use crate::pages::course::helpers::{sanitize_rich_html, PaginationBar};
+use crate::pages::course::helpers::{
+    format_timestamp_date, format_timestamp_datetime, sanitize_rich_html, PaginationBar,
+};
 use crate::state::AppContext;
 
 #[component]
@@ -144,7 +146,7 @@ pub fn NewsPage() -> impl IntoView {
                                         {s.category_name.map(|c| view! { <span class="zhuma-c-badge">{c}</span> })}
                                         {d.author.map(|a| view! { <span>"作者：" {a}</span> })}
                                         {d.source.map(|src| view! { <span>"来源：" {src}</span> })}
-                                        {s.published_at.map(|t| view! { <span>{t}</span> })}
+                                        {s.published_at.map(|t| view! { <span>{format_timestamp_datetime(&t)}</span> })}
                                         <span>{format!("阅读 {}", s.read_count)}</span>
                                     </div>
                                     {(!s.tags.is_empty()).then(|| view! {
@@ -257,7 +259,7 @@ pub fn NewsPage() -> impl IntoView {
                                                                                 <span class="zhuma-c-badge">{c}</span>
                                                                             })}
                                                                             {item.published_at.map(|t| view! {
-                                                                                <span class="zhuma-course-meta">{t}</span>
+                                                                                <span class="zhuma-course-meta">{format_timestamp_date(&t)}</span>
                                                                             })}
                                                                         </div>
                                                                         <span class="zhuma-course-meta">{format!("阅读 {}", item.read_count)}</span>

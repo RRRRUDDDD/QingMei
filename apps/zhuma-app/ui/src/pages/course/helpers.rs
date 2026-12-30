@@ -157,6 +157,72 @@ impl SimpleDate {
             day: self.day.min(max_d),
         }
     }
+
+    /// Converts whole days since Unix epoch (`1970-01-01`) to a civil date
+    /// using Howard Hinnant's exact civil-from-days algorithm.
+    pub fn from_unix_days(days_since_epoch: i64) -> Self {
+        let z = days_since_epoch + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = (y + i64::from(m <= 2)) as i32;
+        Self {
+            year,
+            month: m as u32,
+            day: d as u32,
+        }
+    }
+}
+
+/// Parses a raw numeric 13-digit epoch millisecond or 10-digit epoch second string
+/// into Unix seconds.
+fn parse_epoch_secs(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match trimmed.len() {
+        13 => trimmed.parse::<i64>().ok().map(|ms| ms / 1000),
+        10 => trimmed.parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// Formats a 13-digit epoch ms or 10-digit epoch seconds timestamp into `YYYY-MM-DD`
+/// (UTC+8 China Standard Time). Already-formatted date strings pass through unchanged.
+pub fn format_timestamp_date(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(secs) = parse_epoch_secs(trimmed) else {
+        return trimmed.to_string();
+    };
+    let cst_secs = secs + 8 * 3600;
+    let days = cst_secs.div_euclid(86_400);
+    SimpleDate::from_unix_days(days).format_ymd()
+}
+
+/// Formats a 13-digit epoch ms or 10-digit epoch seconds timestamp into `YYYY-MM-DD HH:MM`
+/// (UTC+8 China Standard Time). Already-formatted date strings pass through unchanged.
+pub fn format_timestamp_datetime(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(secs) = parse_epoch_secs(trimmed) else {
+        return trimmed.to_string();
+    };
+    let cst_secs = secs + 8 * 3600;
+    let days = cst_secs.div_euclid(86_400);
+    let secs_of_day = cst_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    format!(
+        "{} {:02}:{:02}",
+        SimpleDate::from_unix_days(days).format_ymd(),
+        hour,
+        minute
+    )
 }
 
 /// Sanitizes Feishu/Lark and course rich-text HTML:
@@ -248,5 +314,46 @@ pub fn PaginationBar(
                 "下一页"
             </button>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_timestamp_date, format_timestamp_datetime, SimpleDate};
+
+    #[test]
+    fn formats_13_digit_epoch_ms_to_cst_date_and_datetime() {
+        // 1798437005000 ms == 2026-12-28T05:50:05Z == 2026-12-28 13:50 UTC+8
+        assert_eq!(format_timestamp_date("1798437005000"), "2026-12-28");
+        assert_eq!(
+            format_timestamp_datetime("1798437005000"),
+            "2026-12-28 13:50"
+        );
+    }
+
+    #[test]
+    fn formats_10_digit_epoch_seconds_and_leap_day() {
+        // 2024-02-29 00:00:00 UTC == 2024-02-29 08:00 UTC+8 (1709164800)
+        assert_eq!(format_timestamp_date("1709164800"), "2024-02-29");
+        assert_eq!(format_timestamp_datetime("1709164800"), "2024-02-29 08:00");
+        assert_eq!(
+            SimpleDate::from_unix_days(0),
+            SimpleDate {
+                year: 1970,
+                month: 1,
+                day: 1
+            }
+        );
+    }
+
+    #[test]
+    fn passes_through_already_formatted_or_non_epoch_strings() {
+        assert_eq!(format_timestamp_date("2026-12-28"), "2026-12-28");
+        assert_eq!(
+            format_timestamp_datetime("2026-12-28 14:30"),
+            "2026-12-28 14:30"
+        );
+        assert_eq!(format_timestamp_date("3天前"), "3天前");
+        assert_eq!(format_timestamp_date(""), "");
     }
 }

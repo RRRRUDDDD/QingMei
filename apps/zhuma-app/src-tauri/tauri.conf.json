@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Zhuma",
+  "productName": "QingMei",
   "version": "0.1.0",
   "identifier": "com.zhuma.pureclient",
   "build": {
@@ -20,7 +20,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "竹马纯净客户端",
+        "title": "QingMei（青梅）— 竹马纯净学习端",
         "width": 1280,
         "height": 840,
         "minWidth": 900,

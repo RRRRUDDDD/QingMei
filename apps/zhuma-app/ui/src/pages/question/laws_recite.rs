@@ -226,7 +226,7 @@ pub fn LawsRecitePage() -> impl IntoView {
     };
 
     view! {
-        <section class="zhuma-page" tabindex="0" on:keydown=on_recite_keydown>
+        <section class="zhuma-page" tabindex="0" style="outline:none;" on:keydown=on_recite_keydown>
             <div class="zhuma-page-header">
                 <div>
                     <h1 class="zhuma-page-title">"电子法条与 985 背诵卡片"</h1>
@@ -297,6 +297,7 @@ pub fn LawsRecitePage() -> impl IntoView {
                     <input
                         type="search"
                         class="zhuma-input"
+                        style="min-width:0;flex:1;"
                         placeholder="输入多关键词（空格分隔），例如：民法典 合同 违约金 / 刑法 正当防卫"
                         prop:value=move || search_kw.get()
                         on:input=move |ev| search_kw.set(event_target_value(&ev))

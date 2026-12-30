@@ -5,7 +5,7 @@ use leptos_router::components::A;
 use zhuma_shared::{PageResult, WatchHistoryItem};
 
 use crate::ipc;
-use crate::pages::course::helpers::{format_duration, PaginationBar};
+use crate::pages::course::helpers::{format_duration, format_timestamp_datetime, PaginationBar};
 use crate::state::AppContext;
 
 #[component]
@@ -85,7 +85,7 @@ pub fn WatchHistoryPage() -> impl IntoView {
                                                             <A href=course_href attr:class="zhuma-c-badge" attr:style="text-decoration:none;">
                                                                 {item.course_title}
                                                             </A>
-                                                            <span class="zhuma-course-meta">{item.watched_at}</span>
+                                                            <span class="zhuma-course-meta">{format_timestamp_datetime(&item.watched_at)}</span>
                                                         </div>
                                                         <div style="font-weight: 600; font-size: 15px; margin-bottom: 6px;">
                                                             {item.lesson_title}

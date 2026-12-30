@@ -1,5 +1,7 @@
-# Zhuma (`zhumavip.com`) Client Protocol Specification
+# QingMei（青梅）— Zhuma (`zhumavip.com`) Client Protocol Specification
 
+> **Project**: **QingMei（青梅）** — 竹马第三方全栈纯 Rust 多端去商城客户端（[`https://github.com/RRRRUDDDD/QingMei`](https://github.com/RRRRUDDDD/QingMei)）
+>
 > **Source**: Extracted strictly read-only from live publicly accessible frontend bundles (`https://www.zhumavip.com/`, build `2026_12_29_14_22_45`: `app.6f683a84.js`, `vendor.f3ec2a2c.js`, and 60+ route/shared chunks) and verified via strictly read-only HTTP probes against public endpoints.
 >
 > **Compliance & Scope**: Read-only analysis only; zero CAPTCHA bypasses; zero DRM bypasses; zero credentials/PII; **all mall, store, points, cart, orders, orderBind, coupons, VIP, Meiqia, Baidu, and Sentry endpoints are strictly excluded**.

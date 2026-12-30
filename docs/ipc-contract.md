@@ -1,5 +1,7 @@
-# Zhuma Tauri v2 IPC Contract (`src-tauri` <-> `zhuma-ui`)
+# QingMei（青梅）— Zhuma Tauri v2 IPC Contract (`src-tauri` <-> `zhuma-ui`)
 
+> **Project**: **QingMei（青梅）** — 竹马第三方全栈纯 Rust 多端去商城客户端（[`https://github.com/RRRRUDDDD/QingMei`](https://github.com/RRRRUDDDD/QingMei)）
+>
 > **Status**: FROZEN contract for Stage 2 parallel workers (Worker A `zhuma-core`, Worker B `src-tauri`, Worker C `zhuma-ui` Question/Tools, Worker D `zhuma-ui` Courses/StudyCenter).
 >
 > **Conventions**:

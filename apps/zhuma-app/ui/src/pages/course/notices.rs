@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use zhuma_shared::{NoticeGroupType, NoticeItem, PageResult};
 
 use crate::ipc;
-use crate::pages::course::helpers::{sanitize_rich_html, PaginationBar};
+use crate::pages::course::helpers::{format_timestamp_datetime, sanitize_rich_html, PaginationBar};
 use crate::state::AppContext;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +157,7 @@ pub fn NoticesPage() -> impl IntoView {
                                                         <span class=group_cls>{group_label}</span>
                                                         <strong style="font-size: 15px;">{notice.title}</strong>
                                                     </div>
-                                                    <span class="zhuma-course-meta">{notice.created_at}</span>
+                                                    <span class="zhuma-course-meta">{format_timestamp_datetime(&notice.created_at)}</span>
                                                 </div>
                                                 <div class="zhuma-richtext-body" inner_html=body_html></div>
                                             </article>

@@ -64,7 +64,10 @@ html,
 body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  max-width: 100%;
   min-height: 100%;
+  overflow-x: clip;
   background: var(--bg-primary);
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
@@ -97,6 +100,8 @@ button {
 
 .zhuma-shell {
   display: flex;
+  width: 100%;
+  max-width: 100%;
   min-height: 100vh;
   background: var(--bg-primary);
 }
@@ -204,6 +209,7 @@ button {
   color: var(--text-secondary);
   transition: all 0.15s ease;
   min-height: 34px;
+  white-space: nowrap;
 }
 
 .zhuma-exam-btn--active {
@@ -284,11 +290,14 @@ button {
 .zhuma-main-wrap {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
 }
 
 .zhuma-topbar {
+  width: 100%;
+  max-width: 100%;
   height: var(--topbar-height);
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
@@ -310,6 +319,15 @@ button {
   min-width: 0;
 }
 
+.zhuma-topbar-left {
+  flex: 1 1 0;
+  overflow: hidden;
+}
+
+.zhuma-topbar-right {
+  flex: 0 0 auto;
+}
+
 .zhuma-mobile-menu-btn {
   display: none;
   border: 1px solid var(--border);
@@ -320,10 +338,12 @@ button {
   align-items: center;
   justify-content: center;
   font-size: 18px;
+  flex-shrink: 0;
 }
 
 .zhuma-mobile-exam-wrap {
   display: none;
+  flex-shrink: 0;
 }
 
 .zhuma-topbar-title {
@@ -333,6 +353,7 @@ button {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .zhuma-user-pill {
@@ -347,6 +368,15 @@ button {
   font-weight: 500;
   color: var(--text-primary);
   min-height: 36px;
+  max-width: 150px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.zhuma-user-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .zhuma-user-pill:hover {
@@ -356,6 +386,7 @@ button {
 
 .zhuma-content {
   flex: 1;
+  min-width: 0;
   padding: 20px 24px 32px;
   max-width: 1380px;
   width: 100%;
@@ -369,25 +400,32 @@ button {
   left: 0;
   right: 0;
   bottom: 0;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--bottom-nav-height);
   background: var(--bg-surface);
   border-top: 1px solid var(--border);
-  padding: 4px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px));
   z-index: 40;
   box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.06);
 }
 
 .zhuma-bottom-tab {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-height: 48px;
+  min-height: 46px;
+  padding: 2px 0;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-size: 11px;
+  line-height: 1.25;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .zhuma-bottom-tab[aria-current="page"],
@@ -437,6 +475,8 @@ button {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .zhuma-page-header {
@@ -658,6 +698,8 @@ button {
   background: var(--bg-subtle);
   color: var(--text-secondary);
   transition: all 0.15s ease;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .zhuma-sync-badge--synced {
@@ -689,6 +731,7 @@ button {
   height: 8px;
   border-radius: 50%;
   background: currentColor;
+  flex-shrink: 0;
 }
 
 /* Form controls */
@@ -732,6 +775,11 @@ button {
   color: var(--text-secondary);
 }
 
+.zhuma-row > .zhuma-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 /* Tabs & chips */
 .zhuma-tabs {
   display: flex;
@@ -739,6 +787,9 @@ button {
   gap: 6px;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+  min-width: 0;
   padding-bottom: 8px;
 }
 
@@ -1017,7 +1068,10 @@ button {
    ========================================================================== */
 
 .zhuma-login-shell {
+  width: 100%;
+  max-width: 100%;
   min-height: 100vh;
+  overflow-x: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1027,11 +1081,73 @@ button {
 
 .zhuma-login-card {
   width: min(460px, 100%);
+  max-width: 100%;
+  overflow-x: hidden;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 18px;
   padding: 28px 26px;
   box-shadow: var(--shadow-md);
+}
+
+.zhuma-login-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.zhuma-login-brand {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.zhuma-login-brand-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.zhuma-login-title {
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.zhuma-login-subtitle {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 400;
+  line-height: 1.45;
+  margin-top: 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.zhuma-login-skip {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.zhuma-login-tabs {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+  gap: 6px;
+  overflow-x: visible;
+}
+
+.zhuma-login-tabs .zhuma-tab {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.3;
+  word-break: break-word;
 }
 
 .zhuma-qr-box {
@@ -1046,6 +1162,7 @@ button {
 }
 
 .zhuma-qr-frame {
+  max-width: 100%;
   background: #ffffff;
   padding: 14px;
   border-radius: var(--radius-md);
@@ -1057,8 +1174,9 @@ button {
 }
 
 .zhuma-qr-svg {
-  width: 204px;
-  height: 204px;
+  width: min(204px, 100%);
+  height: auto;
+  aspect-ratio: 1 / 1;
   display: block;
 }
 
@@ -1498,7 +1616,7 @@ button {
   }
 
   .zhuma-content {
-    padding: 14px 12px calc(var(--bottom-nav-height) + 22px + env(safe-area-inset-bottom, 0px));
+    padding: 14px 12px calc(var(--bottom-nav-height) + 28px + env(safe-area-inset-bottom, 0px));
   }
 
   .zhuma-grid-4 {
@@ -1544,5 +1662,94 @@ button {
   .zhuma-desktop-only,
   .zhuma-mobile-hidden {
     display: none;
+  }
+}
+
+/* Narrow mobile viewports (e.g. 360dp Android phones) */
+@media (max-width: 480px) {
+  .zhuma-topbar {
+    padding: 0 8px;
+    padding-top: env(safe-area-inset-top, 0px);
+    gap: 6px;
+  }
+
+  .zhuma-topbar-left {
+    gap: 6px;
+  }
+
+  .zhuma-topbar-right {
+    gap: 5px;
+  }
+
+  .zhuma-mobile-menu-btn {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 16px;
+  }
+
+  .zhuma-topbar-title {
+    font-size: 14px;
+  }
+
+  .zhuma-exam-switcher--compact {
+    min-width: auto;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .zhuma-exam-switcher--compact .zhuma-exam-btn {
+    padding: 4px 7px;
+    font-size: 12px;
+    min-height: 28px;
+  }
+
+  .zhuma-sync-badge {
+    padding: 4px 7px;
+    min-height: 30px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+
+  .zhuma-sync-dot {
+    width: 6px;
+    height: 6px;
+  }
+
+  .zhuma-user-pill {
+    padding: 4px 8px;
+    min-height: 30px;
+    font-size: 12px;
+    max-width: 76px;
+  }
+
+  .zhuma-tab {
+    padding: 6px 10px;
+    font-size: 13px;
+    min-height: 38px;
+  }
+
+  .zhuma-login-shell {
+    padding: 14px 10px;
+  }
+
+  .zhuma-login-card {
+    padding: 18px 14px;
+    border-radius: 14px;
+  }
+
+  .zhuma-login-tabs .zhuma-tab {
+    padding: 8px 6px;
+    font-size: 12.5px;
+    min-height: 40px;
+  }
+
+  .zhuma-qr-box {
+    padding: 14px 10px;
+  }
+
+  .zhuma-qr-svg {
+    width: min(184px, 100%);
   }
 }
