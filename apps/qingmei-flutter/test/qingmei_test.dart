@@ -398,6 +398,8 @@ void main() {
       );
       expect(html, contains('window.AliyunCaptchaConfig'));
       expect(html, contains('window.initAliyunCaptcha'));
+      expect(html, contains('slideStyle'));
+      expect(html, contains('rem: remScale'));
       expect(html, contains('134iaoa7'));
       expect(html, contains('tc2dox'));
       expect(html, contains('captchaVerifyCallback'));

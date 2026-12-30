@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_windows/webview_windows.dart' as wv_win;
@@ -81,22 +82,24 @@ String buildAliyunCaptchaHtml({
       padding: 0;
       width: 100%;
       height: 100%;
+      overflow-x: hidden;
       background: $bg;
       color: $fg;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
     }
     .wrap {
       min-height: 100%;
+      width: 100%;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 16px;
-      gap: 14px;
+      padding: 12px 4px;
+      gap: 12px;
     }
     #captcha-element {
       width: 100%;
-      min-height: 210px;
+      min-height: 200px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -173,6 +176,16 @@ String buildAliyunCaptchaHtml({
           setTimeout(function () { initSdk(retryCount + 1); }, 150);
           return;
         }
+        var baseWidth = 320;
+        var viewportWidth = document.documentElement.clientWidth || window.innerWidth || 0;
+        if (viewportWidth <= 0 && retryCount < 20) {
+          setTimeout(function () { initSdk(retryCount + 1); }, 100);
+          return;
+        }
+        var usableWidth = Math.max(200, (viewportWidth || baseWidth) - 8);
+        var remScale = usableWidth < baseWidth
+          ? Math.max(0.5, Math.floor((usableWidth / baseWidth) * 100) / 100)
+          : 1;
         try {
           window.initAliyunCaptcha({
             region: $safeRegion,
@@ -183,6 +196,11 @@ String buildAliyunCaptchaHtml({
             element: '#captcha-element',
             button: '#captcha-submit-btn',
             immediate: true,
+            slideStyle: {
+              width: baseWidth,
+              height: 44
+            },
+            rem: remScale,
             success: function (captchaVerifyParam) {
               emitVerified(captchaVerifyParam);
             },
@@ -306,6 +324,18 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
         final ctrl = WebViewController()
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
           ..setBackgroundColor(isDark ? const Color(0xFF161D1C) : Colors.white)
+          ..setNavigationDelegate(
+            NavigationDelegate(
+              onWebResourceError: (error) {
+                if (error.isForMainFrame == true && mounted && !_completed) {
+                  setState(() {
+                    _errorMessage =
+                        '安全验证页面加载失败（${error.errorCode}）：${error.description}';
+                  });
+                }
+              },
+            ),
+          )
           ..addJavaScriptChannel(
             'QingMeiCaptcha',
             onMessageReceived: (msg) => _handleBridgeMessage(msg.message),
@@ -391,6 +421,12 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;
+    final screenSize = MediaQuery.sizeOf(context);
+    final isCompact = screenSize.width < 460;
+    final dialogInsetH = isCompact ? 8.0 : 20.0;
+    final contentPadH = isCompact ? 14.0 : 20.0;
+    final webViewMarginH = isCompact ? 6.0 : 20.0;
+    final webViewHeight = (screenSize.height * 0.48).clamp(280.0, 360.0);
 
     return Dialog(
       backgroundColor: ext.surfacePaper,
@@ -398,141 +434,162 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
         borderRadius: BorderRadius.circular(24),
         side: BorderSide(color: ext.borderSubtle),
       ),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: dialogInsetH,
+        vertical: isCompact ? 16 : 24,
+      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
+        child: SingleChildScrollView(
+          padding: EdgeInsets.symmetric(vertical: isCompact ? 16 : 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: cs.primaryContainer,
-                      borderRadius: BorderRadius.circular(11),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: contentPadH),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Icon(
+                        Icons.verified_user_outlined,
+                        size: 20,
+                        color: cs.onPrimaryContainer,
+                      ),
                     ),
-                    child: Icon(
-                      Icons.verified_user_outlined,
-                      size: 20,
-                      color: cs.onPrimaryContainer,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '官方安全校验',
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            '阿里云 Captcha 2.0 · 完成后自动发送短信',
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(color: cs.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '官方安全校验',
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        Text(
-                          '阿里云 Captcha 2.0 · 完成后自动发送短信',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
-                              ?.copyWith(color: cs.onSurfaceVariant),
-                        ),
-                      ],
+                    IconButton(
+                      tooltip: '重新加载验证组件',
+                      onPressed: _initializing ? null : _initWebView,
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: '重新加载验证组件',
-                    onPressed: _initializing ? null : _initWebView,
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
-                  ),
-                  IconButton(
-                    tooltip: '关闭',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                  ),
-                ],
+                    IconButton(
+                      tooltip: '关闭',
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                    ),
+                  ],
+                ),
               ),
               if (widget.hintMessage != null &&
                   widget.hintMessage!.trim().isNotEmpty) ...[
                 const SizedBox(height: 10),
-                Text(
-                  widget.hintMessage!,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: cs.onSurfaceVariant),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: contentPadH),
+                  child: Text(
+                    widget.hintMessage!,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant),
+                  ),
                 ),
               ],
               const SizedBox(height: 14),
-              Container(
-                height: 320,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  color: ext.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: ext.borderSubtle),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: webViewMarginH),
+                child: Container(
+                  height: webViewHeight,
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: ext.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: ext.borderSubtle),
+                  ),
+                  child: _buildWebViewContent(cs),
                 ),
-                child: _buildWebViewContent(cs),
               ),
               if (_errorMessage != null) ...[
                 const SizedBox(height: 10),
-                Text(
-                  _errorMessage!,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: cs.error),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: contentPadH),
+                  child: Text(
+                    _errorMessage!,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: cs.error),
+                  ),
                 ),
               ],
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  TextButton.icon(
-                    onPressed: () => setState(
-                      () => _showManualFallback = !_showManualFallback,
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: contentPadH),
+                child: Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => setState(
+                        () => _showManualFallback = !_showManualFallback,
+                      ),
+                      icon: Icon(
+                        _showManualFallback
+                            ? Icons.expand_less_rounded
+                            : Icons.tune_rounded,
+                        size: 16,
+                      ),
+                      label: Text(
+                        _showManualFallback ? '收起手动参数' : '无法显示？手动粘贴参数',
+                      ),
                     ),
-                    icon: Icon(
-                      _showManualFallback
-                          ? Icons.expand_less_rounded
-                          : Icons.tune_rounded,
-                      size: 16,
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('取消'),
                     ),
-                    label: Text(
-                      _showManualFallback ? '收起手动参数' : '无法显示？手动粘贴参数',
-                    ),
-                  ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('取消'),
-                  ),
-                ],
+                  ],
+                ),
               ),
               if (_showManualFallback) ...[
                 const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _manualParamCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'captchaVerifyParam',
-                          hintText: '粘贴官方校验参数',
-                          isDense: true,
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: contentPadH),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _manualParamCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'captchaVerifyParam',
+                            hintText: '粘贴官方校验参数',
+                            isDense: true,
+                          ),
+                          onSubmitted: (_) => _submitManualParam(),
                         ),
-                        onSubmitted: (_) => _submitManualParam(),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      onPressed: _submitManualParam,
-                      child: const Text('确定'),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: _submitManualParam,
+                        child: const Text('确定'),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ],
@@ -556,7 +613,12 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
       );
     }
     if (_androidController != null) {
-      return WebViewWidget(controller: _androidController!);
+      return WebViewWidget(
+        controller: _androidController!,
+        gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
+          Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
+        },
+      );
     }
     if (_windowsController != null && _windowsReady) {
       return wv_win.Webview(_windowsController!);
