@@ -9,11 +9,11 @@ use qingmei_shared::{
 };
 
 use crate::api::{
-    current_business_type, current_user_id, get_main_opt, post_main_opt, post_main_unit, val_bool,
-    val_f32, val_str, val_u64,
+    current_business_type, current_user_id, get_main_opt, post_main_opt, post_main_unit,
+    strip_html_to_text, val_bool, val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
-use crate::error::QingMeiResult;
+use crate::error::{QingMeiError, QingMeiResult};
 
 /// Study center: today tasks, schedule, watch history, study diagnostics/plan, Q&A, notifications.
 pub struct StudyCenterApi<'a> {
@@ -192,7 +192,7 @@ impl<'a> StudyCenterApi<'a> {
         let mut records = Vec::new();
         for g in &groups {
             if let Some(courses) = g.get("userCourseVos").and_then(Value::as_array) {
-                let day = val_str(g, &["date"]).unwrap_or_default();
+                let day = val_str(g, &["historyTimeFormat", "date"]).unwrap_or_default();
                 for c in courses {
                     records.push(parse_watch_history_item(c, &day));
                 }
@@ -215,7 +215,7 @@ impl<'a> StudyCenterApi<'a> {
     /// Fetches the user's personalized study plan (`POST /api/studyDiagnostics/getDiagnosticsByUserId`).
     pub async fn study_plan(&self, business_type: BusinessType) -> QingMeiResult<StudyPlanSummary> {
         let uid = current_user_id(self.client).unwrap_or_default();
-        let raw = post_main_opt::<Value>(
+        let raw = match post_main_opt::<Value>(
             self.client,
             "/api/studyDiagnostics/getDiagnosticsByUserId",
             &json!({
@@ -223,7 +223,25 @@ impl<'a> StudyCenterApi<'a> {
                 "businessTypeId": business_type.id()
             }),
         )
-        .await?;
+        .await
+        {
+            Ok(v) => v,
+            // Server returns a business error ("用户不存在学习计划") when the user has not
+            // created a study plan yet; map this to `has_plan: false` so UI launches the wizard.
+            Err(QingMeiError::Api { ref message, .. })
+                if message.contains("不存在")
+                    || message.contains("暂无")
+                    || message.contains("未制定")
+                    || message.contains("没有学习计划") =>
+            {
+                return Ok(StudyPlanSummary {
+                    has_plan: false,
+                    business_type,
+                    ..StudyPlanSummary::default()
+                });
+            }
+            Err(err) => return Err(err),
+        };
 
         Ok(match raw {
             Some(ref v) if v.is_object() => parse_study_plan(v, business_type),
@@ -256,24 +274,33 @@ impl<'a> StudyCenterApi<'a> {
 
         Ok(arr
             .iter()
-            .map(|q| {
+            .enumerate()
+            .map(|(idx, q)| {
                 let options = q
                     .get("options")
                     .or_else(|| q.get("answerList"))
                     .and_then(Value::as_array)
                     .map(|opts| {
                         opts.iter()
-                            .map(|o| DiagnosticOption {
-                                value: val_str(o, &["value", "id", "code"]).unwrap_or_default(),
-                                label: val_str(o, &["label", "title", "name", "content"])
-                                    .unwrap_or_default(),
+                            .enumerate()
+                            .map(|(opt_idx, o)| {
+                                let value = val_str(o, &["value", "id", "code"])
+                                    .unwrap_or_else(|| (opt_idx + 1).to_string());
+                                let label = val_str(o, &["title", "label", "name", "content"])
+                                    .or_else(|| {
+                                        val_str(o, &["timeRangeEnd"])
+                                            .map(|end| format!("{end} 前"))
+                                    })
+                                    .unwrap_or_else(|| value.clone());
+                                DiagnosticOption { value, label }
                             })
                             .collect()
                     })
                     .unwrap_or_default();
 
                 DiagnosticQuestion {
-                    id: val_str(q, &["id", "questionId"]).unwrap_or_default(),
+                    id: val_str(q, &["id", "questionId"])
+                        .unwrap_or_else(|| (idx + 1).to_string()),
                     title: val_str(q, &["title", "question", "content"]).unwrap_or_default(),
                     multi_select: val_bool(q, &["multiSelect", "isMulti"]).unwrap_or(false),
                     options,
@@ -337,11 +364,16 @@ impl<'a> StudyCenterApi<'a> {
                     .unwrap_or(BusinessType::Fakao);
                 if let Some(subjs) = g.get("resultList").and_then(Value::as_array) {
                     for s in subjs {
+                        let subject_name = val_str(s, &["label", "name", "subjectName", "title"])
+                            .unwrap_or_default();
+                        if subject_name.trim().is_empty() {
+                            continue;
+                        }
+                        let subject_id = val_str(s, &["code", "id", "subjectId", "value"])
+                            .unwrap_or_else(|| subject_name.clone());
                         filters.push(QaSubjectFilter {
-                            subject_id: val_str(s, &["id", "subjectId", "code"])
-                                .unwrap_or_default(),
-                            subject_name: val_str(s, &["name", "subjectName", "title"])
-                                .unwrap_or_default(),
+                            subject_id,
+                            subject_name,
                             business_type: biz,
                         });
                     }
@@ -519,13 +551,14 @@ impl<'a> StudyCenterApi<'a> {
         Ok(arr
             .iter()
             .map(|g| {
-                let title = val_str(g, &["groupName", "title", "name"]).unwrap_or_default();
+                let title = val_str(g, &["title", "groupName", "name"]).unwrap_or_default();
                 let group_type = classify_notice_group(&title);
                 NoticeGroupSummary {
                     group_id: val_str(g, &["messageGroupId", "groupId", "id"]).unwrap_or_default(),
                     group_type,
                     title,
-                    unread_count: val_u64(g, &["unreadCount", "unReadCount"]).unwrap_or(0) as u32,
+                    unread_count: val_u64(g, &["count", "unreadCount", "unReadCount"]).unwrap_or(0)
+                        as u32,
                     latest_preview: val_str(g, &["latestPreview", "lastContent", "content"]),
                     latest_time: val_str(g, &["latestTime", "lastTime", "updatedAt"]),
                 }
@@ -534,6 +567,10 @@ impl<'a> StudyCenterApi<'a> {
     }
 
     /// Lists notifications in a group (`POST /api/crmUserPushMessage/client/list`).
+    ///
+    /// When `group_id` is `None` or empty, resolves the default group via
+    /// `/api/crmMessageGroup/client/groupList` first, since the backend requires a non-empty
+    /// `messageGroupId` ("分组Id不能为空").
     pub async fn notices(
         &self,
         group_id: Option<&str>,
@@ -543,13 +580,36 @@ impl<'a> StudyCenterApi<'a> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 20 } else { page_size };
 
+        let resolved_group_id: String =
+            if let Some(gid) = group_id.map(str::trim).filter(|s| !s.is_empty()) {
+                gid.to_owned()
+            } else {
+                let groups = self.notice_groups().await?;
+                let chosen = groups
+                    .iter()
+                    .find(|g| g.title.contains("全部"))
+                    .or_else(|| groups.first());
+                match chosen {
+                    Some(g) if !g.group_id.is_empty() => g.group_id.clone(),
+                    _ => {
+                        return Ok(PageResult {
+                            records: Vec::new(),
+                            total: 0,
+                            page_num,
+                            page_size,
+                            has_more: false,
+                        });
+                    }
+                }
+            };
+
         let raw: Value = post_main_opt(
             self.client,
             "/api/crmUserPushMessage/client/list",
             &json!({
                 "pageNum": page_num,
                 "pageSize": page_size,
-                "messageGroupId": group_id.unwrap_or(""),
+                "messageGroupId": resolved_group_id,
                 "removerRedDot": 1,
                 "publishClient": "pc"
             }),
@@ -557,7 +617,7 @@ impl<'a> StudyCenterApi<'a> {
         .await?
         .unwrap_or(Value::Null);
 
-        let arr = raw
+        let outer = raw
             .get("list")
             .and_then(Value::as_array)
             .or_else(|| raw.get("records").and_then(Value::as_array))
@@ -565,18 +625,49 @@ impl<'a> StudyCenterApi<'a> {
             .cloned()
             .unwrap_or_default();
 
-        let records: Vec<NoticeItem> = arr
+        // Live API returns `data.list` grouped by date where each entry has a nested `list: [...]`.
+        // Flatten nested lists while also supporting flat notice objects (e.g. unit test fixtures).
+        let mut flat_items: Vec<Value> = Vec::new();
+        for entry in &outer {
+            if let Some(inner_list) = entry.get("list").and_then(Value::as_array) {
+                flat_items.extend(inner_list.iter().cloned());
+            } else {
+                flat_items.push(entry.clone());
+            }
+        }
+
+        let records: Vec<NoticeItem> = flat_items
             .iter()
             .map(|m| {
-                let title = val_str(m, &["title", "messageTitle"]).unwrap_or_default();
-                let group_label = val_str(m, &["groupName"]).unwrap_or_else(|| title.clone());
+                let content_html = val_str(
+                    m,
+                    &[
+                        "systemMessageBody",
+                        "content",
+                        "messageContent",
+                        "contentHtml",
+                    ],
+                )
+                .unwrap_or_default();
+                let title = val_str(m, &["title", "messageTitle"]).unwrap_or_else(|| {
+                    let plain = strip_html_to_text(&content_html);
+                    let preview: String = plain.chars().take(36).collect();
+                    if preview.is_empty() {
+                        "系统通知".to_owned()
+                    } else if plain.chars().count() > 36 {
+                        format!("{preview}…")
+                    } else {
+                        preview
+                    }
+                });
+                let group_label = val_str(m, &["groupName", "messageGroupName"])
+                    .unwrap_or_else(|| format!("{title} {content_html}"));
                 NoticeItem {
-                    id: val_str(m, &["id", "messageId"]).unwrap_or_default(),
+                    id: val_str(m, &["messageId", "id"]).unwrap_or_default(),
                     group_type: classify_notice_group(&group_label),
                     title,
-                    content_html: val_str(m, &["content", "messageContent", "contentHtml"])
-                        .unwrap_or_default(),
-                    created_at: val_str(m, &["createdAt", "pushTime", "sendTime"])
+                    content_html,
+                    created_at: val_str(m, &["receiveTime", "createdAt", "pushTime", "sendTime"])
                         .unwrap_or_default(),
                     is_read: val_bool(m, &["isRead", "readStatus"]).unwrap_or(false),
                 }
@@ -614,19 +705,76 @@ fn parse_schedule_status(code: Option<u64>) -> ScheduleStatus {
     }
 }
 
+fn parse_live_day_study_status(code: Option<u64>) -> ScheduleStatus {
+    // Live `course/table/list/course/table` (`chunk.schedule.f72ad3ab.js`):
+    // 2 = 已学习 (yixue), 0 = 未学习 (weixue), 3 = 待学习 (daixue)
+    match code {
+        Some(2) => ScheduleStatus::Learned,
+        Some(3) => ScheduleStatus::Pending,
+        Some(1) => ScheduleStatus::Learned,
+        _ => ScheduleStatus::Unlearned,
+    }
+}
+
+fn format_schedule_date(v: &Value) -> String {
+    if let Some(fmt) = val_str(v, &["tableDateFormat", "date"]) {
+        return fmt;
+    }
+    if let Some(raw_dt) = v.get("tableDate") {
+        if let Some(s) = raw_dt.as_str() {
+            return s.to_owned();
+        }
+        if let Some(ms) = raw_dt.as_i64() {
+            if let Some(dt) = chrono::DateTime::from_timestamp_millis(ms) {
+                let cn = dt + chrono::Duration::hours(8);
+                return cn.format("%Y-%m-%d").to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 fn parse_schedule_day_card(v: &Value) -> ScheduleDayCard {
-    let date = val_str(v, &["date", "tableDate"]).unwrap_or_default();
-    let items: Vec<ScheduleItem> = v
-        .get("lessons")
-        .or_else(|| v.get("items"))
-        .or_else(|| v.get("courseList"))
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().map(|l| parse_schedule_item(l, &date)).collect())
-        .unwrap_or_default();
+    let date = format_schedule_date(v);
+    let mut raw_items: Vec<Value> = Vec::new();
+
+    if let Some(arr) = v.get("userCourseCardItemVos").and_then(Value::as_array) {
+        raw_items.extend(arr.iter().cloned());
+    }
+    if let Some(info) = v.get("userCourseTableInfo") {
+        if let Some(arr) = info.as_array() {
+            raw_items.extend(arr.iter().cloned());
+        } else if info.is_object() {
+            for key in ["morningList", "afternoonList", "eveningList"] {
+                if let Some(arr) = info.get(key).and_then(Value::as_array) {
+                    raw_items.extend(arr.iter().cloned());
+                }
+            }
+        }
+    }
+    if raw_items.is_empty() {
+        if let Some(arr) = v
+            .get("lessons")
+            .or_else(|| v.get("items"))
+            .or_else(|| v.get("courseList"))
+            .and_then(Value::as_array)
+        {
+            raw_items.extend(arr.iter().cloned());
+        }
+    }
+
+    let items: Vec<ScheduleItem> = raw_items
+        .iter()
+        .map(|l| parse_schedule_item(l, &date))
+        .collect();
 
     let mut statuses: Vec<ScheduleStatus> = items.iter().map(|i| i.status).collect();
     if statuses.is_empty() {
-        if let Some(code) = val_u64(v, &["studyStatus", "status"]) {
+        if v.get("tableDateFormat").is_some() {
+            if let Some(code) = val_u64(v, &["studyStatus"]) {
+                statuses.push(parse_live_day_study_status(Some(code)));
+            }
+        } else if let Some(code) = val_u64(v, &["studyStatus", "status"]) {
             statuses.push(parse_schedule_status(Some(code)));
         }
     }
@@ -639,28 +787,60 @@ fn parse_schedule_day_card(v: &Value) -> ScheduleDayCard {
 }
 
 fn parse_schedule_item(l: &Value, fallback_date: &str) -> ScheduleItem {
+    let status = if val_u64(l, &["courseType"]) == Some(2) || val_u64(l, &["videoType"]) == Some(4)
+    {
+        ScheduleStatus::LiveUpcoming
+    } else if let Some(live_code) = val_u64(l, &["studyStatus"]) {
+        parse_live_day_study_status(Some(live_code))
+    } else {
+        parse_schedule_status(val_u64(l, &["status"]))
+    };
     ScheduleItem {
         id: val_str(l, &["id", "lessonId"]).unwrap_or_default(),
-        date: val_str(l, &["date", "tableDate"]).unwrap_or_else(|| fallback_date.to_owned()),
-        start_time: val_str(l, &["startTime"]),
+        date: {
+            let d = format_schedule_date(l);
+            if d.is_empty() {
+                fallback_date.to_owned()
+            } else {
+                d
+            }
+        },
+        start_time: val_str(
+            l,
+            &[
+                "startTime",
+                "morningPeriod",
+                "afternoonPeriod",
+                "eveningPeriod",
+                "showLabel",
+            ],
+        ),
         end_time: val_str(l, &["endTime"]),
         course_id: val_str(l, &["productId", "courseId"]).unwrap_or_default(),
-        course_title: val_str(l, &["productName", "courseTitle"]).unwrap_or_default(),
+        course_title: val_str(l, &["productName", "typeName", "courseTitle"]).unwrap_or_default(),
         lesson_id: val_str(l, &["lessonId"]),
-        lesson_title: val_str(l, &["lessonName", "title", "name"]).unwrap_or_default(),
-        teacher_name: val_str(l, &["teacherName"]),
-        status: parse_schedule_status(val_u64(l, &["status", "studyStatus"])),
+        lesson_title: val_str(l, &["lessonName", "departmentMethod", "title", "name"])
+            .unwrap_or_default(),
+        teacher_name: val_str(l, &["teacherName", "teacher"]),
+        status,
     }
 }
 
 fn parse_watch_history_item(c: &Value, fallback_day: &str) -> WatchHistoryItem {
+    let base_course = val_str(c, &["productName", "courseTitle", "title"]).unwrap_or_default();
+    let course_title = match val_str(c, &["productSpecName"]) {
+        Some(spec) if !base_course.is_empty() && !base_course.contains(&spec) => {
+            format!("{base_course} - {spec}")
+        }
+        _ => base_course,
+    };
     WatchHistoryItem {
         id: val_str(c, &["id", "lessonId"]).unwrap_or_default(),
         course_id: val_str(c, &["productId", "courseId"]).unwrap_or_default(),
-        course_title: val_str(c, &["productName", "courseTitle", "title"]).unwrap_or_default(),
+        course_title,
         lesson_id: val_str(c, &["lessonId"]).unwrap_or_default(),
         lesson_title: val_str(c, &["lessonName", "lessonTitle"]).unwrap_or_default(),
-        cover_url: val_str(c, &["thumbnail", "coverUrl"]),
+        cover_url: val_str(c, &["detailPage", "thumbnail", "coverUrl"]),
         last_play_position: val_u64(c, &["lastPlayPosition", "playPosition", "playTime"])
             .unwrap_or(0),
         duration_secs: val_u64(c, &["duration", "durationSecs", "videoDuration"]).unwrap_or(0),
@@ -683,31 +863,57 @@ fn parse_study_plan(raw: &Value, business_type: BusinessType) -> StudyPlanSummar
         .map(|arr| {
             arr.iter()
                 .enumerate()
-                .map(|(idx, s)| StudyPlanStage {
-                    stage_id: val_str(s, &["stageId", "id"])
-                        .unwrap_or_else(|| (idx + 1).to_string()),
-                    name: val_str(s, &["name", "stageName", "title"]).unwrap_or_default(),
-                    start_date: val_str(s, &["startDate", "beginDate"]),
-                    end_date: val_str(s, &["endDate"]),
-                    description: val_str(s, &["description", "desc", "content"]),
-                    progress_percent: val_f32(s, &["progressPercent", "progress"]).unwrap_or(0.0),
+                .map(|(idx, s)| {
+                    let description =
+                        val_str(s, &["description", "desc", "content"]).or_else(|| {
+                            let mut parts = Vec::new();
+                            if let Some(goal) = val_str(s, &["goal"]) {
+                                parts.push(format!("学习目标：{goal}"));
+                            }
+                            if let Some(reqs) = s.get("requirements").and_then(Value::as_array) {
+                                for r in reqs {
+                                    if let Some(t) = val_str(r, &["text"]) {
+                                        parts.push(t);
+                                    }
+                                }
+                            }
+                            if let Some(eff) = val_str(s, &["effect"]) {
+                                parts.push(format!("学习效果：{eff}"));
+                            }
+                            if parts.is_empty() {
+                                None
+                            } else {
+                                Some(parts.join("\n"))
+                            }
+                        });
+                    StudyPlanStage {
+                        stage_id: val_str(s, &["stageId", "id"])
+                            .unwrap_or_else(|| (idx + 1).to_string()),
+                        name: val_str(s, &["name", "stageName", "title"]).unwrap_or_default(),
+                        start_date: val_str(s, &["startDate", "startTime", "beginDate"]),
+                        end_date: val_str(s, &["endDate", "endTime"]),
+                        description,
+                        progress_percent: val_f32(s, &["progressPercent", "progress"])
+                            .unwrap_or(0.0),
+                    }
                 })
                 .collect()
         })
         .unwrap_or_default();
 
     let plan_id = val_str(raw, &["id", "planId"]);
-    let has_plan = val_bool(raw, &["hasPlan"]).unwrap_or(plan_id.is_some() || !stages.is_empty());
+    let has_plan = val_bool(raw, &["hasPlan"])
+        .unwrap_or(plan_id.is_some() || !stages.is_empty() || val_str(raw, &["analysis"]).is_some());
 
     StudyPlanSummary {
         has_plan,
         plan_id,
         title: val_str(raw, &["title", "planName"]),
         business_type,
-        daily_hours: val_f32(raw, &["dailyHours", "studyHours"]),
+        daily_hours: val_f32(raw, &["dailyHours", "studyHours", "hours"]),
         start_date: val_str(raw, &["startDate", "selectDate"]),
         end_date: val_str(raw, &["endDate"]),
-        summary_html: val_str(raw, &["summaryHtml", "summary", "advice"]),
+        summary_html: val_str(raw, &["summaryHtml", "analysis", "summary", "advice"]),
         stages,
     }
 }
@@ -732,21 +938,23 @@ fn parse_qa_item(q: &Value, default_biz: BusinessType) -> QaItem {
         })
         .unwrap_or_default();
 
+    let reply_count = val_u64(q, &["answerNumber", "replyCount", "answerCount"]).unwrap_or(0) as u32;
     QaItem {
         id: val_str(q, &["id", "qaId"]).unwrap_or_default(),
-        title: val_str(q, &["title", "qaTitle", "qaText"]).unwrap_or_default(),
-        content_html: val_str(q, &["qaText", "content", "contentHtml"]).unwrap_or_default(),
+        title: val_str(q, &["title", "qaTitle", "qaText", "highLightQaText"]).unwrap_or_default(),
+        content_html: val_str(q, &["highLightQaText", "qaText", "content", "contentHtml"])
+            .unwrap_or_default(),
         business_type: val_u64(q, &["businessTypeId"])
             .and_then(|id| BusinessType::from_id(id as i32))
             .unwrap_or(default_biz),
         subject_id: val_str(q, &["subject", "subjectId"]),
-        subject_name: val_str(q, &["subjectName"]),
+        subject_name: val_str(q, &["subjectName", "subjectLabel"]),
         author_name: val_str(q, &["authorName", "userName", "nickname"]),
-        created_at: val_str(q, &["createdAt", "createTime"]).unwrap_or_default(),
-        reply_count: val_u64(q, &["replyCount", "answerCount"]).unwrap_or(0) as u32,
+        created_at: val_str(q, &["questionAt", "createdAt", "createTime"]).unwrap_or_default(),
+        reply_count,
         is_collected: val_bool(q, &["isCollected", "collectStatus"]).unwrap_or(false),
-        is_resolved: val_bool(q, &["isResolved", "resolveStatus"]).unwrap_or(false),
-        is_unread: val_bool(q, &["isUnread", "unRead"]).unwrap_or(false),
+        is_resolved: val_bool(q, &["isResolved", "resolveStatus"]).unwrap_or(reply_count > 0),
+        is_unread: val_bool(q, &["showRedPointFlag", "isUnread", "unRead"]).unwrap_or(false),
         answers,
     }
 }

@@ -108,6 +108,7 @@ class CatalogNode {
   const CatalogNode({
     required this.id,
     this.parentId,
+    this.questionTypeId,
     required this.name,
     this.level = 0,
     this.totalCount = 0,
@@ -120,6 +121,7 @@ class CatalogNode {
 
   final String id;
   final String? parentId;
+  final String? questionTypeId;
   final String name;
   final int level;
   final int totalCount;
@@ -132,6 +134,7 @@ class CatalogNode {
   factory CatalogNode.fromJson(Map<String, dynamic> json) => CatalogNode(
         id: json['id']?.toString() ?? '',
         parentId: json['parentId']?.toString(),
+        questionTypeId: json['questionTypeId']?.toString(),
         name: json['name']?.toString() ?? '',
         level: (json['level'] as num?)?.toInt() ?? 0,
         totalCount: (json['totalCount'] as num?)?.toInt() ?? 0,
@@ -155,6 +158,10 @@ class PracticeSettings {
     this.excludeDone = false,
     this.onlyWrong = false,
     this.deduplicateKnowledge = false,
+    this.kindId,
+    this.code,
+    this.questionTypeId,
+    this.singleQuestionMode = false,
   });
 
   final int questionCount;
@@ -164,6 +171,10 @@ class PracticeSettings {
   final bool excludeDone;
   final bool onlyWrong;
   final bool deduplicateKnowledge;
+  final int? kindId;
+  final int? code;
+  final String? questionTypeId;
+  final bool singleQuestionMode;
 
   Map<String, dynamic> toJson() => {
         'questionCount': questionCount,
@@ -173,6 +184,10 @@ class PracticeSettings {
         'excludeDone': excludeDone,
         'onlyWrong': onlyWrong,
         'deduplicateKnowledge': deduplicateKnowledge,
+        if (kindId != null) 'kindId': kindId,
+        if (code != null) 'code': code,
+        if (questionTypeId != null) 'questionTypeId': questionTypeId,
+        'singleQuestionMode': singleQuestionMode,
       };
 }
 
@@ -312,6 +327,7 @@ class SelectedCaseCatalogItem {
   const SelectedCaseCatalogItem({
     required this.id,
     this.parentId,
+    this.questionTypeId,
     required this.title,
     this.mode = SelectedCaseMode.comprehensive,
     this.totalCount = 0,
@@ -321,6 +337,7 @@ class SelectedCaseCatalogItem {
 
   final String id;
   final String? parentId;
+  final String? questionTypeId;
   final String title;
   final SelectedCaseMode mode;
   final int totalCount;
@@ -331,6 +348,7 @@ class SelectedCaseCatalogItem {
       SelectedCaseCatalogItem(
         id: json['id']?.toString() ?? '',
         parentId: json['parentId']?.toString(),
+        questionTypeId: json['questionTypeId']?.toString(),
         title: json['title']?.toString() ?? '',
         mode: json['mode'] == 'breakdown'
             ? SelectedCaseMode.breakdown
@@ -451,6 +469,7 @@ class SmartVolumeCatalogItem {
 class PastExamPaperItem {
   const PastExamPaperItem({
     required this.paperId,
+    this.questionTypeId,
     required this.title,
     this.year,
     this.subjectName,
@@ -461,6 +480,7 @@ class PastExamPaperItem {
   });
 
   final String paperId;
+  final String? questionTypeId;
   final String title;
   final String? year;
   final String? subjectName;
@@ -471,6 +491,7 @@ class PastExamPaperItem {
 
   factory PastExamPaperItem.fromJson(Map<String, dynamic> json) => PastExamPaperItem(
         paperId: json['paperId']?.toString() ?? '',
+        questionTypeId: json['questionTypeId']?.toString(),
         title: json['title']?.toString() ?? '',
         year: json['year']?.toString(),
         subjectName: json['subjectName'] as String?,

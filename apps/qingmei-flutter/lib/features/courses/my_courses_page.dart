@@ -90,8 +90,11 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
 
   void _openCourse(CourseSummary c) {
     final encodedPkg = Uri.encodeComponent(c.packageId.isNotEmpty ? c.packageId : c.courseId);
-    final encodedTitle = Uri.encodeComponent(c.title);
-    context.push('/course/$encodedPkg?title=$encodedTitle');
+    final params = <String, String>{
+      'title': c.title,
+      if (c.specId != null && c.specId!.isNotEmpty) 'skuId': c.specId!,
+    };
+    context.push('/course/$encodedPkg?${Uri(queryParameters: params).query}');
   }
 
   @override

@@ -327,25 +327,30 @@ class QingMeiApi {
     return PageResult.fromJson(_asMap(raw), CourseSummary.fromJson);
   }
 
-  Future<CoursePackageDetail> coursePackageDetail(String packageId) async =>
+  Future<CoursePackageDetail> coursePackageDetail(String packageId,
+          {String? skuId}) async =>
       CoursePackageDetail.fromJson(_asMap(await transport.invoke('course_package_detail', {
         'package_id': packageId,
+        if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
       })));
 
   Future<List<CourseChapterNode>> courseMainVideos(String packageId,
-      {String? parentId}) async {
+      {String? parentId, String? skuId}) async {
     final raw = await transport.invoke('course_main_videos', {
       'package_id': packageId,
       'parent_id': parentId,
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
     });
     return _asMapList(raw).map(CourseChapterNode.fromJson).toList();
   }
 
   Future<List<CourseLessonNode>> courseSubVideos(
-      String packageId, String lessonId) async {
+      String packageId, String lessonId,
+      {String? skuId}) async {
     final raw = await transport.invoke('course_sub_videos', {
       'package_id': packageId,
       'lesson_id': lessonId,
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
     });
     return _asMapList(raw).map(CourseLessonNode.fromJson).toList();
   }

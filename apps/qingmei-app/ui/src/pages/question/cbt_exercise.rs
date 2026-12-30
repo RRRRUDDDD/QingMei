@@ -212,6 +212,7 @@ pub fn CbtExercisePage() -> impl IntoView {
             exclude_done: qmap.get("exclude_done").as_deref() == Some("1"),
             only_wrong: qmap.get("only_wrong").as_deref() == Some("1"),
             deduplicate_knowledge: qmap.get("dedup").as_deref() == Some("1"),
+            ..PracticeSettings::default()
         };
 
         loading.set(true);

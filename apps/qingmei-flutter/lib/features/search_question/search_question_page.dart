@@ -108,7 +108,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
   void _openQuestion(QuestionSearchItem item) {
     final encodedId = Uri.encodeComponent(item.questionId);
     final encodedTitle = Uri.encodeComponent(item.questionNo ?? '搜题直达');
-    context.push('/exercise/$encodedId?title=$encodedTitle');
+    context.push('/exercise/$encodedId?title=$encodedTitle&singleQuestion=true');
   }
 
   @override

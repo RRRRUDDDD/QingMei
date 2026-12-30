@@ -847,11 +847,12 @@ impl QingMeiService {
     pub async fn course_package_detail(
         &self,
         package_id: &str,
+        sku_id: Option<&str>,
     ) -> Result<CoursePackageDetail, ApiErrorDto> {
         self.state
             .client
             .courses()
-            .package_detail(package_id)
+            .package_detail_with_sku(package_id, sku_id)
             .await
             .map_err(Into::into)
     }
@@ -860,11 +861,12 @@ impl QingMeiService {
         &self,
         package_id: &str,
         parent_id: Option<&str>,
+        sku_id: Option<&str>,
     ) -> Result<Vec<CourseChapterNode>, ApiErrorDto> {
         self.state
             .client
             .courses()
-            .video_tree(package_id, parent_id)
+            .video_tree_with_sku(package_id, parent_id, sku_id)
             .await
             .map_err(Into::into)
     }
@@ -873,11 +875,12 @@ impl QingMeiService {
         &self,
         package_id: &str,
         lesson_id: &str,
+        sku_id: Option<&str>,
     ) -> Result<Vec<CourseLessonNode>, ApiErrorDto> {
         self.state
             .client
             .courses()
-            .sub_videos(package_id, lesson_id)
+            .sub_videos_with_sku(package_id, lesson_id, sku_id)
             .await
             .map_err(Into::into)
     }
@@ -1860,9 +1863,14 @@ impl QingMeiService {
                 #[derive(Deserialize)]
                 struct P {
                     package_id: String,
+                    #[serde(default)]
+                    sku_id: Option<String>,
                 }
                 let p: P = parse_params(method, params)?;
-                ok_json!(self.course_package_detail(&p.package_id).await?)
+                ok_json!(
+                    self.course_package_detail(&p.package_id, p.sku_id.as_deref())
+                        .await?
+                )
             }
             "course_main_videos" => {
                 #[derive(Deserialize)]
@@ -1870,11 +1878,17 @@ impl QingMeiService {
                     package_id: String,
                     #[serde(default)]
                     parent_id: Option<String>,
+                    #[serde(default)]
+                    sku_id: Option<String>,
                 }
                 let p: P = parse_params(method, params)?;
                 ok_json!(
-                    self.course_main_videos(&p.package_id, p.parent_id.as_deref())
-                        .await?
+                    self.course_main_videos(
+                        &p.package_id,
+                        p.parent_id.as_deref(),
+                        p.sku_id.as_deref()
+                    )
+                    .await?
                 )
             }
             "course_sub_videos" => {
@@ -1882,9 +1896,14 @@ impl QingMeiService {
                 struct P {
                     package_id: String,
                     lesson_id: String,
+                    #[serde(default)]
+                    sku_id: Option<String>,
                 }
                 let p: P = parse_params(method, params)?;
-                ok_json!(self.course_sub_videos(&p.package_id, &p.lesson_id).await?)
+                ok_json!(
+                    self.course_sub_videos(&p.package_id, &p.lesson_id, p.sku_id.as_deref())
+                        .await?
+                )
             }
             "course_lesson_play_info" => {
                 #[derive(Deserialize)]

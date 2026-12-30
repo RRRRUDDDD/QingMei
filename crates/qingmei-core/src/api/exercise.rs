@@ -5,7 +5,7 @@ use qingmei_shared::{
     QuestionKind, QuestionOption, SaveAnswerRequest, SubQuestionItem, SubmitPracticeRequest,
 };
 
-use crate::api::question_bank::parse_question_kind;
+use crate::api::question_bank::{parse_question_kind, QuestionBankApi};
 use crate::api::{
     current_user_id, json_id_value, post_main_opt, post_main_unit, val_bool, val_f32, val_str,
     val_u64,
@@ -23,17 +23,59 @@ impl<'a> ExerciseApi<'a> {
         Self { client }
     }
 
-    /// Loads an objective or subjective exercise paper (`POST /api/question/v2/selectByCatalogId`).
+    /// Loads an objective or subjective exercise paper (`POST /api/question/v2/selectByCatalogId`)
+    /// or a single question by ID (`POST /api/question/bank/selectQuestionByIds`) when
+    /// `settings.single_question_mode` is set (e.g. from question search).
     pub async fn load_paper(
         &self,
         business_type: BusinessType,
         paper_or_catalog_id: &str,
         settings: &PracticeSettings,
     ) -> QingMeiResult<ExercisePaper> {
-        let body = json!({
+        if settings.single_question_mode {
+            return self
+                .load_single_question_paper(business_type, paper_or_catalog_id)
+                .await;
+        }
+
+        let kind_id = settings.kind_id.unwrap_or(1);
+        let code = settings.code.unwrap_or(kind_id);
+
+        // Resolve questionTypeId if caller did not supply it, since the backend requires
+        // `code` (出题来源) and often `questionTypeId` on `/api/question/v2/selectByCatalogId`.
+        let mut question_type_id = settings
+            .question_type_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        if question_type_id.is_none() {
+            let lqt = if business_type == BusinessType::Fakao {
+                Some(if kind_id == 6 { 1 } else { 0 })
+            } else {
+                None
+            };
+            if let Ok(types) = QuestionBankApi::new(self.client)
+                .question_types(business_type, kind_id, lqt)
+                .await
+            {
+                question_type_id = types
+                    .iter()
+                    .find(|t| {
+                        t.id == paper_or_catalog_id
+                            || t.subject_id.as_deref() == Some(paper_or_catalog_id)
+                    })
+                    .or_else(|| types.first())
+                    .map(|t| t.id.clone());
+            }
+        }
+
+        let mut body = json!({
             "catalogId": json_id_value(paper_or_catalog_id),
             "businessTypeId": business_type.id(),
-            "kindId": 1,
+            "kindId": kind_id,
+            "code": code,
+            "againOrContinue": 0,
+            "knowledgePracticeVersion": true,
             "count": settings.question_count.max(1),
             "startYear": settings.start_year,
             "endYear": settings.end_year,
@@ -42,6 +84,9 @@ impl<'a> ExerciseApi<'a> {
             "onlyWrong": settings.only_wrong,
             "isKnowledgePointsRepeat": !settings.deduplicate_knowledge,
         });
+        if let Some(ref qt_id) = question_type_id {
+            body["questionTypeId"] = json_id_value(qt_id);
+        }
 
         let raw: Value = self
             .client
@@ -53,6 +98,53 @@ impl<'a> ExerciseApi<'a> {
             business_type,
             paper_or_catalog_id,
         ))
+    }
+
+    /// Loads a single question by ID via `POST /api/question/bank/selectQuestionByIds`
+    /// and wraps it as an [`ExercisePaper`] for direct practice/review from Search Question.
+    pub async fn load_single_question_paper(
+        &self,
+        business_type: BusinessType,
+        question_id: &str,
+    ) -> QingMeiResult<ExercisePaper> {
+        let raw: Value = self
+            .client
+            .post_main(
+                "/api/question/bank/selectQuestionByIds",
+                &json!({ "ids": [question_id] }),
+            )
+            .await?;
+
+        let questions: Vec<QuestionItem> = raw
+            .get("questions")
+            .and_then(Value::as_array)
+            .or_else(|| raw.as_array())
+            .map(|arr| arr.iter().map(parse_question_item).collect())
+            .unwrap_or_default();
+
+        let is_subjective = questions.iter().any(|q| {
+            matches!(
+                q.kind,
+                QuestionKind::Subjective | QuestionKind::CaseAnalysis
+            ) || !q.sub_questions.is_empty()
+        });
+        let title = questions
+            .first()
+            .and_then(|q| q.question_no.clone().or_else(|| q.source_name.clone()))
+            .unwrap_or_else(|| "单题练习".to_owned());
+
+        Ok(ExercisePaper {
+            paper_id: question_id.to_owned(),
+            record_id: None,
+            title,
+            business_type,
+            is_subjective,
+            total_count: questions.len() as u32,
+            duration_secs: 0,
+            elapsed_secs: 0,
+            questions,
+            is_submitted: false,
+        })
     }
 
     /// Lazy-loads a batch of questions for an active exercise session (`POST /api/question/v2/getQuestionList`).
@@ -399,7 +491,7 @@ pub(crate) fn parse_exercise_paper(
 pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
     let id = val_str(q, &["id", "questionId"]).unwrap_or_default();
     let kind = parse_question_kind(val_str(q, &["kind", "questionType"]).as_deref());
-    let stem_html = val_str(q, &["question", "stem", "content"]).unwrap_or_default();
+    let stem_html = val_str(q, &["question", "stem", "content", "searchValue"]).unwrap_or_default();
     let material_html = val_str(q, &["material", "materialHtml", "caseContent"]);
 
     let options: Vec<QuestionOption> = q
@@ -467,7 +559,7 @@ pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
 
     QuestionItem {
         id,
-        question_no: val_str(q, &["questionNo", "serialNumber", "code"]),
+        question_no: val_str(q, &["questionNo", "snText", "serialNumber", "code"]),
         kind,
         stem_html,
         material_html,

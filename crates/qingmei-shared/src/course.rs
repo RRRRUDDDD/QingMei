@@ -119,6 +119,7 @@ pub struct CourseChapterNode {
 pub struct CoursePackageDetail {
     pub package_id: String,
     pub course_id: String,
+    pub sku_id: Option<String>,
     pub title: String,
     pub subtitle: Option<String>,
     pub cover_url: Option<String>,

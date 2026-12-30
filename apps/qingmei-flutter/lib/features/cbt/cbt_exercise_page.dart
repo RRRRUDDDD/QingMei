@@ -24,12 +24,20 @@ class CbtExercisePage extends ConsumerStatefulWidget {
     this.recordId,
     this.title,
     this.isSubjective = false,
+    this.questionTypeId,
+    this.kindId,
+    this.code,
+    this.singleQuestionMode = false,
   });
 
   final String paperId;
   final String? recordId;
   final String? title;
   final bool isSubjective;
+  final String? questionTypeId;
+  final int? kindId;
+  final int? code;
+  final bool singleQuestionMode;
 
   @override
   ConsumerState<CbtExercisePage> createState() => _CbtExercisePageState();
@@ -106,7 +114,13 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       final paper = await ref.read(qingMeiApiProvider).exerciseGetPaper(
             biz,
             widget.paperId,
-            settings: PracticeSettings(questionCount: prefs.defaultQuestionCount),
+            settings: PracticeSettings(
+              questionCount: prefs.defaultQuestionCount,
+              questionTypeId: widget.questionTypeId,
+              kindId: widget.kindId,
+              code: widget.code,
+              singleQuestionMode: widget.singleQuestionMode,
+            ),
           );
       if (!mounted) return;
 

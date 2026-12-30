@@ -194,9 +194,14 @@ impl<'a> QuestionBankApi<'a> {
         };
 
         let parent_opt = Some(target_parent);
+        let qt_opt = if subject_id.is_empty() {
+            None
+        } else {
+            Some(subject_id.to_owned())
+        };
         Ok(raw_list
             .iter()
-            .map(|v| parse_catalog_node(v, parent_opt.clone(), 0))
+            .map(|v| parse_catalog_node(v, parent_opt.clone(), qt_opt.clone(), 0))
             .collect())
     }
 
@@ -259,11 +264,14 @@ impl<'a> QuestionBankApi<'a> {
             let score = val_f32(item, &["score", "accuracy"]);
             let subject_name = val_str(item, &["subjectName", "catalogName"]);
 
+            let item_qt_id = val_str(item, &["questionTypeId"]).or_else(|| Some(qt_id.clone()));
+
             grouped
                 .entry(year.clone())
                 .or_default()
                 .push(PastExamPaperItem {
                     paper_id,
+                    question_type_id: item_qt_id,
                     title,
                     year: Some(year),
                     subject_name,
@@ -328,7 +336,7 @@ impl<'a> QuestionBankApi<'a> {
                     &[
                         ("userId", uid),
                         ("parentId", resolved_parent.clone()),
-                        ("questionTypeId", qt_id),
+                        ("questionTypeId", qt_id.clone()),
                         ("kindId", "6".to_owned()),
                         ("typeId", BusinessType::Fakao.id().to_string()),
                         ("tmp", tmp),
@@ -346,7 +354,14 @@ impl<'a> QuestionBankApi<'a> {
 
         Ok(raw_items
             .iter()
-            .map(|item| parse_selected_case_node(item, Some(resolved_parent.clone()), mode))
+            .map(|item| {
+                parse_selected_case_node(
+                    item,
+                    Some(resolved_parent.clone()),
+                    Some(qt_id.clone()),
+                    mode,
+                )
+            })
             .collect())
     }
 
@@ -416,6 +431,19 @@ impl<'a> QuestionBankApi<'a> {
             }
         }
 
+        if subjects.is_empty() {
+            if let Ok(vols) = self.smart_volumes(business_type).await {
+                for v in vols {
+                    if !v.id.is_empty() && !v.title.is_empty() {
+                        subjects.push(SmartVolumeFilterOption {
+                            id: v.id,
+                            label: v.title,
+                        });
+                    }
+                }
+            }
+        }
+
         Ok(SmartVolumeFilterOptions {
             subjects,
             years,
@@ -465,12 +493,19 @@ impl<'a> QuestionBankApi<'a> {
     ) -> QingMeiResult<SmartVolumeCatalogItem> {
         let body = json!({
             "businessTypeId": request.business_type.id(),
+            "code": 9,
             "catalogIds": request.subject_ids,
+            "subjectCodeList": request.subject_ids,
+            "catalogList": request.subject_ids,
             "years": request.years,
             "questionTypeIds": request.question_type_ids,
+            "testPaperType": request.question_type_ids.first().cloned(),
+            "volumeType": request.difficulty,
             "difficulty": request.difficulty,
             "count": request.question_count.max(1),
+            "questionNum": request.question_count.max(1),
             "excludeDone": request.exclude_done,
+            "isKnowledgePointsRepeat": true,
         });
 
         let raw: Value = self
@@ -562,13 +597,13 @@ impl<'a> QuestionBankApi<'a> {
                 let video_id = val_str(q, &["qcloudFileId", "videoId"]);
                 QuestionSearchItem {
                     question_id: val_str(q, &["id", "questionId"]).unwrap_or_default(),
-                    question_no: val_str(q, &["questionNo", "code", "serialNumber"]),
+                    question_no: val_str(q, &["questionNo", "snText", "code", "serialNumber"]),
                     kind,
-                    stem_snippet_html: val_str(q, &["question", "stem", "content"])
+                    stem_snippet_html: val_str(q, &["searchValue", "question", "stem", "content"])
                         .unwrap_or_default(),
-                    subject_name: val_str(q, &["subjectName", "catalogName"]),
+                    subject_name: val_str(q, &["subjectName", "tagName", "catalogName"]),
                     year: val_str(q, &["year", "examYear"]),
-                    source_name: val_str(q, &["source", "sourceName", "paperName"]),
+                    source_name: val_str(q, &["source", "sourceName", "paperName", "snText"]),
                     has_video_analysis: video_id.is_some(),
                 }
             })
@@ -621,8 +656,14 @@ pub(crate) fn parse_question_kind(raw: Option<&str>) -> QuestionKind {
     }
 }
 
-fn parse_catalog_node(v: &Value, parent_id: Option<String>, level: u32) -> CatalogNode {
+fn parse_catalog_node(
+    v: &Value,
+    parent_id: Option<String>,
+    default_qt_id: Option<String>,
+    level: u32,
+) -> CatalogNode {
     let id = val_str(v, &["id", "catalogId"]).unwrap_or_default();
+    let question_type_id = val_str(v, &["questionTypeId"]).or(default_qt_id);
     let name = val_str(v, &["content", "name", "title", "catalogName"]).unwrap_or_default();
     let total_count = val_u64(v, &["count", "totalCount"]).unwrap_or(0) as u32;
     let done_count = val_u64(v, &["schedule", "doneCount", "graspNum"]).unwrap_or(0) as u32;
@@ -640,7 +681,14 @@ fn parse_catalog_node(v: &Value, parent_id: Option<String>, level: u32) -> Catal
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|child| parse_catalog_node(child, Some(id.clone()), level + 1))
+                .map(|child| {
+                    parse_catalog_node(
+                        child,
+                        Some(id.clone()),
+                        question_type_id.clone(),
+                        level + 1,
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -648,11 +696,13 @@ fn parse_catalog_node(v: &Value, parent_id: Option<String>, level: u32) -> Catal
         || v.get("hasChildren")
             .and_then(Value::as_bool)
             .unwrap_or(false)
-        || v.get("subStatus").and_then(Value::as_str) == Some("1");
+        || v.get("subStatus").and_then(Value::as_str) == Some("1")
+        || (level == 0 && total_count > 0 && v.get("answerType").is_some());
 
     CatalogNode {
         id,
         parent_id,
+        question_type_id,
         name,
         level,
         total_count,
@@ -667,9 +717,11 @@ fn parse_catalog_node(v: &Value, parent_id: Option<String>, level: u32) -> Catal
 fn parse_selected_case_node(
     v: &Value,
     parent_id: Option<String>,
+    default_qt_id: Option<String>,
     mode: SelectedCaseMode,
 ) -> SelectedCaseCatalogItem {
     let id = val_str(v, &["id", "catalogId"]).unwrap_or_default();
+    let question_type_id = val_str(v, &["questionTypeId"]).or(default_qt_id);
     let title = val_str(v, &["content", "title", "name", "catalogName"]).unwrap_or_default();
     let total_count = val_u64(v, &["count", "totalCount"]).unwrap_or(0) as u32;
     let done_count = val_u64(v, &["schedule", "doneCount"]).unwrap_or(0) as u32;
@@ -678,7 +730,14 @@ fn parse_selected_case_node(
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|c| parse_selected_case_node(c, Some(id.clone()), mode))
+                .map(|c| {
+                    parse_selected_case_node(
+                        c,
+                        Some(id.clone()),
+                        question_type_id.clone(),
+                        mode,
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -686,6 +745,7 @@ fn parse_selected_case_node(
     SelectedCaseCatalogItem {
         id,
         parent_id,
+        question_type_id,
         title,
         mode,
         total_count,

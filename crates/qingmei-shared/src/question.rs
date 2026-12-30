@@ -55,6 +55,7 @@ pub enum CatalogMode {
 pub struct CatalogNode {
     pub id: String,
     pub parent_id: Option<String>,
+    pub question_type_id: Option<String>,
     pub name: String,
     pub level: u32,
     pub total_count: u32,
@@ -76,6 +77,10 @@ pub struct PracticeSettings {
     pub exclude_done: bool,
     pub only_wrong: bool,
     pub deduplicate_knowledge: bool,
+    pub kind_id: Option<i32>,
+    pub code: Option<i32>,
+    pub question_type_id: Option<String>,
+    pub single_question_mode: bool,
 }
 
 impl Default for PracticeSettings {
@@ -88,6 +93,10 @@ impl Default for PracticeSettings {
             exclude_done: false,
             only_wrong: false,
             deduplicate_knowledge: false,
+            kind_id: None,
+            code: None,
+            question_type_id: None,
+            single_question_mode: false,
         }
     }
 }
@@ -153,6 +162,7 @@ pub enum SelectedCaseMode {
 pub struct SelectedCaseCatalogItem {
     pub id: String,
     pub parent_id: Option<String>,
+    pub question_type_id: Option<String>,
     pub title: String,
     pub mode: SelectedCaseMode,
     pub total_count: u32,
@@ -208,6 +218,7 @@ pub struct SmartVolumeCatalogItem {
 #[serde(rename_all = "camelCase", default)]
 pub struct PastExamPaperItem {
     pub paper_id: String,
+    pub question_type_id: Option<String>,
     pub title: String,
     pub year: Option<String>,
     pub subject_name: Option<String>,

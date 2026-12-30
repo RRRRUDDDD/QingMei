@@ -150,20 +150,35 @@ impl<'a> QuizNewsApi<'a> {
         let records: Vec<QuizItem> = arr
             .iter()
             .map(|item| QuizItem {
-                id: val_str(item, &["id", "classroomPracticeId", "taskId"]).unwrap_or_default(),
-                paper_id: val_str(item, &["paperId", "catalogId", "classroomPracticeId"]),
+                id: val_str(item, &["id", "classroomPracticeId", "practiceId", "taskId"])
+                    .unwrap_or_default(),
+                paper_id: val_str(
+                    item,
+                    &["paperId", "catalogId", "classroomPracticeId", "practiceId"],
+                ),
                 category: params.category,
-                title: val_str(item, &["title", "name", "practiceName"]).unwrap_or_default(),
+                title: val_str(
+                    item,
+                    &["classroomPracticeName", "practiceName", "title", "name"],
+                )
+                .unwrap_or_default(),
                 sku_name: val_str(item, &["skuName", "productName"]),
                 subject_name: val_str(item, &["subjectName"]),
-                status: val_str(item, &["status", "exerciseStatus", "taskStatus"])
-                    .unwrap_or_else(|| "open".to_owned()),
-                question_count: val_u64(item, &["questionCount", "totalCount", "count"])
+                status: val_str(
+                    item,
+                    &["status", "exerciseStatus", "taskStatus", "answerButtonStatus"],
+                )
+                .unwrap_or_else(|| "open".to_owned()),
+                question_count: val_u64(
+                    item,
+                    &["questionNum", "questionCount", "totalCount", "count"],
+                )
+                .unwrap_or(0) as u32,
+                done_count: val_u64(item, &["treatedCount", "doneCount", "finishCount"])
                     .unwrap_or(0) as u32,
-                done_count: val_u64(item, &["doneCount", "finishCount"]).unwrap_or(0) as u32,
-                score: val_f32(item, &["score", "userScore"]),
+                score: val_f32(item, &["userScore", "score"]),
                 max_score: val_f32(item, &["maxScore", "totalScore"]),
-                start_time: val_str(item, &["startTime"]),
+                start_time: val_str(item, &["startTime", "taskDate"]),
                 end_time: val_str(item, &["endTime"]),
                 can_export_checkin: params.category == QuizCategory::DailyCheckin
                     || val_bool(item, &["canExport"]).unwrap_or(false),

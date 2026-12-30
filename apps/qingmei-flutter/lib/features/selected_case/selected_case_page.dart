@@ -90,7 +90,11 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
   void _openCaseExercise(SelectedCaseCatalogItem item) {
     final encodedId = Uri.encodeComponent(item.id);
     final encodedTitle = Uri.encodeComponent(item.title);
-    context.push('/exercise/$encodedId?title=$encodedTitle&subjective=true');
+    final qtId = item.questionTypeId ??
+        (_mode == SelectedCaseMode.comprehensive ? '708' : '709');
+    context.push(
+      '/exercise/$encodedId?title=$encodedTitle&subjective=true&kindId=6&code=6&questionTypeId=${Uri.encodeComponent(qtId)}',
+    );
   }
 
   (int done, int total) _computeProgress(List<SelectedCaseCatalogItem> list) {

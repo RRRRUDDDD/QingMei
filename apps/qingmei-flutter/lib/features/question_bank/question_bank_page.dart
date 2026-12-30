@@ -156,16 +156,17 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
   }
 
   Future<void> _toggleSubjectTree(QuestionTypeItem subject) async {
-    final subjectKey = subject.subjectId ?? subject.id;
+    final subjectKey = subject.id;
     if (_expandedSubjectIds.contains(subjectKey)) {
       setState(() => _expandedSubjectIds.remove(subjectKey));
       return;
     }
     setState(() => _expandedSubjectIds.add(subjectKey));
-    await _fetchSubjectTree(subjectKey);
+    await _fetchSubjectTree(subject);
   }
 
-  Future<void> _fetchSubjectTree(String subjectKey) async {
+  Future<void> _fetchSubjectTree(QuestionTypeItem subject) async {
+    final subjectKey = subject.id;
     final cacheKey = '${_catalogMode.name}:$subjectKey';
     if (_subjectTrees.containsKey(cacheKey)) return;
 
@@ -174,7 +175,8 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
       final biz = ref.read(activeBusinessTypeProvider);
       final nodes = await ref.read(qingMeiApiProvider).qbCatalogTree(
             biz,
-            subjectKey,
+            subject.id,
+            parentId: subject.subjectId,
             mode: _catalogMode,
           );
       if (!mounted) return;
@@ -193,10 +195,24 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     }
   }
 
-  void _openExercise(String id, String title, {bool isSubjective = false}) {
-    context.go(
-      '/exercise/${Uri.encodeComponent(id)}?title=${Uri.encodeComponent(title)}&subjective=$isSubjective',
-    );
+  void _openExercise(
+    String id,
+    String title, {
+    bool isSubjective = false,
+    String? questionTypeId,
+    int kindId = 1,
+    int? code,
+  }) {
+    final params = <String, String>{
+      'title': title,
+      'subjective': '$isSubjective',
+      'kindId': '$kindId',
+      'code': '${code ?? kindId}',
+      if (questionTypeId != null && questionTypeId.isNotEmpty)
+        'questionTypeId': questionTypeId,
+    };
+    final query = Uri(queryParameters: params).query;
+    context.push('/exercise/${Uri.encodeComponent(id)}?$query');
   }
 
   Future<void> _generateSmartVolume() async {
@@ -683,8 +699,10 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               onSelected: (_) {
                 if (_catalogMode != CatalogMode.knowledgeNetwork) {
                   setState(() => _catalogMode = CatalogMode.knowledgeNetwork);
-                  for (final id in _expandedSubjectIds) {
-                    _fetchSubjectTree(id);
+                  for (final s in subjects) {
+                    if (_expandedSubjectIds.contains(s.id)) {
+                      _fetchSubjectTree(s);
+                    }
                   }
                 }
               },
@@ -696,8 +714,10 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               onSelected: (_) {
                 if (_catalogMode != CatalogMode.chapter) {
                   setState(() => _catalogMode = CatalogMode.chapter);
-                  for (final id in _expandedSubjectIds) {
-                    _fetchSubjectTree(id);
+                  for (final s in subjects) {
+                    if (_expandedSubjectIds.contains(s.id)) {
+                      _fetchSubjectTree(s);
+                    }
                   }
                 }
               },
@@ -718,7 +738,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     ColorScheme cs,
     QingMeiColors ext,
   ) {
-    final subjectKey = subject.subjectId ?? subject.id;
+    final subjectKey = subject.id;
     final expanded = _expandedSubjectIds.contains(subjectKey);
     final loadingTree = _loadingSubjectIds.contains(subjectKey);
     final cacheKey = '${_catalogMode.name}:$subjectKey';
@@ -817,9 +837,11 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                       const SizedBox(width: 6),
                       FilledButton.tonal(
                         onPressed: () => _openExercise(
-                          subject.id,
+                          subject.subjectId ?? subject.id,
                           subject.name,
                           isSubjective: subject.isSubjective,
+                          questionTypeId: subject.id,
+                          kindId: subject.kindId ?? 1,
                         ),
                         style: FilledButton.styleFrom(
                           visualDensity: VisualDensity.compact,
@@ -887,11 +909,15 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                       _CatalogTreeTile(
                         node: node,
                         depth: 0,
+                        subjectId: subject.id,
+                        catalogMode: _catalogMode,
                         isSubjective: subject.isSubjective,
                         onPractice: (n) => _openExercise(
                           n.id,
                           n.name,
                           isSubjective: subject.isSubjective,
+                          questionTypeId: n.questionTypeId ?? subject.id,
+                          kindId: subject.kindId ?? 1,
                         ),
                       ),
                   ],
@@ -998,6 +1024,9 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                             _pastExams[i].papers[j].title,
                             isSubjective: _pastExams[i].papers[j].isSubjective ||
                                 _pastExamsSubjective,
+                            questionTypeId: _pastExams[i].papers[j].questionTypeId,
+                            kindId: 2,
+                            code: 2,
                           ),
                         ),
                       ],
@@ -1348,30 +1377,75 @@ class _QuickBankShortcuts extends StatelessWidget {
   }
 }
 
-class _CatalogTreeTile extends StatefulWidget {
+class _CatalogTreeTile extends ConsumerStatefulWidget {
   const _CatalogTreeTile({
     required this.node,
     required this.depth,
+    required this.subjectId,
+    required this.catalogMode,
     required this.isSubjective,
     required this.onPractice,
   });
 
   final CatalogNode node;
   final int depth;
+  final String subjectId;
+  final CatalogMode catalogMode;
   final bool isSubjective;
   final ValueChanged<CatalogNode> onPractice;
 
   @override
-  State<_CatalogTreeTile> createState() => _CatalogTreeTileState();
+  ConsumerState<_CatalogTreeTile> createState() => _CatalogTreeTileState();
 }
 
-class _CatalogTreeTileState extends State<_CatalogTreeTile> {
+class _CatalogTreeTileState extends ConsumerState<_CatalogTreeTile> {
   bool _expanded = false;
+  bool _loadingChildren = false;
+  List<CatalogNode>? _lazyChildren;
+
+  Future<void> _toggleOrPractice() async {
+    final children = _lazyChildren ?? widget.node.children;
+    final canExpand = children.isNotEmpty || (widget.node.hasChildren && _lazyChildren == null);
+    if (!canExpand) {
+      widget.onPractice(widget.node);
+      return;
+    }
+    if (_expanded) {
+      setState(() => _expanded = false);
+      return;
+    }
+    setState(() => _expanded = true);
+    if (children.isEmpty && _lazyChildren == null) {
+      setState(() => _loadingChildren = true);
+      try {
+        final biz = ref.read(activeBusinessTypeProvider);
+        final fetched = await ref.read(qingMeiApiProvider).qbCatalogTree(
+              biz,
+              widget.node.questionTypeId ?? widget.subjectId,
+              parentId: widget.node.id,
+              mode: widget.catalogMode,
+            );
+        if (!mounted) return;
+        setState(() {
+          _lazyChildren = fetched;
+          _loadingChildren = false;
+        });
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _lazyChildren = const [];
+          _loadingChildren = false;
+        });
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final hasChildren = widget.node.children.isNotEmpty;
+    final effectiveChildren = _lazyChildren ?? widget.node.children;
+    final hasChildren = effectiveChildren.isNotEmpty ||
+        (widget.node.hasChildren && _lazyChildren == null);
     final leftIndent = (widget.depth * 14.0).clamp(0.0, 42.0);
 
     return Column(
@@ -1379,13 +1453,7 @@ class _CatalogTreeTileState extends State<_CatalogTreeTile> {
       children: [
         InkWell(
           borderRadius: BorderRadius.circular(12),
-          onTap: () {
-            if (hasChildren) {
-              setState(() => _expanded = !_expanded);
-            } else {
-              widget.onPractice(widget.node);
-            }
-          },
+          onTap: _toggleOrPractice,
           child: Padding(
             padding: EdgeInsets.fromLTRB(leftIndent + 8, 9, 8, 9),
             child: Row(
@@ -1442,11 +1510,28 @@ class _CatalogTreeTileState extends State<_CatalogTreeTile> {
             ),
           ),
         ),
-        if (hasChildren && _expanded)
-          for (final child in widget.node.children)
+        if (_expanded && _loadingChildren)
+          Padding(
+            padding: EdgeInsets.fromLTRB(leftIndent + 28, 6, 8, 6),
+            child: const Row(
+              children: [
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 8),
+                Text('正在展开下级考点...', style: TextStyle(fontSize: 12)),
+              ],
+            ),
+          )
+        else if (_expanded && effectiveChildren.isNotEmpty)
+          for (final child in effectiveChildren)
             _CatalogTreeTile(
               node: child,
               depth: widget.depth + 1,
+              subjectId: widget.node.questionTypeId ?? widget.subjectId,
+              catalogMode: widget.catalogMode,
               isSubjective: widget.isSubjective,
               onPractice: widget.onPractice,
             ),

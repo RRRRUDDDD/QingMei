@@ -16,10 +16,12 @@ class CourseDetailPage extends ConsumerStatefulWidget {
     super.key,
     required this.packageId,
     this.courseTitle,
+    this.skuId,
   });
 
   final String packageId;
   final String? courseTitle;
+  final String? skuId;
 
   @override
   ConsumerState<CourseDetailPage> createState() => _CourseDetailPageState();
@@ -46,11 +48,18 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
     });
     try {
       final api = ref.read(qingMeiApiProvider);
-      final detail = await api.coursePackageDetail(widget.packageId);
+      final detail = await api.coursePackageDetail(
+        widget.packageId,
+        skuId: widget.skuId,
+      );
+      final resolvedSku = detail.skuId ?? widget.skuId;
       List<CourseChapterNode> chapters = detail.chapters;
       if (chapters.isEmpty) {
         try {
-          chapters = await api.courseMainVideos(widget.packageId);
+          chapters = await api.courseMainVideos(
+            widget.packageId,
+            skuId: resolvedSku,
+          );
         } catch (_) {}
       }
       if (!mounted) return;
@@ -96,11 +105,17 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
     final courseId = (detail?.courseId.isNotEmpty ?? false)
         ? detail!.courseId
         : widget.packageId;
+    final resolvedSku = (detail?.skuId?.isNotEmpty ?? false)
+        ? detail!.skuId!
+        : (widget.skuId ?? '');
     final pkgEnc = Uri.encodeComponent(widget.packageId);
     final lessonEnc = Uri.encodeComponent(lesson.lessonId);
-    final courseEnc = Uri.encodeComponent(courseId);
-    final titleEnc = Uri.encodeComponent(lesson.title);
-    context.push('/course/$pkgEnc/lesson/$lessonEnc?courseId=$courseEnc&title=$titleEnc');
+    final params = <String, String>{
+      'courseId': courseId,
+      'title': lesson.title,
+      if (resolvedSku.isNotEmpty) 'specId': resolvedSku,
+    };
+    context.push('/course/$pkgEnc/lesson/$lessonEnc?${Uri(queryParameters: params).query}');
   }
 
   void _goBack() {

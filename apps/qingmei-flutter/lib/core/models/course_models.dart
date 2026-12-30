@@ -216,6 +216,7 @@ class CoursePackageDetail {
   const CoursePackageDetail({
     required this.packageId,
     required this.courseId,
+    this.skuId,
     required this.title,
     this.subtitle,
     this.coverUrl,
@@ -229,6 +230,7 @@ class CoursePackageDetail {
 
   final String packageId;
   final String courseId;
+  final String? skuId;
   final String title;
   final String? subtitle;
   final String? coverUrl;
@@ -242,6 +244,7 @@ class CoursePackageDetail {
   factory CoursePackageDetail.fromJson(Map<String, dynamic> json) => CoursePackageDetail(
         packageId: json['packageId']?.toString() ?? '',
         courseId: json['courseId']?.toString() ?? '',
+        skuId: json['skuId']?.toString(),
         title: json['title']?.toString() ?? '',
         subtitle: json['subtitle'] as String?,
         coverUrl: json['coverUrl'] as String?,

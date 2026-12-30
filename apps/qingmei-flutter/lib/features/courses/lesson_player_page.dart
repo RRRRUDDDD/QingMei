@@ -98,8 +98,18 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   Future<void> _loadCatalog() async {
     setState(() => _loadingCatalog = true);
     try {
-      final chapters =
-          await ref.read(qingMeiApiProvider).courseMainVideos(widget.packageId);
+      final api = ref.read(qingMeiApiProvider);
+      final detail = await api.coursePackageDetail(
+        widget.packageId,
+        skuId: widget.specId,
+      );
+      var chapters = detail.chapters;
+      if (chapters.isEmpty) {
+        chapters = await api.courseMainVideos(
+          widget.packageId,
+          skuId: detail.skuId ?? widget.specId,
+        );
+      }
       if (!mounted) return;
       setState(() {
         _chapters = chapters;

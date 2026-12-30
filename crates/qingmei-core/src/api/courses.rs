@@ -244,16 +244,79 @@ impl<'a> CoursesApi<'a> {
         })
     }
 
+    /// Resolves `skuId` for a course product when not provided by the caller (e.g. Open Courses)
+    /// by querying `GET /api/emall/product/detail/static?productId=...&appname=zhuma&channel=zhumaWeb`.
+    async fn resolve_static_product_and_sku(
+        &self,
+        product_id: &str,
+        sku_id: Option<&str>,
+    ) -> (Option<String>, Option<Value>) {
+        if let Some(s) = sku_id.map(str::trim).filter(|s| !s.is_empty()) {
+            return (Some(s.to_owned()), None);
+        }
+        if product_id.trim().is_empty() {
+            return (None, None);
+        }
+        let static_val = get_main_opt::<Value>(
+            self.client,
+            "/api/emall/product/detail/static",
+            &[
+                ("productId", product_id.to_owned()),
+                ("appname", "zhuma".to_owned()),
+                ("channel", "zhumaWeb".to_owned()),
+            ],
+        )
+        .await
+        .ok()
+        .flatten();
+
+        let resolved_sku = static_val.as_ref().and_then(|v| {
+            v.get("product")
+                .and_then(|p| val_str(p, &["skuId", "productSpecId"]))
+                .or_else(|| {
+                    v.get("productSku")
+                        .and_then(|s| val_str(s, &["skuId", "productSpecId", "id"]))
+                })
+                .or_else(|| {
+                    v.get("skuList")
+                        .or_else(|| v.get("productSpecList"))
+                        .or_else(|| v.get("productSpecVoList"))
+                        .or_else(|| v.get("skuVoList"))
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|s| val_str(s, &["skuId", "productSpecId", "id"]))
+                })
+                .or_else(|| val_str(v, &["skuId", "productSpecId"]))
+        });
+
+        (resolved_sku, static_val)
+    }
+
     /// Fetches course package overview and chapter catalog (`POST /api/app/emall/product/coursePackage`).
     pub async fn package_detail(&self, package_id: &str) -> QingMeiResult<CoursePackageDetail> {
+        self.package_detail_with_sku(package_id, None).await
+    }
+
+    /// Fetches course package overview and chapter catalog with an optional `skuId`
+    /// (automatically resolved via `/api/emall/product/detail/static` when omitted).
+    pub async fn package_detail_with_sku(
+        &self,
+        package_id: &str,
+        sku_id: Option<&str>,
+    ) -> QingMeiResult<CoursePackageDetail> {
         let uid = current_user_id(self.client).unwrap_or_default();
+        let (resolved_sku, static_detail) = self
+            .resolve_static_product_and_sku(package_id, sku_id)
+            .await;
+        let sku_str = resolved_sku.as_deref().unwrap_or("");
+
         let raw: Value = self
             .client
             .post_main(
                 "/api/app/emall/product/coursePackage",
                 &json!({
                     "productId": package_id,
-                    "skuId": "",
+                    "skuId": sku_str,
                     "userId": uid,
                     "level": 0,
                     "sortFlag": 0
@@ -261,10 +324,24 @@ impl<'a> CoursesApi<'a> {
             )
             .await?;
 
-        let prod = raw.get("product").unwrap_or(&raw);
-        let teachers: Vec<CourseTeacherInfo> = prod
+        let static_prod = static_detail
+            .as_ref()
+            .and_then(|d| d.get("product").or(Some(d)));
+        let prod = raw
+            .get("product")
+            .filter(|v| v.is_object())
+            .or(static_prod)
+            .unwrap_or(&raw);
+
+        let teachers_src = prod
             .get("teachers")
             .and_then(Value::as_array)
+            .or_else(|| {
+                static_prod
+                    .and_then(|sp| sp.get("teachers"))
+                    .and_then(Value::as_array)
+            });
+        let teachers: Vec<CourseTeacherInfo> = teachers_src
             .map(|arr| {
                 arr.iter()
                     .map(|t| CourseTeacherInfo {
@@ -278,30 +355,51 @@ impl<'a> CoursesApi<'a> {
             })
             .unwrap_or_default();
 
-        let chapters: Vec<CourseChapterNode> = raw
+        let raw_chapters_arr = raw
             .get("packageProgressDTOList")
             .or_else(|| raw.get("chapters"))
             .and_then(Value::as_array)
-            .map(|arr| arr.iter().map(|c| parse_chapter_node(c, None)).collect())
+            .cloned()
             .unwrap_or_default();
+
+        let mut chapters: Vec<CourseChapterNode> = Vec::with_capacity(raw_chapters_arr.len());
+        for c in &raw_chapters_arr {
+            let mut node = parse_chapter_node(c, None);
+            // Zhuma's `coursePackage` returns top-level packages/catalogs lazily without lessons.
+            // Expand leaf catalogs (`catFlag == true`) via `queryMainVideo`, or intermediate
+            // packages via `queryCatalogLayer` -> `queryMainVideo`, so lessons are immediately playable.
+            if node.lessons.is_empty() && node.children.is_empty() && !sku_str.is_empty() {
+                self.expand_course_node(package_id, sku_str, &uid, c, &mut node, 0)
+                    .await;
+            }
+            chapters.push(node);
+        }
 
         let total_lessons = val_u64(prod, &["totalLessons", "lessonCount"])
             .or_else(|| val_u64(&raw, &["totalLessons"]))
             .map(|n| n as u32)
-            .unwrap_or_else(|| chapters.iter().map(|c| c.lesson_count).sum());
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| chapters.iter().map(count_chapter_lessons).sum());
         let learned_lessons = val_u64(prod, &["learnedLessons", "studyCount"])
             .or_else(|| val_u64(&raw, &["learnedLessons"]))
             .map(|n| n as u32)
-            .unwrap_or_else(|| chapters.iter().map(|c| c.learned_count).sum());
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| chapters.iter().map(count_chapter_learned).sum());
 
         Ok(CoursePackageDetail {
             package_id: val_str(prod, &["productId", "id"])
                 .unwrap_or_else(|| package_id.to_owned()),
             course_id: val_str(prod, &["id", "productId"]).unwrap_or_else(|| package_id.to_owned()),
-            title: val_str(prod, &["title", "productName", "name"]).unwrap_or_default(),
-            subtitle: val_str(prod, &["sellPoint", "subtitle"]),
-            cover_url: val_str(prod, &["thumbnail", "coverUrl"]),
-            intro_html: val_str(prod, &["description", "details", "introHtml"]),
+            sku_id: resolved_sku.or_else(|| val_str(prod, &["skuId", "productSpecId"])),
+            title: val_str(prod, &["title", "productName", "name"])
+                .or_else(|| static_prod.and_then(|sp| val_str(sp, &["title", "productName"])))
+                .unwrap_or_default(),
+            subtitle: val_str(prod, &["sellPoint", "subtitle"])
+                .or_else(|| static_prod.and_then(|sp| val_str(sp, &["sellPoint", "subtitle"]))),
+            cover_url: val_str(prod, &["thumbnail", "coverUrl", "detailPage"])
+                .or_else(|| static_prod.and_then(|sp| val_str(sp, &["thumbnail", "coverUrl"]))),
+            intro_html: val_str(prod, &["description", "details", "introHtml"])
+                .or_else(|| static_prod.and_then(|sp| val_str(sp, &["description", "details"]))),
             learned_rule_desc: val_str(&raw, &["learnedRuleDesc", "studyRuleDesc"]),
             teachers,
             total_lessons,
@@ -310,20 +408,138 @@ impl<'a> CoursesApi<'a> {
         })
     }
 
+    async fn expand_course_node(
+        &self,
+        product_id: &str,
+        sku_id: &str,
+        uid: &str,
+        raw_node: &Value,
+        node: &mut CourseChapterNode,
+        depth: u8,
+    ) {
+        if depth >= 2 {
+            return;
+        }
+        let cat_flag = val_bool(raw_node, &["catFlag"]).unwrap_or(false);
+        let cata_id = raw_node
+            .get("cataId")
+            .or_else(|| raw_node.get("catId"))
+            .or_else(|| raw_node.get("id"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let pkg_id = raw_node
+            .get("packageId")
+            .cloned()
+            .unwrap_or_else(|| json_id_value(product_id));
+        let mut req_body = json!({
+            "packageId": pkg_id,
+            "cataId": cata_id,
+            "productId": val_str(raw_node, &["productId"]).unwrap_or_else(|| product_id.to_owned()),
+            "skuId": sku_id,
+            "userId": uid,
+            "catFlag": cat_flag,
+            "hasBuy": val_bool(raw_node, &["hasBuy"]).unwrap_or(true),
+            "sortFlag": val_u64(raw_node, &["sortFlag"]).unwrap_or(0),
+            "level": val_u64(raw_node, &["level"]).unwrap_or(u64::from(depth)),
+        });
+        for extra in [
+            "productValid",
+            "transferFlag",
+            "refundLockStatus",
+            "coursePackageOrCatalog",
+        ] {
+            if let Some(v) = raw_node.get(extra) {
+                req_body[extra] = v.clone();
+            }
+        }
+
+        if cat_flag {
+            req_body["knowledgeLevel"] = json!(["A", "B", "C", "D", "E"]);
+            if let Ok(Some(v)) =
+                post_main_opt::<Value>(self.client, "/api/app/emall/product/queryMainVideo", &req_body)
+                    .await
+            {
+                let arr = v
+                    .as_array()
+                    .or_else(|| v.get("list").and_then(Value::as_array))
+                    .cloned()
+                    .unwrap_or_default();
+                node.lessons = arr
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| parse_lesson_node(l, i as i32))
+                    .collect();
+                if node.lesson_count == 0 {
+                    node.lesson_count = node.lessons.len() as u32;
+                }
+                if node.learned_count == 0 {
+                    node.learned_count = node.lessons.iter().filter(|l| l.is_learned).count() as u32;
+                }
+            }
+        } else if let Ok(Some(v)) = post_main_opt::<Value>(
+            self.client,
+            "/api/app/emall/product/queryCatalogLayer",
+            &req_body,
+        )
+        .await
+        {
+            let arr = v
+                .as_array()
+                .or_else(|| v.get("list").and_then(Value::as_array))
+                .cloned()
+                .unwrap_or_default();
+            for child_raw in arr.iter().take(24) {
+                let mut child_node = parse_chapter_node(child_raw, Some(node.id.clone()));
+                if child_node.lessons.is_empty() && child_node.children.is_empty() {
+                    Box::pin(self.expand_course_node(
+                        product_id,
+                        sku_id,
+                        uid,
+                        child_raw,
+                        &mut child_node,
+                        depth + 1,
+                    ))
+                    .await;
+                }
+                node.children.push(child_node);
+            }
+            if node.lesson_count == 0 {
+                node.lesson_count = node.children.iter().map(count_chapter_lessons).sum();
+            }
+            if node.learned_count == 0 {
+                node.learned_count = node.children.iter().map(count_chapter_learned).sum();
+            }
+        }
+    }
+
     /// Fetches main video tree nodes (`POST /api/app/emall/product/queryMainVideo`).
     pub async fn video_tree(
         &self,
         package_id: &str,
         parent_id: Option<&str>,
     ) -> QingMeiResult<Vec<CourseChapterNode>> {
+        self.video_tree_with_sku(package_id, parent_id, None).await
+    }
+
+    /// Fetches main video tree nodes with optional `skuId`.
+    pub async fn video_tree_with_sku(
+        &self,
+        package_id: &str,
+        parent_id: Option<&str>,
+        sku_id: Option<&str>,
+    ) -> QingMeiResult<Vec<CourseChapterNode>> {
         let uid = current_user_id(self.client).unwrap_or_default();
+        let (resolved_sku, _) = self
+            .resolve_static_product_and_sku(package_id, sku_id)
+            .await;
         let body = json!({
             "productId": package_id,
             "packageId": json_id_value(package_id),
             "cataId": parent_id.map(json_id_value).unwrap_or(Value::Null),
-            "skuId": "",
+            "skuId": resolved_sku.as_deref().unwrap_or(""),
             "userId": uid,
             "sortFlag": 0,
+            "knowledgeLevel": ["A", "B", "C", "D", "E"],
         });
 
         let raw: Value = post_main_opt(self.client, "/api/app/emall/product/queryMainVideo", &body)
@@ -370,13 +586,27 @@ impl<'a> CoursesApi<'a> {
         package_id: &str,
         lesson_id: &str,
     ) -> QingMeiResult<Vec<CourseLessonNode>> {
+        self.sub_videos_with_sku(package_id, lesson_id, None).await
+    }
+
+    /// Fetches sub-videos attached to a main lesson with optional `skuId`.
+    pub async fn sub_videos_with_sku(
+        &self,
+        package_id: &str,
+        lesson_id: &str,
+        sku_id: Option<&str>,
+    ) -> QingMeiResult<Vec<CourseLessonNode>> {
         let uid = current_user_id(self.client).unwrap_or_default();
+        let (resolved_sku, _) = self
+            .resolve_static_product_and_sku(package_id, sku_id)
+            .await;
         let body = json!({
             "lessonsId": lesson_id,
             "productId": package_id,
             "packageId": json_id_value(package_id),
-            "skuId": "",
+            "skuId": resolved_sku.as_deref().unwrap_or(""),
             "userId": uid,
+            "knowledgeLevel": ["A", "B", "C", "D", "E"],
         });
 
         let raw: Value = post_main_opt(self.client, "/api/app/emall/product/querySubVideo", &body)
@@ -417,10 +647,20 @@ impl<'a> CoursesApi<'a> {
             "/api/office/emall/product/getLessonsInfoV3"
         };
 
+        let (resolved_sku, _) = if sku_id.map(str::trim).is_none_or(str::is_empty) {
+            if let Some(pid) = product_id.filter(|s| !s.trim().is_empty()) {
+                self.resolve_static_product_and_sku(pid, None).await
+            } else {
+                (None, None)
+            }
+        } else {
+            (sku_id.map(str::to_owned), None)
+        };
+
         let body = json!({
             "productId": product_id.unwrap_or(""),
             "lessonId": lesson_id,
-            "skuId": sku_id.unwrap_or(""),
+            "skuId": resolved_sku.as_deref().unwrap_or(""),
         });
 
         let mut raw: Value = self.client.post_main(path, &body).await?;
@@ -730,6 +970,64 @@ impl<'a> CoursesApi<'a> {
             .cloned()
             .unwrap_or_default();
 
+        // `/api/mynote/my/note/list/productspec` returns course-spec summary rows
+        // (`productId`, `productSpecId`, `noteNum`) without `noteContent`. When listing all
+        // notes, hydrate individual notes via `/api/mynote/my/note/list/page` for each spec.
+        if course_id.is_none()
+            && !arr.is_empty()
+            && arr.iter().all(|v| {
+                val_str(v, &["noteContent", "content"]).is_none()
+                    && val_str(v, &["productId"]).is_some()
+            })
+        {
+            let mut expanded = Vec::new();
+            for group in arr.iter().take(10) {
+                let Some(pid) = val_str(group, &["productId"]) else {
+                    continue;
+                };
+                let spec_id = val_str(group, &["productSpecId", "skuId"]).unwrap_or_default();
+                let course_title = val_str(group, &["productName", "title", "courseTitle"]);
+                if let Ok(Some(page_raw)) = post_main_opt::<Value>(
+                    self.client,
+                    "/api/mynote/my/note/list/page",
+                    &json!({
+                        "productId": pid,
+                        "productSpecId": spec_id,
+                        "pageSize": page_size,
+                        "pageNum": 1,
+                    }),
+                )
+                .await
+                {
+                    let page_arr = page_raw
+                        .get("records")
+                        .and_then(Value::as_array)
+                        .or_else(|| page_raw.get("list").and_then(Value::as_array))
+                        .or_else(|| page_raw.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    for item in &page_arr {
+                        let mut note = parse_course_note(item, Some(&pid), None);
+                        if note.course_title.is_none() {
+                            note.course_title = course_title.clone();
+                        }
+                        if note.spec_id.is_none() && !spec_id.is_empty() {
+                            note.spec_id = Some(spec_id.clone());
+                        }
+                        expanded.push(note);
+                    }
+                }
+            }
+            let total = expanded.len() as u64;
+            return Ok(PageResult {
+                records: expanded,
+                total,
+                page_num,
+                page_size,
+                has_more: false,
+            });
+        }
+
         let records: Vec<CourseNoteItem> = arr
             .iter()
             .map(|n| parse_course_note(n, course_id, lesson_id))
@@ -906,11 +1204,33 @@ fn parse_course_summary(c: &Value, default_biz: BusinessType, is_open: bool) -> 
     }
 }
 
+fn count_chapter_lessons(node: &CourseChapterNode) -> u32 {
+    if !node.children.is_empty() {
+        node.children.iter().map(count_chapter_lessons).sum::<u32>() + node.lessons.len() as u32
+    } else if node.lesson_count > 0 {
+        node.lesson_count
+    } else {
+        node.lessons.len() as u32
+    }
+}
+
+fn count_chapter_learned(node: &CourseChapterNode) -> u32 {
+    if !node.children.is_empty() {
+        node.children.iter().map(count_chapter_learned).sum::<u32>()
+            + node.lessons.iter().filter(|l| l.is_learned).count() as u32
+    } else if node.learned_count > 0 {
+        node.learned_count
+    } else {
+        node.lessons.iter().filter(|l| l.is_learned).count() as u32
+    }
+}
+
 fn parse_chapter_node(c: &Value, parent_id: Option<String>) -> CourseChapterNode {
-    let id = val_str(c, &["cataId", "packageId", "id"]).unwrap_or_default();
-    let title = val_str(c, &["cataName", "packageName", "title", "name"]).unwrap_or_default();
+    let id = val_str(c, &["cataId", "catId", "packageId", "id"]).unwrap_or_default();
+    let title = val_str(c, &["cataName", "packageName", "name", "title"]).unwrap_or_default();
     let children: Vec<CourseChapterNode> = c
         .get("children")
+        .or_else(|| c.get("coursePackageList"))
         .or_else(|| c.get("catalogList"))
         .and_then(Value::as_array)
         .map(|arr| {
@@ -921,6 +1241,7 @@ fn parse_chapter_node(c: &Value, parent_id: Option<String>) -> CourseChapterNode
         .unwrap_or_default();
     let lessons: Vec<CourseLessonNode> = c
         .get("lessons")
+        .or_else(|| c.get("videoList"))
         .or_else(|| c.get("lessonList"))
         .and_then(Value::as_array)
         .map(|arr| {

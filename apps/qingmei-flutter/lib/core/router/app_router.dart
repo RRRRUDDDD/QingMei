@@ -57,6 +57,10 @@ GoRouter createQingMeiRouter({
           final recordId = state.uri.queryParameters['recordId'];
           final title = state.uri.queryParameters['title'];
           final isSubjective = state.uri.queryParameters['subjective'] == 'true';
+          final questionTypeId = state.uri.queryParameters['questionTypeId'];
+          final kindId = int.tryParse(state.uri.queryParameters['kindId'] ?? '');
+          final code = int.tryParse(state.uri.queryParameters['code'] ?? '');
+          final singleQuestion = state.uri.queryParameters['singleQuestion'] == 'true';
           return _fadePage(
             state,
             CbtExercisePage(
@@ -64,6 +68,10 @@ GoRouter createQingMeiRouter({
               recordId: recordId,
               title: title,
               isSubjective: isSubjective,
+              questionTypeId: questionTypeId,
+              kindId: kindId,
+              code: code,
+              singleQuestionMode: singleQuestion,
             ),
           );
         },
@@ -122,9 +130,14 @@ GoRouter createQingMeiRouter({
               final packageId =
                   Uri.decodeComponent(state.pathParameters['packageId'] ?? '');
               final title = state.uri.queryParameters['title'];
+              final skuId = state.uri.queryParameters['skuId'];
               return _fadePage(
                 state,
-                CourseDetailPage(packageId: packageId, courseTitle: title),
+                CourseDetailPage(
+                  packageId: packageId,
+                  courseTitle: title,
+                  skuId: skuId,
+                ),
               );
             },
           ),

@@ -1391,3 +1391,334 @@ async fn zhuma_login_optimizations_mobile_risk_control_qr_states_and_biz_hydrati
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn live_protocol_regressions_all_8_reported_issues() {
+    use qingmei_shared::ScheduleStatus;
+
+    let handler: MockHandler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        // 1. Exercise & Question Types: server rejects missing `code` with "出题来源为空"
+        "/api/p3/question/list/questionTypeV2" => ok_json(json!([
+            { "id": 702, "name": "客观题", "catalogId": 267, "kindId": 1, "code": 1 }
+        ])),
+        "/api/question/v2/selectByCatalogId" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            if body.get("code").and_then(|v| v.as_u64()).is_none() {
+                return (
+                    200,
+                    "application/json",
+                    json!({ "status": 500, "code": 500, "msg": "出题来源为空", "data": null })
+                        .to_string()
+                        .into_bytes(),
+                );
+            }
+            assert_eq!(body["code"], 1);
+            assert_eq!(body["kindId"], 1);
+            assert!(body["questionTypeId"] == 702 || body["questionTypeId"] == "702");
+            raw_fixture("synthetic_question_paper.json")
+        }
+        // 2. Search Question + Single-Question CBT mode
+        "/api/question/bank/selectQuestionByLike" => ok_json(json!({
+            "totality": 1,
+            "questions": [{
+                "id": "q-search-99",
+                "kind": "01",
+                "snText": "2024-01-12",
+                "searchValue": "<p>关于<em>善意取得</em>的构成要件</p>",
+                "tagName": "民法"
+            }]
+        })),
+        "/api/question/bank/selectQuestionByIds" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["ids"][0], "q-search-99");
+            ok_json(json!({
+                "questions": [{
+                    "id": "q-search-99",
+                    "kind": "01",
+                    "snText": "2024-01-12",
+                    "searchValue": "<p>关于善意取得的构成要件</p>",
+                    "options": [{ "option": "A", "content": "<p>受让人善意</p>" }],
+                    "answer": "A",
+                    "analysis": "<p>民法典第311条</p>"
+                }]
+            }))
+        }
+        // 3. Wrong book: chapter V2 requires kindId == 1 & questionTypeId, else rejects
+        "/api/error/question/list/selectCatalogByUserIdV2" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            if body.get("kindId").and_then(|v| v.as_u64()) != Some(1) {
+                return (
+                    200,
+                    "application/json",
+                    json!({ "status": 500, "code": 500, "msg": "只能查询章节练习的错题记录", "data": null })
+                        .to_string()
+                        .into_bytes(),
+                );
+            }
+            assert!(body["questionTypeId"] == 702 || body["questionTypeId"] == "702");
+            assert!(body["catId"] == 267 || body["catId"] == "267");
+            ok_json(json!([
+                { "id": 1500, "content": "法理学", "count": 6 },
+                { "id": 1500, "content": "法理学", "count": 6 }
+            ]))
+        }
+        "/api/office/question/list/selectCatalogByUserId" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["kindId"], 2);
+            assert_eq!(body["pageFlag"], true);
+            ok_json(json!({
+                "list": [{ "id": 9001, "content": "2025年法考客观题卷一", "count": 3 }]
+            }))
+        }
+        // 4. Course package detail: requires skuId, resolved from static product detail
+        "/api/emall/product/detail/static" => {
+            assert!(req.query.contains("productId=open-prod-1"));
+            ok_json(json!({
+                "productId": "open-prod-1",
+                "title": "刑法-2026专题讲座精讲卷",
+                "productSpecVoList": [{ "skuId": "sku-auto-88" }]
+            }))
+        }
+        "/api/app/emall/product/coursePackage" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            if body
+                .get("skuId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .is_empty()
+            {
+                return (
+                    200,
+                    "application/json",
+                    json!({ "status": 500, "code": 500, "msg": "skuId不能为空", "data": null })
+                        .to_string()
+                        .into_bytes(),
+                );
+            }
+            assert_eq!(body["skuId"], "sku-auto-88");
+            ok_json(json!({
+                "product": { "productId": "open-prod-1", "title": "刑法-2026专题讲座精讲卷" },
+                "packageProgressDTOList": [{
+                    "cataId": "cat-layer-1",
+                    "cataName": "刑法总则",
+                    "catFlag": false,
+                    "lessonCount": 1
+                }]
+            }))
+        }
+        "/api/app/emall/product/queryCatalogLayer" => ok_json(json!([{
+            "cataId": "cat-leaf-1",
+            "cataName": "第一讲 刑法概说",
+            "catFlag": true
+        }])),
+        "/api/app/emall/product/queryMainVideo" => ok_json(json!([{
+            "lessonId": "lesson-xf-1",
+            "lessonName": "罪刑法定原则",
+            "duration": 2400,
+            "studyStatus": 0
+        }])),
+        // 5. Schedule: real web response shape with tableDateFormat & morning/afternoon/evening lists
+        "/api/course/table/list/course/table/week" => ok_json(json!([
+            {
+                "tableDate": 1798560000000_i64,
+                "tableDateFormat": "2026-12-30",
+                "userCourseCardItemVos": [
+                    {
+                        "lessonId": "live-1",
+                        "lessonName": "民法典物权编直播",
+                        "productName": "2027法考全程班",
+                        "teacher": "孟献贵",
+                        "courseType": 2,
+                        "studyStatus": 3,
+                        "startTime": "19:00",
+                        "endTime": "21:00"
+                    }
+                ],
+                "userCourseTableInfo": {
+                    "morningPeriod": "09:00-11:30",
+                    "morningList": [{
+                        "lessonId": "rec-1",
+                        "departmentMethod": "刑法",
+                        "lessonName": "犯罪构成要件精讲",
+                        "teacher": "柏浪涛",
+                        "studyStatus": 2
+                    }],
+                    "afternoonList": [],
+                    "eveningList": []
+                }
+            }
+        ])),
+        // 6. Study plan: "用户不存在学习计划" maps to has_plan = false instead of error
+        "/api/studyDiagnostics/getDiagnosticsByUserId" => (
+            200,
+            "application/json",
+            json!({
+                "status": 500,
+                "code": 500,
+                "msg": "用户不存在学习计划",
+                "data": null
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+        // 7. QA subjects: returns `label` + `code`
+        "/api/emall/product/selectBusinessAndSubjectInfoV2" => ok_json(json!([
+            {
+                "businessTypeId": 104,
+                "resultList": [
+                    { "code": "201", "label": "刑法" },
+                    { "code": "202", "label": "民法" },
+                    { "code": "203", "label": "" }
+                ]
+            }
+        ])),
+        // 8. Notices: requires messageGroupId & returns date-grouped nested list[*].list[*]
+        "/api/crmMessageGroup/client/groupList" => ok_json(json!([
+            { "messageGroupId": "grp-all", "title": "全部", "count": 1 },
+            { "messageGroupId": "grp-sys", "title": "系统通知", "count": 1 }
+        ])),
+        "/api/crmUserPushMessage/client/list" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            if body
+                .get("messageGroupId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .is_empty()
+            {
+                return (
+                    200,
+                    "application/json",
+                    json!({ "status": 500, "code": 500, "msg": "分组Id不能为空", "data": null })
+                        .to_string()
+                        .into_bytes(),
+                );
+            }
+            assert_eq!(body["messageGroupId"], "grp-all");
+            ok_json(json!({
+                "total": 1,
+                "list": [{
+                    "date": "2026-12-30",
+                    "list": [{
+                        "messageId": "msg-101",
+                        "title": "模考大赛通知",
+                        "systemMessageBody": "2027年第一期模考大赛即将开始",
+                        "receiveTime": "2026-12-30 10:00",
+                        "readFlag": false
+                    }]
+                }]
+            }))
+        }
+        other => panic!("unexpected mock path in regression test: {other}"),
+    });
+
+    let (base_url, _recorded, handle) = spawn_mock_server(handler).await;
+    let client = QingMeiClient::with_base_urls(authed_store(), &base_url, &base_url).unwrap();
+
+    // 1. Exercise loads with resolved code + questionTypeId
+    let paper = client
+        .exercise()
+        .load_paper(BusinessType::Fakao, "1500", &PracticeSettings::default())
+        .await
+        .unwrap();
+    assert_eq!(paper.questions.len(), 2);
+
+    // 2. Search parses searchValue/snText/tagName & single-question CBT calls selectQuestionByIds
+    let search = client
+        .question_bank()
+        .search_questions(&QuestionSearchRequest {
+            business_type: BusinessType::Fakao,
+            keyword: "善意取得".into(),
+            question_ids: vec![],
+            page_num: 1,
+            page_size: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(search.records[0].question_no.as_deref(), Some("2024-01-12"));
+    assert_eq!(search.records[0].subject_name.as_deref(), Some("民法"));
+    assert!(search.records[0].stem_snippet_html.contains("善意取得"));
+
+    let single_paper = client
+        .exercise()
+        .load_paper(
+            BusinessType::Fakao,
+            "q-search-99",
+            &PracticeSettings {
+                single_question_mode: true,
+                ..PracticeSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(single_paper.questions.len(), 1);
+    assert_eq!(single_paper.questions[0].id, "q-search-99");
+
+    // 3. Wrong book by knowledge point (deduped) & by paper
+    let kp_groups = client
+        .personal_bank()
+        .wrong_groups(BusinessType::Fakao, PersonalBankGroupMode::ByKnowledgePoint)
+        .await
+        .unwrap();
+    assert_eq!(kp_groups.len(), 1);
+    assert_eq!(kp_groups[0].name, "法理学");
+
+    let paper_groups = client
+        .personal_bank()
+        .wrong_groups(BusinessType::Fakao, PersonalBankGroupMode::ByPaper)
+        .await
+        .unwrap();
+    assert_eq!(paper_groups.len(), 1);
+    assert_eq!(paper_groups[0].name, "2025年法考客观题卷一");
+
+    // 4. Course package detail auto-resolves skuId and expands 2-level catalog into lessons
+    let pkg = client.courses().package_detail("open-prod-1").await.unwrap();
+    assert_eq!(pkg.sku_id.as_deref(), Some("sku-auto-88"));
+    assert_eq!(pkg.chapters.len(), 1);
+    assert_eq!(pkg.chapters[0].children.len(), 1);
+    assert_eq!(pkg.chapters[0].children[0].lessons.len(), 1);
+    assert_eq!(
+        pkg.chapters[0].children[0].lessons[0].title,
+        "罪刑法定原则"
+    );
+
+    // 5. Schedule parses tableDateFormat + card items + morningList
+    let sched = client
+        .study_center()
+        .schedule(ScheduleViewMode::Week, "2026-12-30")
+        .await
+        .unwrap();
+    assert_eq!(sched.len(), 1);
+    assert_eq!(sched[0].date, "2026-12-30");
+    assert_eq!(sched[0].items.len(), 2);
+    assert!(sched[0].items.iter().any(|i| {
+        i.status == ScheduleStatus::LiveUpcoming && i.teacher_name.as_deref() == Some("孟献贵")
+    }));
+    assert!(sched[0].items.iter().any(|i| {
+        i.lesson_id.as_deref() == Some("rec-1") && i.status == ScheduleStatus::Learned
+    }));
+
+    // 6. Study plan "用户不存在学习计划" -> has_plan == false
+    let plan = client
+        .study_center()
+        .study_plan(BusinessType::Fakao)
+        .await
+        .unwrap();
+    assert!(!plan.has_plan);
+
+    // 7. QA subjects parse `label`/`code` and omit blank names
+    let subjects = client.study_center().qa_subjects().await.unwrap();
+    assert_eq!(subjects.len(), 2);
+    assert_eq!(subjects[0].subject_id, "201");
+    assert_eq!(subjects[0].subject_name, "刑法");
+    assert_eq!(subjects[1].subject_name, "民法");
+
+    // 8. Notices auto-resolve messageGroupId from groupList and flatten nested list[*].list[*]
+    let notice_page = client.study_center().notices(None, 1, 20).await.unwrap();
+    assert_eq!(notice_page.records.len(), 1);
+    assert_eq!(notice_page.records[0].id, "msg-101");
+    assert_eq!(notice_page.records[0].title, "模考大赛通知");
+    assert!(notice_page.records[0].content_html.contains("模考大赛"));
+
+    handle.abort();
+}

@@ -6,6 +6,7 @@ use qingmei_shared::{
     UpdateReciteCardStatusRequest,
 };
 
+use crate::api::question_bank::QuestionBankApi;
 use crate::api::{
     current_business_type, json_id_value, post_main_opt, post_main_unit, val_bool, val_str, val_u64,
 };
@@ -207,13 +208,49 @@ impl<'a> LawsReciteApi<'a> {
             .collect())
     }
 
-    /// Lists 985 recite cards for a subject (`POST /api/question/v2/selectByCatalogId`, `kindId=4`).
+    /// Lists 985 recite cards for a subject (`POST /api/question/v2/selectByCatalogId`, `kindId=4`, `code=4`).
     pub async fn recite_cards(&self, subject_id: &str) -> QingMeiResult<Vec<ReciteCardItem>> {
-        let body = json!({
-            "catalogId": json_id_value(subject_id),
+        let mut resolved_catalog_id = subject_id.trim().to_owned();
+        let mut resolved_qt_id: Option<String> = None;
+
+        if let Ok(types) = QuestionBankApi::new(self.client)
+            .question_types(BusinessType::Fashuo, 4, None)
+            .await
+        {
+            let matched = if resolved_catalog_id.is_empty() {
+                types.first()
+            } else {
+                types
+                    .iter()
+                    .find(|t| {
+                        t.subject_id.as_deref() == Some(resolved_catalog_id.as_str())
+                            || t.id == resolved_catalog_id
+                    })
+                    .or_else(|| types.first())
+            };
+            if let Some(t) = matched {
+                resolved_qt_id = Some(t.id.clone());
+                if resolved_catalog_id.is_empty() {
+                    resolved_catalog_id = t.subject_id.clone().unwrap_or_else(|| t.id.clone());
+                }
+            }
+        }
+
+        if resolved_catalog_id.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut body = json!({
+            "catalogId": json_id_value(&resolved_catalog_id),
             "businessTypeId": BusinessType::Fashuo.id(),
             "kindId": 4,
+            "code": 4,
+            "isKnowledgePointsRepeat": true,
         });
+        if let Some(ref qt) = resolved_qt_id {
+            body["questionTypeId"] = json_id_value(qt);
+        }
+
         let raw: Value = self
             .client
             .post_main("/api/question/v2/selectByCatalogId", &body)
@@ -250,7 +287,7 @@ impl<'a> LawsReciteApi<'a> {
 
                 ReciteCardItem {
                     id: val_str(c, &["id", "questionId", "cardId"]).unwrap_or_default(),
-                    subject_id: subject_id.to_owned(),
+                    subject_id: resolved_catalog_id.clone(),
                     subject_name: val_str(c, &["subjectName"])
                         .unwrap_or_else(|| subject_name.clone()),
                     chapter_name: val_str(c, &["chapterName", "catalogName"]),
@@ -323,6 +360,8 @@ impl<'a> LawsReciteApi<'a> {
             "catalogId": json_id_value(catalog_id),
             "businessTypeId": biz.id(),
             "kindId": 3,
+            "code": 3,
+            "isKnowledgePointsRepeat": true,
         });
         let raw: Value = self
             .client
