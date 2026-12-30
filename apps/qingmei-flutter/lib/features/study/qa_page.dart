@@ -121,7 +121,7 @@ class _QaPageState extends ConsumerState<QaPage> {
         }
       });
       if (!reset) {
-        showQingMeiSnackBar(context, '加载更多答疑失败：$e', isError: true);
+        showQingMeiSnackBar(context, '加载失败：$e', isError: true);
       }
     }
   }
@@ -151,7 +151,7 @@ class _QaPageState extends ConsumerState<QaPage> {
 
     final created = await showAdaptiveDialogOrSheet<QaItem>(
       context: context,
-      title: '我要提问（${biz.displayName}）',
+      title: '提问 · ${biz.displayName}',
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
@@ -165,7 +165,7 @@ class _QaPageState extends ConsumerState<QaPage> {
                         ? selectedSubjectId
                         : subjects.first.subjectId,
                     decoration: const InputDecoration(
-                      labelText: '所属学科',
+                      labelText: '学科',
                       prefixIcon: Icon(Icons.menu_book_rounded),
                     ),
                     items: [
@@ -188,8 +188,8 @@ class _QaPageState extends ConsumerState<QaPage> {
                     controller: subjectFallbackCtrl,
                     enabled: !submitting,
                     decoration: const InputDecoration(
-                      labelText: '学科编号（可选）',
-                      hintText: '例如：刑法 / 民法',
+                      labelText: '学科（可选）',
+                      hintText: '如刑法、民法',
                       prefixIcon: Icon(Icons.menu_book_rounded),
                     ),
                   ),
@@ -200,8 +200,8 @@ class _QaPageState extends ConsumerState<QaPage> {
                   enabled: !submitting,
                   maxLength: 80,
                   decoration: const InputDecoration(
-                    labelText: '问题标题',
-                    hintText: '简明概括你的疑问要点',
+                    labelText: '标题',
+                    hintText: '简述问题',
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -211,8 +211,8 @@ class _QaPageState extends ConsumerState<QaPage> {
                   minLines: 4,
                   maxLines: 8,
                   decoration: const InputDecoration(
-                    labelText: '问题详情',
-                    hintText: '请写明涉及的法条、题干或具体困惑，便于教研老师精准解答...',
+                    labelText: '详情',
+                    hintText: '补充法条、题干或具体疑问',
                     alignLabelWithHint: true,
                   ),
                 ),
@@ -260,7 +260,7 @@ class _QaPageState extends ConsumerState<QaPage> {
                     } catch (e) {
                       setBtnState(() => submitting = false);
                       if (mounted) {
-                        showQingMeiSnackBar(context, '提交提问失败：$e',
+                        showQingMeiSnackBar(context, '提交失败：$e',
                             isError: true);
                       }
                     }
@@ -272,7 +272,7 @@ class _QaPageState extends ConsumerState<QaPage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.send_rounded, size: 18),
-            label: Text(submitting ? '提交中...' : '提交问题'),
+            label: Text(submitting ? '提交中...' : '提交'),
           ),
         ),
       ],
@@ -283,7 +283,7 @@ class _QaPageState extends ConsumerState<QaPage> {
     contentCtrl.dispose();
 
     if (created != null && mounted) {
-      showQingMeiSnackBar(context, '提问已提交，请等待老师回复');
+      showQingMeiSnackBar(context, '提问已提交');
       setState(() => _activeTab = QaTab.myQuestions);
       await _loadItems(reset: true);
     }
@@ -330,7 +330,6 @@ class _QaPageState extends ConsumerState<QaPage> {
                   children: [
                     QingMeiPageHeader(
                       title: '专业答疑',
-                      subtitle: '教研老师一对一答疑，支持按学科筛选与收藏沉淀',
                       icon: Icons.forum_rounded,
                       actions: [
                         if (_unread.hasUnread && _unread.unreadCount > 0)
@@ -348,7 +347,7 @@ class _QaPageState extends ConsumerState<QaPage> {
                                     size: 16, color: cs.onErrorContainer),
                                 const SizedBox(width: 6),
                                 Text(
-                                  '${_unread.unreadCount} 条未读回复',
+                                  '${_unread.unreadCount} 条未读',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
@@ -445,7 +444,7 @@ class _QaPageState extends ConsumerState<QaPage> {
             if (_loading)
               const SliverFillRemaining(
                 hasScrollBody: false,
-                child: QingMeiLoadingView(message: '正在加载答疑记录...'),
+                child: QingMeiLoadingView(message: '加载中...'),
               )
             else if (_error != null)
               SliverFillRemaining(
@@ -460,14 +459,11 @@ class _QaPageState extends ConsumerState<QaPage> {
                 hasScrollBody: false,
                 child: QingMeiEmptyView(
                   icon: Icons.forum_outlined,
-                  title: '暂无${_activeTab.label}记录',
-                  subtitle: _activeTab == QaTab.collected
-                      ? '收藏经典高质量答疑后将展示在这里。'
-                      : '遇到法律实务或考点疑惑，点击右下角“我要提问”向老师求助。',
+                  title: '暂无答疑',
                   action: FilledButton.icon(
                     onPressed: () => _openAskModal(biz),
                     icon: const Icon(Icons.add_comment_rounded, size: 18),
-                    label: const Text('发起提问'),
+                    label: const Text('我要提问'),
                   ),
                 ),
               )
@@ -494,7 +490,7 @@ class _QaPageState extends ConsumerState<QaPage> {
                                         strokeWidth: 2),
                                   )
                                 : const Icon(Icons.expand_more_rounded),
-                            label: Text(_loadingMore ? '正在加载...' : '加载更多'),
+                            label: Text(_loadingMore ? '加载中...' : '加载更多'),
                           ),
                         ),
                       );
@@ -661,7 +657,7 @@ class _QaCard extends StatelessWidget {
                           size: 15, color: cs.onSurfaceVariant),
                       const SizedBox(width: 5),
                       Text(
-                        '$replyCount 条老师回复',
+                        '$replyCount 条回复',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: cs.onSurfaceVariant,
@@ -723,7 +719,7 @@ class _QaCard extends StatelessWidget {
                     const SizedBox(height: 16),
                   ],
                   Text(
-                    '老师解答（${item.answers.length}）',
+                    '回复（${item.answers.length}）',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -744,7 +740,7 @@ class _QaCard extends StatelessWidget {
                               size: 18, color: cs.onSurfaceVariant),
                           const SizedBox(width: 8),
                           const Expanded(
-                            child: Text('教研老师正在审阅此问题，回复后将第一时间通知您。'),
+                            child: Text('等待老师回复'),
                           ),
                         ],
                       ),
@@ -806,7 +802,7 @@ class _AnswerThreadBubble extends StatelessWidget {
               Text(
                 answer.authorName.trim().isNotEmpty
                     ? answer.authorName
-                    : '教研老师',
+                    : '老师',
                 style: const TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w700,

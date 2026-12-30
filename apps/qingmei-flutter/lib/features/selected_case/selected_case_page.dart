@@ -133,11 +133,10 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
                     children: [
                       QingMeiPageHeader(
                         title: '精选案例',
-                        subtitle: '法考主观题高频核心案例精练，支持综合案情与要点分拆双模式',
                         icon: Icons.balance_rounded,
                         actions: [
                           IconButton.outlined(
-                            tooltip: '刷新目录',
+                            tooltip: '刷新',
                             onPressed: _loading ? null : _loadCases,
                             icon: const Icon(Icons.refresh_rounded, size: 19),
                           ),
@@ -210,16 +209,6 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 14),
-                            Text(
-                              _mode == SelectedCaseMode.comprehensive
-                                  ? '综合版按完整考场案情呈现，训练跨学科综合分析与法律适用能力。'
-                                  : '分拆版将复杂案情按独立设问逐层拆解，适合逐个击破核心考点。',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall
-                                  ?.copyWith(color: cs.onSurfaceVariant),
-                            ),
                             if (allTotal > 0) ...[
                               const SizedBox(height: 12),
                               ClipRRect(
@@ -243,7 +232,7 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载精选案例目录...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null)
             SliverFillRemaining(
@@ -256,11 +245,10 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
               child: QingMeiEmptyView(
                 icon: Icons.balance_outlined,
                 title: '暂无精选案例',
-                subtitle: '当前模式下尚未获取到主观题案例目录，可切换模式或刷新重试。',
                 action: OutlinedButton.icon(
                   onPressed: _loadCases,
                   icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('重新加载'),
+                  label: const Text('刷新'),
                 ),
               ),
             )
@@ -550,7 +538,7 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                   SizedBox(width: 8),
-                  Text('正在展开子目录...', style: TextStyle(fontSize: 12.5)),
+                  Text('加载中...', style: TextStyle(fontSize: 12.5)),
                 ],
               ),
             )

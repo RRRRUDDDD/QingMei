@@ -83,7 +83,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
         }
       });
       if (!reset) {
-        showQingMeiSnackBar(context, '加载更多通知失败：$e', isError: true);
+        showQingMeiSnackBar(context, '加载失败：$e', isError: true);
       }
     }
   }
@@ -109,7 +109,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
         }
         _markingAll = false;
       });
-      showQingMeiSnackBar(context, '已将所有通知标记为已读');
+      showQingMeiSnackBar(context, '已全部标为已读');
     } catch (e) {
       if (!mounted) return;
       setState(() => _markingAll = false);
@@ -166,7 +166,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
             RichHtmlView(
               html: item.contentHtml.trim().isNotEmpty
                   ? item.contentHtml
-                  : '<p>暂无详细正文</p>',
+                  : '<p>暂无正文</p>',
               fontSize: 15 * fontScale,
             ),
           ],
@@ -175,7 +175,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
       actionsBuilder: (ctx) => [
         FilledButton(
           onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('知道了'),
+          child: const Text('关闭'),
         ),
       ],
     );
@@ -203,9 +203,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
                 children: [
                   QingMeiPageHeader(
                     title: '我的通知',
-                    subtitle: unread > 0
-                        ? '当前有 $unread 条未读通知，包含系统公告与模考提醒'
-                        : '系统通知、模考大赛开考提醒与教务公告',
+                    subtitle: unread > 0 ? '$unread 条未读' : null,
                     icon: Icons.notifications_rounded,
                     actions: [
                       FilledButton.tonalIcon(
@@ -255,7 +253,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载通知列表...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null)
             SliverFillRemaining(
@@ -270,15 +268,12 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
               hasScrollBody: false,
               child: QingMeiEmptyView(
                 icon: Icons.notifications_off_outlined,
-                title: '暂无通知消息',
-                subtitle: _groupFilter != null
-                    ? '当前分组下暂无通知，可切换回“全部”查看。'
-                    : '所有教务公告与模考提醒都会汇总在此处。',
+                title: '暂无通知',
                 action: _groupFilter != null
                     ? OutlinedButton.icon(
                         onPressed: () => setState(() => _groupFilter = null),
                         icon: const Icon(Icons.clear_all_rounded, size: 18),
-                        label: const Text('查看全部通知'),
+                        label: const Text('查看全部'),
                       )
                     : null,
               ),
@@ -306,7 +301,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
                                       strokeWidth: 2),
                                 )
                               : const Icon(Icons.expand_more_rounded),
-                          label: Text(_loadingMore ? '正在加载...' : '加载更多通知'),
+                          label: Text(_loadingMore ? '加载中...' : '加载更多'),
                         ),
                       ),
                     );
@@ -463,7 +458,7 @@ class _NoticeCard extends StatelessWidget {
                   RichHtmlView(
                     html: item.contentHtml.trim().isNotEmpty
                         ? item.contentHtml
-                        : '<p>暂无详细正文</p>',
+                        : '<p>暂无正文</p>',
                     fontSize: 14.5 * fontScale,
                   ),
                   const SizedBox(height: 10),
@@ -472,7 +467,7 @@ class _NoticeCard extends StatelessWidget {
                     child: TextButton.icon(
                       onPressed: onOpenModal,
                       icon: const Icon(Icons.open_in_full_rounded, size: 16),
-                      label: const Text('弹窗阅读全文'),
+                      label: const Text('查看全文'),
                     ),
                   ),
                 ],

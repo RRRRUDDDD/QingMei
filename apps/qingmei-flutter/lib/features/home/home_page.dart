@@ -93,15 +93,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     });
   }
 
-  String _greetingText() {
-    final hour = DateTime.now().hour;
-    if (hour < 6) return '夜深了，注意休息';
-    if (hour < 12) return '上午好';
-    if (hour < 14) return '中午好';
-    if (hour < 18) return '下午好';
-    return '晚上好';
-  }
-
   void _handleContinuePractice() {
     final paperId = _lobby?.continuePaperId;
     if (paperId != null && paperId.isNotEmpty) {
@@ -146,7 +137,6 @@ class _HomePageState extends ConsumerState<HomePage> {
             sliver: SliverList(
               delegate: SliverChildListDelegate([
                 _HeroWorkbenchBanner(
-                  greeting: _greetingText(),
                   session: session,
                   businessType: biz,
                   express: _express,
@@ -157,7 +147,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                 ),
                 const SizedBox(height: 18),
                 if (_loading && _express == null && _pbStats == null)
-                  const QingMeiLoadingView(message: '正在同步学习工作台...')
+                  const QingMeiLoadingView()
                 else if (_error != null)
                   QingMeiErrorView(error: _error!, onRetry: _loadAll)
                 else ...[
@@ -223,7 +213,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                               Icon(Icons.bolt_rounded, size: 18, color: cs.primary),
                               const SizedBox(width: 8),
                               Text(
-                                '备考热点直达',
+                                '专题入口',
                                 style: Theme.of(context)
                                     .textTheme
                                     .titleMedium
@@ -272,7 +262,6 @@ class _HomePageState extends ConsumerState<HomePage> {
 
 class _HeroWorkbenchBanner extends StatelessWidget {
   const _HeroWorkbenchBanner({
-    required this.greeting,
     required this.session,
     required this.businessType,
     required this.express,
@@ -282,7 +271,6 @@ class _HeroWorkbenchBanner extends StatelessWidget {
     required this.onLogin,
   });
 
-  final String greeting;
   final AuthSessionInfo session;
   final BusinessType businessType;
   final NavbarExpressInfo? express;
@@ -298,21 +286,14 @@ class _HeroWorkbenchBanner extends StatelessWidget {
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
 
-    final displayName = session.isAuthenticated
-        ? (session.nickname?.trim().isNotEmpty == true
-            ? session.nickname!.trim()
-            : (session.maskedPhone ?? '备考同学'))
-        : '游客模式';
-    final motto = (express?.motto?.trim().isNotEmpty == true)
-        ? express!.motto!.trim()
-        : '积跬步以至千里，今天也离上岸更近一步。';
+    final motto = express?.motto?.trim();
     final countdownDays = express?.countdownDays;
     final examTitle = (express?.title.trim().isNotEmpty == true)
         ? express!.title.trim()
-        : '${businessType.displayName}备考倒计时';
+        : '${businessType.displayName}备考';
 
     return Container(
-      padding: EdgeInsets.all(isPhone ? 18 : 26),
+      padding: EdgeInsets.all(isPhone ? 18 : 24),
       decoration: BoxDecoration(
         color: ext.surfacePaper,
         borderRadius: BorderRadius.circular(24),
@@ -353,8 +334,8 @@ class _HeroWorkbenchBanner extends StatelessWidget {
                     Flexible(
                       child: Text(
                         countdownDays != null
-                            ? '$examTitle · 还剩 $countdownDays 天'
-                            : '$examTitle · 专注备考',
+                            ? '距考试 $countdownDays 天'
+                            : businessType.displayName,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12.5,
@@ -381,7 +362,7 @@ class _HeroWorkbenchBanner extends StatelessWidget {
                       ),
                     ),
                   IconButton.filledTonal(
-                    tooltip: '刷新工作台',
+                    tooltip: '刷新',
                     onPressed: onRefresh,
                     icon: const Icon(Icons.refresh_rounded, size: 18),
                     visualDensity: VisualDensity.compact,
@@ -390,26 +371,28 @@ class _HeroWorkbenchBanner extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Text(
-            '$greeting，$displayName',
+            examTitle,
             style: (isPhone
-                    ? Theme.of(context).textTheme.headlineSmall
-                    : Theme.of(context).textTheme.headlineMedium)
+                    ? Theme.of(context).textTheme.titleLarge
+                    : Theme.of(context).textTheme.headlineSmall)
                 ?.copyWith(
               fontWeight: FontWeight.w800,
-              letterSpacing: -0.4,
+              letterSpacing: -0.3,
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            motto,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: cs.onSurfaceVariant,
-                  height: 1.5,
-                ),
-          ),
-          const SizedBox(height: 18),
+          if (motto != null && motto.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              motto,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    height: 1.5,
+                  ),
+            ),
+          ],
+          const SizedBox(height: 16),
           Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -428,13 +411,13 @@ class _HeroWorkbenchBanner extends StatelessWidget {
               OutlinedButton.icon(
                 onPressed: () => context.go('/laws-recite'),
                 icon: const Icon(Icons.menu_book_rounded, size: 18),
-                label: const Text('离线法条 / 985背诵'),
+                label: const Text('法条与背诵'),
               ),
               if (!session.isAuthenticated)
                 TextButton.icon(
                   onPressed: onLogin,
                   icon: const Icon(Icons.login_rounded, size: 18),
-                  label: const Text('登录同步学习数据'),
+                  label: const Text('登录'),
                 ),
             ],
           ),
@@ -469,7 +452,6 @@ class _MetricSummarySection extends StatelessWidget {
       _MetricCardData(
         label: '错题本',
         value: guest ? '--' : '${stats?.wrongCount ?? 0}',
-        hint: guest ? '登录后自动归集' : '高频易错重点突破',
         icon: Icons.error_outline_rounded,
         tint: cs.error,
         bgTint: cs.errorContainer.withValues(alpha: 0.45),
@@ -477,7 +459,6 @@ class _MetricSummarySection extends StatelessWidget {
       _MetricCardData(
         label: '收藏夹',
         value: guest ? '--' : '${stats?.favoriteCount ?? 0}',
-        hint: guest ? '云端同步收藏题目' : '考前冲刺复盘清单',
         icon: Icons.bookmark_rounded,
         tint: ext.warning,
         bgTint: ext.warningContainer.withValues(alpha: 0.55),
@@ -485,19 +466,15 @@ class _MetricSummarySection extends StatelessWidget {
       _MetricCardData(
         label: '题库笔记',
         value: guest ? '--' : '${stats?.noteCount ?? 0}',
-        hint: guest ? '记录个人解题思路' : '支持导出 Markdown',
         icon: Icons.edit_note_rounded,
         tint: cs.tertiary,
         bgTint: cs.tertiaryContainer.withValues(alpha: 0.55),
       ),
       _MetricCardData(
-        label: '累计刷题 / 正确率',
-        value: guest
-            ? '--'
-            : '${stats?.totalDoneCount ?? 0} 题',
-        hint: guest
-            ? '登录查看学习曲线'
-            : '正确率 ${(stats?.accuracyRate ?? 0).toStringAsFixed(1)}%',
+        label: guest
+            ? '累计刷题'
+            : '累计刷题 · 正确率 ${(stats?.accuracyRate ?? 0).toStringAsFixed(1)}%',
+        value: guest ? '--' : '${stats?.totalDoneCount ?? 0} 题',
         icon: Icons.insights_rounded,
         tint: ext.success,
         bgTint: ext.successContainer.withValues(alpha: 0.55),
@@ -520,7 +497,7 @@ class _MetricSummarySection extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '登录同步学习数据：云端漫游错题本、收藏夹、做题历史与课程进度',
+                      '登录后可同步错题、收藏与学习记录',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: cs.onSurface,
                             fontWeight: FontWeight.w500,
@@ -589,14 +566,6 @@ class _MetricSummarySection extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.labelLarge?.copyWith(
                                   fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            item.hint,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                   color: cs.onSurfaceVariant,
                                 ),
                           ),
@@ -617,7 +586,6 @@ class _MetricCardData {
   const _MetricCardData({
     required this.label,
     required this.value,
-    required this.hint,
     required this.icon,
     required this.tint,
     required this.bgTint,
@@ -625,7 +593,6 @@ class _MetricCardData {
 
   final String label;
   final String value;
-  final String hint;
   final IconData icon;
   final Color tint;
   final Color bgTint;
@@ -648,43 +615,37 @@ class _QuickActionsSection extends StatelessWidget {
     final actions = [
       (
         icon: Icons.quiz_rounded,
-        title: '题库刷题',
-        subtitle: '考点 · 真题 · 组卷',
+        title: '题库',
         route: '/question-bank',
         color: cs.primary,
       ),
       (
         icon: Icons.ondemand_video_rounded,
         title: '我的课程',
-        subtitle: '视频精讲与讲义',
         route: '/courses',
         color: cs.tertiary,
       ),
       (
         icon: Icons.gavel_rounded,
         title: '法条与背诵',
-        subtitle: '离线FTS5 · 985卡片',
         route: '/laws-recite',
         color: ext.success,
       ),
       (
         icon: Icons.calendar_month_rounded,
-        title: '学习课表',
-        subtitle: '每日任务与日历',
+        title: '课程表',
         route: '/schedule',
         color: ext.warning,
       ),
       (
         icon: Icons.manage_search_rounded,
-        title: '搜题直达',
-        subtitle: '题干关键词秒查',
+        title: '搜题',
         route: '/search-question',
         color: cs.secondary,
       ),
       (
         icon: Icons.emoji_events_rounded,
-        title: '学效测评',
-        subtitle: '随堂 · 模考 · 打卡',
+        title: '效果测试',
         route: '/quizzes',
         color: cs.primary,
       ),
@@ -708,7 +669,7 @@ class _QuickActionsSection extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                '当前考试：${businessType.displayName}',
+                businessType.displayName,
                 style: Theme.of(context)
                     .textTheme
                     .labelMedium
@@ -737,49 +698,31 @@ class _QuickActionsSection extends StatelessWidget {
                       color: ext.surfacePaper,
                       padding: EdgeInsets.symmetric(
                         horizontal: isPhone ? 12 : 14,
-                        vertical: 14,
+                        vertical: 12,
                       ),
                       radius: 18,
                       onTap: () => context.go(item.route),
                       child: Row(
                         children: [
                           Container(
-                            width: 36,
-                            height: 36,
+                            width: 34,
+                            height: 34,
                             decoration: BoxDecoration(
                               color: item.color.withValues(alpha: 0.13),
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(11),
                             ),
-                            child: Icon(item.icon, size: 19, color: item.color),
+                            child: Icon(item.icon, size: 18, color: item.color),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  item.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .labelLarge
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  item.subtitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(
-                                        fontSize: 11.5,
-                                        color: cs.onSurfaceVariant,
-                                      ),
-                                ),
-                              ],
+                            child: Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelLarge
+                                  ?.copyWith(fontWeight: FontWeight.w600),
                             ),
                           ),
                         ],
@@ -825,7 +768,7 @@ class _TodayTasksPanel extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '今日学习任务',
+                  '今日任务',
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
@@ -834,7 +777,7 @@ class _TodayTasksPanel extends StatelessWidget {
               ),
               TextButton(
                 onPressed: onViewSchedule,
-                child: const Text('全部课表'),
+                child: const Text('课表'),
               ),
             ],
           ),
@@ -848,7 +791,7 @@ class _TodayTasksPanel extends StatelessWidget {
                     Icon(Icons.lock_clock_rounded, size: 32, color: cs.onSurfaceVariant),
                     const SizedBox(height: 8),
                     Text(
-                      '登录后查看今日课程与打卡任务',
+                      '登录后查看今日任务',
                       style: Theme.of(context)
                           .textTheme
                           .bodyMedium
@@ -858,7 +801,7 @@ class _TodayTasksPanel extends StatelessWidget {
                     FilledButton.tonalIcon(
                       onPressed: onLogin,
                       icon: const Icon(Icons.login_rounded, size: 17),
-                      label: const Text('前往登录'),
+                      label: const Text('登录'),
                     ),
                   ],
                 ),
@@ -873,7 +816,7 @@ class _TodayTasksPanel extends StatelessWidget {
                     Icon(Icons.event_note_rounded, size: 30, color: cs.primary),
                     const SizedBox(height: 8),
                     Text(
-                      '今日暂无待办课程任务，适合刷一组考点题',
+                      '今日暂无任务',
                       textAlign: TextAlign.center,
                       style: Theme.of(context)
                           .textTheme
@@ -1011,7 +954,7 @@ class _ExperienceHighlightsPanel extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '高分上岸经验精选',
+                  '经验分享',
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
@@ -1020,7 +963,7 @@ class _ExperienceHighlightsPanel extends StatelessWidget {
               ),
               TextButton(
                 onPressed: onViewAll,
-                child: const Text('更多经验'),
+                child: const Text('全部'),
               ),
             ],
           ),
@@ -1030,7 +973,7 @@ class _ExperienceHighlightsPanel extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 20),
               child: Center(
                 child: Text(
-                  '暂无经验帖推荐，稍后下拉刷新试试',
+                  '暂无内容',
                   style: Theme.of(context)
                       .textTheme
                       .bodyMedium
@@ -1130,7 +1073,7 @@ class _ExperienceItemTile extends StatelessWidget {
                   child: Text(
                     post.authorName?.trim().isNotEmpty == true
                         ? post.authorName!.trim()
-                        : '上岸学长',
+                        : '匿名用户',
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context)
                         .textTheme

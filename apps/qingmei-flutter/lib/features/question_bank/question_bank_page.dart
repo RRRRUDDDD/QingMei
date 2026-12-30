@@ -17,7 +17,7 @@ class QuestionBankPage extends ConsumerStatefulWidget {
 
 class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
   BusinessType? _loadedBiz;
-  int _activeSegment = 0; // 0: 考点刷题, 1: 历年真题, 2: 智能组卷
+  int _activeSegment = 0; // 0: 考点刷题, 1: 历年真题, 2: 自由组卷
 
   // Lobby & Catalog
   bool _loadingLobby = true;
@@ -189,7 +189,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
       setState(() => _loadingSubjectIds.remove(subjectKey));
       showQingMeiSnackBar(
         context,
-        e is ApiErrorDto ? e.message : '加载目录树失败：$e',
+        e is ApiErrorDto ? e.message : '加载目录失败：$e',
         isError: true,
       );
     }
@@ -235,14 +235,14 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
         _smartVolumes = [created, ..._smartVolumes];
         _generatingSmart = false;
       });
-      showQingMeiSnackBar(context, '智能组卷成功：「${created.title}」');
+      showQingMeiSnackBar(context, '已生成试卷：「${created.title}」');
       _openExercise(created.id, created.title, isSubjective: false);
     } catch (e) {
       if (!mounted) return;
       setState(() => _generatingSmart = false);
       showQingMeiSnackBar(
         context,
-        e is ApiErrorDto ? e.message : '智能组卷失败：$e',
+        e is ApiErrorDto ? e.message : '组卷失败：$e',
         isError: true,
       );
     }
@@ -261,7 +261,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
 
     final confirmed = await showAdaptiveDialogOrSheet<bool>(
       context: context,
-      title: '刷题偏好设置',
+      title: '刷题设置',
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
@@ -270,7 +270,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '每次抽题数量：$count 题',
+                  '每次抽题：$count 题',
                   style: Theme.of(ctx)
                       .textTheme
                       .titleSmall
@@ -293,20 +293,18 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('跳过已做题目'),
-                  subtitle: const Text('优先抽取未练习的新题'),
                   value: excludeDone,
                   onChanged: (v) => setModalState(() => excludeDone = v),
                 ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('仅刷错题'),
-                  subtitle: const Text('针对历史错题进行强化复盘'),
                   value: onlyWrong,
                   onChanged: (v) => setModalState(() => onlyWrong = v),
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  '真题年份区间（选填）',
+                  '年份范围（选填）',
                   style: Theme.of(ctx)
                       .textTheme
                       .titleSmall
@@ -355,7 +353,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
         ),
         FilledButton(
           onPressed: () => Navigator.of(ctx).pop(true),
-          child: const Text('保存设置'),
+          child: const Text('保存'),
         ),
       ],
     );
@@ -377,7 +375,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
           .read(preferencesProvider.notifier)
           .update(prefs.copyWith(defaultQuestionCount: count));
       if (mounted) {
-        showQingMeiSnackBar(context, '刷题偏好已更新（每次 $count 题）');
+        showQingMeiSnackBar(context, '已保存（每次 $count 题）');
       }
     }
 
@@ -413,7 +411,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                       const SizedBox(width: 10),
                       const Expanded(
                         child: Text(
-                          '清空记录后对应模块的进度将重置，且不可撤销，请谨慎操作。',
+                          '清空后所选范围的做题进度将被重置，无法恢复。',
                           style: TextStyle(fontSize: 13),
                         ),
                       ),
@@ -484,7 +482,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                                     );
                                 if (ctx.mounted) Navigator.of(ctx).pop();
                                 if (mounted) {
-                                  showQingMeiSnackBar(context, '做题记录已清空');
+                                  showQingMeiSnackBar(context, '记录已清空');
                                   _loadAllForCurrentBiz();
                                 }
                               } catch (e) {
@@ -543,8 +541,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
             sliver: SliverList(
               delegate: SliverChildListDelegate([
                 QingMeiPageHeader(
-                  title: '${biz.displayName}题库大厅',
-                  subtitle: '考点体系刷题 · 历年真题模考 · 智能按需组卷',
+                  title: '${biz.displayName}题库',
                   icon: Icons.quiz_rounded,
                   actions: [
                     OutlinedButton.icon(
@@ -572,7 +569,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                     ),
                     onTap: () => _openExercise(
                       _lobby!.continuePaperId!,
-                      _lobby!.continuePaperTitle ?? '继续上次刷题',
+                      _lobby!.continuePaperTitle ?? '继续练习',
                     ),
                     child: Row(
                       children: [
@@ -583,7 +580,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '继续上次刷题进度',
+                                '上次进度',
                                 style: Theme.of(context)
                                     .textTheme
                                     .labelMedium
@@ -635,7 +632,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                     ButtonSegment<int>(
                       value: 2,
                       icon: Icon(Icons.auto_awesome_rounded, size: 17),
-                      label: Text('智能组卷'),
+                      label: Text('自由组卷'),
                     ),
                   ],
                   selected: {_activeSegment},
@@ -660,7 +657,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
 
   Widget _buildCatalogSection(ColorScheme cs, QingMeiColors ext) {
     if (_loadingLobby) {
-      return const QingMeiLoadingView(message: '正在加载科目与考点目录...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_lobbyError != null) {
       return QingMeiErrorView(
@@ -672,8 +669,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     if (subjects.isEmpty) {
       return const QingMeiEmptyView(
         icon: Icons.folder_open_rounded,
-        title: '暂无科目目录',
-        subtitle: '请切换考试类型或稍后下拉刷新',
+        title: '暂无科目',
       );
     }
 
@@ -685,13 +681,6 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text(
-              '目录维度：',
-              style: Theme.of(context)
-                  .textTheme
-                  .labelLarge
-                  ?.copyWith(color: cs.onSurfaceVariant),
-            ),
             ChoiceChip(
               avatar: const Icon(Icons.hub_rounded, size: 16),
               label: const Text('知识网'),
@@ -847,7 +836,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                           visualDensity: VisualDensity.compact,
                           padding: const EdgeInsets.symmetric(horizontal: 12),
                         ),
-                        child: const Text('直接刷题'),
+                        child: const Text('开始刷题'),
                       ),
                       const SizedBox(width: 4),
                       Icon(
@@ -885,7 +874,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                     SizedBox(width: 10),
-                    Text('正在加载考点树...'),
+                    Text('加载中...'),
                   ],
                 ),
               )
@@ -893,7 +882,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Text(
-                  '该科目暂无细分考点节点，可直接点击右上角「直接刷题」开始。',
+                  '暂无子考点，可直接开始刷题',
                   style: Theme.of(context)
                       .textTheme
                       .bodySmall
@@ -939,7 +928,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             ChoiceChip(
-              label: const Text('客观题真题'),
+              label: const Text('客观题'),
               selected: !_pastExamsSubjective,
               onSelected: (_) {
                 if (_pastExamsSubjective) {
@@ -949,7 +938,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               },
             ),
             ChoiceChip(
-              label: const Text('主观题真题'),
+              label: const Text('主观题'),
               selected: _pastExamsSubjective,
               onSelected: (_) {
                 if (!_pastExamsSubjective) {
@@ -962,7 +951,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
         ),
         const SizedBox(height: 14),
         if (_loadingPastExams)
-          const QingMeiLoadingView(message: '正在加载历年真题卷...')
+          const QingMeiLoadingView(message: '加载中...')
         else if (_pastExamsError != null)
           QingMeiErrorView(
             error: _pastExamsError!,
@@ -971,8 +960,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
         else if (_pastExams.isEmpty)
           const QingMeiEmptyView(
             icon: Icons.history_edu_rounded,
-            title: '暂无历年真题数据',
-            subtitle: '尝试切换客观/主观题筛选或稍后重试',
+            title: '暂无真题',
           )
         else
           Column(
@@ -1042,7 +1030,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
 
   Widget _buildSmartVolumeSection(ColorScheme cs, QingMeiColors ext) {
     if (_loadingSmart) {
-      return const QingMeiLoadingView(message: '正在加载智能组卷条件...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_smartError != null) {
       return QingMeiErrorView(
@@ -1068,7 +1056,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '定制专属智能试卷',
+                      '组卷条件',
                       style: Theme.of(context)
                           .textTheme
                           .titleMedium
@@ -1080,7 +1068,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               const SizedBox(height: 14),
               if (filters != null && filters.subjects.isNotEmpty) ...[
                 Text(
-                  '选择科目（可多选，不选默认全科）',
+                  '科目（不选则全科）',
                   style: Theme.of(context)
                       .textTheme
                       .labelLarge
@@ -1111,7 +1099,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               ],
               if (filters != null && filters.years.isNotEmpty) ...[
                 Text(
-                  '年份范围',
+                  '年份',
                   style: Theme.of(context)
                       .textTheme
                       .labelLarge
@@ -1142,7 +1130,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               ],
               if (filters != null && filters.questionTypes.isNotEmpty) ...[
                 Text(
-                  '题型筛选',
+                  '题型',
                   style: Theme.of(context)
                       .textTheme
                       .labelLarge
@@ -1173,7 +1161,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               ],
               if (filters != null && filters.difficulties.isNotEmpty) ...[
                 Text(
-                  '题目难度',
+                  '难度',
                   style: Theme.of(context)
                       .textTheme
                       .labelLarge
@@ -1185,7 +1173,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                   runSpacing: 8,
                   children: [
                     ChoiceChip(
-                      label: const Text('不限难度'),
+                      label: const Text('不限'),
                       selected: _selectedSmartDifficulty == null,
                       onSelected: (_) =>
                           setState(() => _selectedSmartDifficulty = null),
@@ -1207,7 +1195,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    '组卷题量：',
+                    '题量：',
                     style: Theme.of(context)
                         .textTheme
                         .labelLarge
@@ -1225,7 +1213,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               const SizedBox(height: 10),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('排除已做过的题目'),
+                title: const Text('跳过已做题目'),
                 value: _smartExcludeDone,
                 onChanged: (v) => setState(() => _smartExcludeDone = v),
               ),
@@ -1242,14 +1230,14 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                         ),
                       )
                     : const Icon(Icons.auto_fix_high_rounded, size: 18),
-                label: Text(_generatingSmart ? '正在智能组卷...' : '生成并开始刷题'),
+                label: Text(_generatingSmart ? '组卷中...' : '生成试卷'),
               ),
             ],
           ),
         ),
         const SizedBox(height: 18),
         Text(
-          '已生成的智能试卷（${_smartVolumes.length}）',
+          '历史试卷（${_smartVolumes.length}）',
           style: Theme.of(context)
               .textTheme
               .titleMedium
@@ -1259,8 +1247,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
         if (_smartVolumes.isEmpty)
           const QingMeiEmptyView(
             icon: Icons.description_outlined,
-            title: '还没有生成过智能试卷',
-            subtitle: '在上方选择科目与题量后点击「生成并开始刷题」',
+            title: '暂无自组试卷',
           )
         else
           Column(
@@ -1359,17 +1346,17 @@ class _QuickBankShortcuts extends StatelessWidget {
           ),
         ActionChip(
           avatar: Icon(Icons.manage_search_rounded, size: 17, color: cs.primary),
-          label: const Text('搜题直达'),
+          label: const Text('搜题'),
           onPressed: () => context.go('/search-question'),
         ),
         ActionChip(
           avatar: Icon(Icons.style_rounded, size: 17, color: cs.primary),
-          label: const Text('985背诵 / 法条'),
+          label: const Text('法条与背诵'),
           onPressed: () => context.go('/laws-recite'),
         ),
         ActionChip(
           avatar: Icon(Icons.folder_special_rounded, size: 17, color: cs.primary),
-          label: const Text('我的错题本'),
+          label: const Text('错题本'),
           onPressed: () => context.go('/personal-bank'),
         ),
       ],
@@ -1521,7 +1508,7 @@ class _CatalogTreeTileState extends ConsumerState<_CatalogTreeTile> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
                 SizedBox(width: 8),
-                Text('正在展开下级考点...', style: TextStyle(fontSize: 12)),
+                Text('加载中...', style: TextStyle(fontSize: 12)),
               ],
             ),
           )

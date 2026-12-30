@@ -44,7 +44,7 @@ class SyncBadge extends ConsumerWidget {
     }
 
     return Tooltip(
-      message: summary.lastError ?? '离线答题草稿队列：$label（点击立即同步）',
+      message: summary.lastError ?? '同步状态：$label，点击立即同步',
       child: InkWell(
         onTap: () => ref.read(syncSummaryProvider.notifier).flushNow(),
         borderRadius: BorderRadius.circular(18),

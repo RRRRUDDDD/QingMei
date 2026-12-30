@@ -8,7 +8,7 @@ import '../../core/theme/qingmei_theme.dart';
 import '../../widgets/rich_content.dart';
 import '../../widgets/state_views.dart';
 
-/// NotebookLM-style centered search capsule for direct question search by keyword or question number.
+/// Centered search bar for direct question search by keyword or question number.
 class SearchQuestionPage extends ConsumerStatefulWidget {
   const SearchQuestionPage({super.key});
 
@@ -51,7 +51,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
   Future<void> _performSearch(String rawKeyword, {bool reset = true}) async {
     final keyword = rawKeyword.trim();
     if (keyword.isEmpty) {
-      showQingMeiSnackBar(context, '请输入题目关键词或官方题号', isError: true);
+      showQingMeiSnackBar(context, '请输入关键词或题号', isError: true);
       return;
     }
 
@@ -107,8 +107,15 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
 
   void _openQuestion(QuestionSearchItem item) {
     final encodedId = Uri.encodeComponent(item.questionId);
-    final encodedTitle = Uri.encodeComponent(item.questionNo ?? '搜题直达');
-    context.push('/exercise/$encodedId?title=$encodedTitle&singleQuestion=true');
+    final rawTitle = (item.questionNo?.trim().isNotEmpty == true)
+        ? item.questionNo!.trim()
+        : '搜题直达';
+    final query = Uri(queryParameters: {
+      'title': rawTitle,
+      'singleQuestion': 'true',
+      if (item.kind.isSubjective) 'subjective': 'true',
+    }).query;
+    context.push('/exercise/$encodedId?$query');
   }
 
   @override
@@ -133,12 +140,11 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     QingMeiPageHeader(
-                      title: '搜题直达',
-                      subtitle: '当前考种：${biz.displayName} · 支持题干关键词、法条考点或官方题号精准定位',
+                      title: '${biz.displayName}搜题',
                       icon: Icons.manage_search_rounded,
                     ),
                     const SizedBox(height: 20),
-                    // NotebookLM centered search capsule
+                    // Centered search bar
                     Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 740),
@@ -171,7 +177,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
                                   onChanged: (_) => setState(() {}),
                                   onSubmitted: (val) => _performSearch(val),
                                   decoration: InputDecoration(
-                                    hintText: '输入题干关键词、考点或官方题号...',
+                                    hintText: '搜索题干关键词或题号',
                                     border: InputBorder.none,
                                     enabledBorder: InputBorder.none,
                                     focusedBorder: InputBorder.none,
@@ -263,7 +269,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              '“$_submittedKeyword” 共检索到 $_total 道相关题目（已显示 ${_results.length} 道）',
+                              '找到 $_total 道相关题目',
                               style: Theme.of(context)
                                   .textTheme
                                   .bodySmall
@@ -284,14 +290,13 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
             hasScrollBody: false,
             child: QingMeiEmptyView(
               icon: Icons.manage_search_rounded,
-              title: '输入关键词即刻检索全库真题',
-              subtitle: '支持按法条关键词、高频考点或官方题号模糊与精确查询，点击结果可直达单题演练。',
+              title: '输入关键词或题号搜索',
             ),
           )
         else if (_loading)
           const SliverFillRemaining(
             hasScrollBody: false,
-            child: QingMeiLoadingView(message: '正在检索题库...'),
+            child: QingMeiLoadingView(message: '搜索中...'),
           )
         else if (_error != null && _results.isEmpty)
           SliverFillRemaining(
@@ -302,12 +307,11 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
             ),
           )
         else if (_results.isEmpty)
-          SliverFillRemaining(
+          const SliverFillRemaining(
             hasScrollBody: false,
             child: QingMeiEmptyView(
               icon: Icons.search_off_rounded,
-              title: '未找到匹配题目',
-              subtitle: '可以尝试缩短关键词、更换同义法学概念，或切换右上角考种后再搜索。',
+              title: '没有找到相关题目',
             ),
           )
         else
@@ -344,7 +348,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
                                       child: CircularProgressIndicator(strokeWidth: 2),
                                     )
                                   : const Icon(Icons.expand_more_rounded, size: 19),
-                              label: Text(_loadingMore ? '正在加载更多...' : '加载更多'),
+                              label: Text(_loadingMore ? '加载中...' : '加载更多'),
                             ),
                           ),
                         ),
@@ -466,7 +470,7 @@ class _SearchQuestionCard extends StatelessWidget {
               FilledButton.tonalIcon(
                 onPressed: onOpen,
                 icon: const Icon(Icons.arrow_forward_rounded, size: 16),
-                label: const Text('直达做题'),
+                label: const Text('开始做题'),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),

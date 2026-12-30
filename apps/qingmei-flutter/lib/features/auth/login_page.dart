@@ -182,7 +182,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
         _qrRemainingSecs = 0;
         if (_qrStatus != QrLoginPollStatus.confirmed) {
           _qrStatus = QrLoginPollStatus.expired;
-          _qrTerminalMessage = '二维码已过期，请点击刷新重新获取';
+          _qrTerminalMessage = '二维码已过期，点击刷新';
         }
       });
     } else if (remaining != _qrRemainingSecs) {
@@ -224,7 +224,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
       setState(() {
         _qrLoading = false;
         _qrStatus = QrLoginPollStatus.expired;
-        _qrTerminalMessage = e is ApiErrorDto ? e.message : '获取登录二维码失败：$e';
+        _qrTerminalMessage = e is ApiErrorDto ? e.message : '获取二维码失败：$e';
       });
     }
   }
@@ -272,19 +272,19 @@ class _LoginPageState extends ConsumerState<LoginPage>
           _qrStatus = QrLoginPollStatus.confirmed;
           _qrTerminalMessage = null;
         });
-        await _completeLogin(result.session, successMessage: '扫码登录成功，欢迎回来');
+        await _completeLogin(result.session, successMessage: '登录成功');
       } else if (result.status == QrLoginPollStatus.expired) {
         _stopQrTimers();
         setState(() {
           _qrStatus = QrLoginPollStatus.expired;
           _qrRemainingSecs = 0;
-          _qrTerminalMessage = result.message ?? '二维码已过期，请点击刷新';
+          _qrTerminalMessage = result.message ?? '二维码已过期，点击刷新';
         });
       } else if (result.status == QrLoginPollStatus.cancelled) {
         _stopQrTimers();
         setState(() {
           _qrStatus = QrLoginPollStatus.cancelled;
-          _qrTerminalMessage = result.message ?? '您已在手机端取消登录，请刷新重试';
+          _qrTerminalMessage = result.message ?? '已取消登录，请刷新重试';
         });
       } else {
         // Keep countdown visible on `waiting` (do NOT overwrite with raw `30028` message).
@@ -319,7 +319,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
     if (content.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: content));
     if (!mounted) return;
-    showQingMeiSnackBar(context, '已复制扫码登录链接');
+    showQingMeiSnackBar(context, '已复制链接');
   }
 
   Future<void> _sendSmsCode({String? captchaVerifyParam}) async {
@@ -333,7 +333,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
 
     if (!RegExp(r'^1\d{10}$').hasMatch(mobile)) {
       setState(() {
-        _smsBannerError = '请输入有效的 11 位中国大陆手机号';
+        _smsBannerError = '请输入 11 位手机号';
         _smsBannerInfo = null;
       });
       _mobileFocus.requestFocus();
@@ -372,14 +372,14 @@ class _LoginPageState extends ConsumerState<LoginPage>
         setState(() {
           _pendingRiskChallenge = null;
           _smsBannerError = null;
-          _smsBannerInfo = res.message ?? '短信验证码已发送，请注意查收';
+          _smsBannerInfo = res.message ?? '验证码已发送';
           _smsCooldownSecs = 60;
         });
         _startSmsCooldown();
         _smsCodeFocus.requestFocus();
-        showQingMeiSnackBar(context, res.message ?? '短信验证码已发送，请注意查收');
+        showQingMeiSnackBar(context, res.message ?? '验证码已发送');
       } else {
-        final msg = res.message ?? '发送验证码失败，请稍后重试';
+        final msg = res.message ?? '发送失败，请稍后重试';
         setState(() => _smsBannerError = msg);
         showQingMeiSnackBar(context, msg, isError: true);
       }
@@ -409,7 +409,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
         return;
       }
 
-      final msg = e is ApiErrorDto ? e.message : '发送验证码失败：$e';
+      final msg = e is ApiErrorDto ? e.message : '发送失败：$e';
       setState(() => _smsBannerError = msg);
       showQingMeiSnackBar(context, msg, isError: true);
     } finally {
@@ -440,7 +440,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
       await _sendSmsCode(captchaVerifyParam: verifiedParam.trim());
     } else {
       setState(() {
-        _smsBannerInfo = '已取消安全校验，可点击「完成安全校验」继续，或改用免校验的 App 扫码登录。';
+        _smsBannerInfo = '已取消验证，可点击「去验证」继续，或改用扫码登录';
       });
     }
   }
@@ -465,12 +465,12 @@ class _LoginPageState extends ConsumerState<LoginPage>
     final mobile = normalizeZhumaMobile(_mobileCtrl.text);
     final code = _smsCodeCtrl.text.trim();
     if (!RegExp(r'^1\d{10}$').hasMatch(mobile)) {
-      setState(() => _smsBannerError = '请输入有效的 11 位中国大陆手机号');
+      setState(() => _smsBannerError = '请输入 11 位手机号');
       _mobileFocus.requestFocus();
       return;
     }
     if (!RegExp(r'^\d{4,6}$').hasMatch(code)) {
-      setState(() => _smsBannerError = '请输入 4~6 位数字短信验证码');
+      setState(() => _smsBannerError = '请输入短信验证码');
       _smsCodeFocus.requestFocus();
       return;
     }
@@ -484,7 +484,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
       final res = await ref.read(qingMeiApiProvider).authLoginSms(mobile, code);
       if (!mounted) return;
       if (res.success) {
-        await _completeLogin(res.session, successMessage: '登录成功，已同步账号数据');
+        await _completeLogin(res.session, successMessage: '登录成功');
       } else {
         final msg = res.message ?? '验证码错误或已失效';
         setState(() => _smsBannerError = msg);
@@ -506,7 +506,6 @@ class _LoginPageState extends ConsumerState<LoginPage>
     final ext = context.qmColors;
     final session = ref.watch(sessionProvider);
     final width = MediaQuery.sizeOf(context).width;
-    final isDualCabin = QingMeiBreakpoints.supportsMasterDetail(width);
     final isPhone = QingMeiBreakpoints.isPhone(width);
 
     return Scaffold(
@@ -517,7 +516,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
             leading: TextButton.icon(
               onPressed: () => context.go(_safeRedirect),
               icon: const Icon(Icons.arrow_back_rounded, size: 18),
-              label: Text(_safeRedirect == '/' ? '返回首页' : '返回上页'),
+              label: Text(_safeRedirect == '/' ? '返回首页' : '返回'),
             ),
             center: Row(
               mainAxisSize: MainAxisSize.min,
@@ -525,7 +524,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                 const QingMeiBrandIcon(size: 20, framed: false),
                 const SizedBox(width: 6),
                 Text(
-                  '青梅法考 · 竹马账号登录',
+                  '登录',
                   style: Theme.of(context)
                       .textTheme
                       .titleSmall
@@ -544,7 +543,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                     TextButton.icon(
                       onPressed: () => context.go(_safeRedirect),
                       icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                      label: Text(_safeRedirect == '/' ? '返回首页' : '返回上页'),
+                      label: Text(_safeRedirect == '/' ? '返回首页' : '返回'),
                     ),
                     const Spacer(),
                   ],
@@ -559,83 +558,53 @@ class _LoginPageState extends ConsumerState<LoginPage>
                   vertical: isPhone ? 12 : 24,
                 ),
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: isDualCabin ? 920 : 480,
-                  ),
-                  child: isDualCabin
-                      ? Container(
-                          decoration: BoxDecoration(
-                            color: ext.surfacePaper,
-                            borderRadius: BorderRadius.circular(28),
-                            border: Border.all(color: ext.borderSubtle),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: IntrinsicHeight(
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  flex: 5,
-                                  child: _BrandShowcaseCabin(),
-                                ),
-                                VerticalDivider(width: 1, color: ext.borderSubtle),
-                                Expanded(
-                                  flex: 6,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(32),
-                                    child: _buildAuthForm(session),
-                                  ),
-                                ),
-                              ],
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: Container(
+                    padding: EdgeInsets.all(isPhone ? 20 : 28),
+                    decoration: BoxDecoration(
+                      color: ext.surfacePaper,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: ext.borderSubtle),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const QingMeiBrandIcon(
+                              size: 40,
+                              borderRadius: 12,
                             ),
-                          ),
-                        )
-                      : Container(
-                          padding: EdgeInsets.all(isPhone ? 20 : 28),
-                          decoration: BoxDecoration(
-                            color: ext.surfacePaper,
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(color: ext.borderSubtle),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const QingMeiBrandIcon(
-                                    size: 44,
-                                    borderRadius: 13,
+                                  Text(
+                                    '青梅',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleLarge
+                                        ?.copyWith(fontWeight: FontWeight.w800),
                                   ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          '青梅 QingMei',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .titleLarge
-                                              ?.copyWith(fontWeight: FontWeight.w800),
-                                        ),
-                                        Text(
-                                          '竹马纯净备考端 · 法考 / 法硕同步登录',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall
-                                              ?.copyWith(color: cs.onSurfaceVariant),
-                                        ),
-                                      ],
-                                    ),
+                                  Text(
+                                    '使用竹马账号登录',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(color: cs.onSurfaceVariant),
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 20),
-                              _buildAuthForm(session),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
+                        const SizedBox(height: 20),
+                        _buildAuthForm(session),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -667,7 +636,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '当前已登录：${session.nickname ?? session.maskedPhone ?? '竹马用户'}（可直接切换账号）',
+                    '当前已登录：${session.nickname ?? session.maskedPhone ?? '当前账号'}',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
@@ -675,7 +644,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                 ),
                 TextButton(
                   onPressed: () => context.go(_safeRedirect),
-                  child: const Text('进入工作台'),
+                  child: const Text('返回首页'),
                 ),
               ],
             ),
@@ -701,7 +670,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
             unselectedLabelColor: cs.onSurfaceVariant,
             labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
             tabs: const [
-              Tab(text: 'App 扫码登录（推荐）'),
+              Tab(text: '扫码登录'),
               Tab(text: '手机验证码登录'),
             ],
           ),
@@ -738,10 +707,10 @@ class _LoginPageState extends ConsumerState<LoginPage>
 
     final statusText = _qrTerminalMessage ??
         (isScanned
-            ? '手机端已扫码，请在众合 / 竹马 App 点击确认登录'
+            ? '已扫码，请在手机端确认'
             : isNetworkDegraded
-                ? '网络波动，正在自动重连…（剩余 $_qrRemainingSecs 秒）'
-                : '免短信风控校验 · 二维码有效期还剩 $_qrRemainingSecs 秒');
+                ? '网络重连中…（剩余 $_qrRemainingSecs 秒）'
+                : '二维码有效期还剩 $_qrRemainingSecs 秒');
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -843,7 +812,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
         ),
         const SizedBox(height: 14),
         Text(
-          '请使用众合教育 / 竹马 App 扫一扫登录',
+          '使用竹马 / 众合 App 扫码登录',
           textAlign: TextAlign.center,
           style: Theme.of(context)
               .textTheme
@@ -892,11 +861,6 @@ class _LoginPageState extends ConsumerState<LoginPage>
               icon: const Icon(Icons.link_rounded, size: 17),
               label: const Text('复制链接'),
             ),
-            TextButton.icon(
-              onPressed: () => _tabController.animateTo(1),
-              icon: const Icon(Icons.sms_outlined, size: 17),
-              label: const Text('手机验证码'),
-            ),
           ],
         ),
       ],
@@ -932,12 +896,12 @@ class _LoginPageState extends ConsumerState<LoginPage>
             },
             decoration: InputDecoration(
               labelText: '手机号',
-              hintText: '请输入 11 位中国大陆手机号',
+              hintText: '请输入 11 位手机号',
               prefixIcon: const Icon(Icons.phone_android_rounded),
               suffixIcon: _mobileCtrl.text.isEmpty
                   ? null
                   : IconButton(
-                      tooltip: '清空手机号',
+                      tooltip: '清空',
                       onPressed: () {
                         _mobileCtrl.clear();
                         setState(() => _smsBannerError = null);
@@ -964,7 +928,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                   onSubmitted: (_) => _submitSmsLogin(),
                   decoration: const InputDecoration(
                     labelText: '短信验证码',
-                    hintText: '4~6 位数字验证码',
+                    hintText: '请输入验证码',
                     prefixIcon: Icon(Icons.pin_outlined),
                   ),
                 ),
@@ -1008,7 +972,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '需要完成阿里云 Captcha 2.0 官方人机校验后发送短信。',
+                      '完成安全验证后发送短信',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
@@ -1023,7 +987,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                               scriptUrl: _pendingRiskChallenge!.captchaUrl,
                               hintMessage: _pendingRiskChallenge!.message,
                             ),
-                    child: const Text('安全校验'),
+                    child: const Text('去验证'),
                   ),
                 ],
               ),
@@ -1088,129 +1052,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                     ),
                   )
                 : const Icon(Icons.login_rounded, size: 19),
-            label: Text(_submittingSms ? '正在登录...' : '立即登录'),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '点击「获取验证码」将弹出官方阿里云安全校验，完成后自动发送短信；也可直接切换 App 扫码免校验登录。',
-            textAlign: TextAlign.center,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: cs.onSurfaceVariant),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _BrandShowcaseCabin extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final ext = context.qmColors;
-
-    final highlights = const [
-      (
-        icon: Icons.bolt_rounded,
-        title: '离线 FTS5 极速法条检索',
-        desc: '刷题与主观题机考中毫秒级查询法条原文',
-      ),
-      (
-        icon: Icons.cloud_done_rounded,
-        title: '离线答题草稿自动同步',
-        desc: '弱网环境不丢进度，连网后静默回传云端',
-      ),
-      (
-        icon: Icons.devices_rounded,
-        title: '全端自适应机考体验',
-        desc: '5 套官方机考配色 + 案例高亮 + AI 主观批改',
-      ),
-    ];
-
-    return Container(
-      padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            cs.primaryContainer.withValues(alpha: 0.72),
-            ext.surfaceContainerLow,
-          ],
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const QingMeiBrandIcon(size: 54, borderRadius: 16),
-          const SizedBox(height: 20),
-          Text(
-            '青梅法考 · QingMei',
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.4,
-                ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '原生 Flutter × Rust 内核打造的沉浸式法考 / 法硕备考工作台',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: cs.onSurfaceVariant,
-                  height: 1.5,
-                ),
-          ),
-          const SizedBox(height: 28),
-          for (int i = 0; i < highlights.length; i++) ...[
-            if (i > 0) const SizedBox(height: 16),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: ext.surfacePaper,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: ext.borderSubtle),
-                  ),
-                  child: Icon(highlights[i].icon, size: 18, color: cs.primary),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        highlights[i].title,
-                        style: Theme.of(context)
-                            .textTheme
-                            .labelLarge
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        highlights[i].desc,
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(color: cs.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ],
-          const Spacer(),
-          const SizedBox(height: 20),
-          Text(
-            '凭证仅经本机 DPAPI / AES-256-GCM 加密存储，用于与竹马官方平台同步学习进度。',
-            style: Theme.of(context)
-                .textTheme
-                .labelSmall
-                ?.copyWith(color: cs.onSurfaceVariant),
+            label: Text(_submittingSms ? '登录中...' : '登录'),
           ),
         ],
       ),

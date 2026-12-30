@@ -88,7 +88,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
         }
       });
       if (!reset) {
-        showQingMeiSnackBar(context, '加载更多笔记失败：$e', isError: true);
+        showQingMeiSnackBar(context, '加载失败：$e', isError: true);
       }
     }
   }
@@ -127,7 +127,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
 
     final updated = await showAdaptiveDialogOrSheet<CourseNoteItem>(
       context: context,
-      title: '编辑课程笔记',
+      title: '编辑笔记',
       builder: (ctx) {
         final cs = Theme.of(ctx).colorScheme;
         final ext = ctx.qmColors;
@@ -187,7 +187,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                   enabled: !saving,
                   decoration: const InputDecoration(
                     labelText: '笔记内容',
-                    hintText: '记录老师讲授要点、考点归纳或疑问...',
+                    hintText: '输入笔记内容',
                     alignLabelWithHint: true,
                   ),
                 ),
@@ -208,7 +208,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                 : () async {
                     final text = controller.text.trim();
                     if (text.isEmpty) {
-                      showQingMeiSnackBar(context, '笔记内容不能为空', isError: true);
+                      showQingMeiSnackBar(context, '请输入笔记内容', isError: true);
                       return;
                     }
                     setBtnState(() => saving = true);
@@ -230,7 +230,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                     } catch (e) {
                       setBtnState(() => saving = false);
                       if (mounted) {
-                        showQingMeiSnackBar(context, '保存笔记失败：$e',
+                        showQingMeiSnackBar(context, '保存失败：$e',
                             isError: true);
                       }
                     }
@@ -242,7 +242,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.save_rounded, size: 18),
-            label: Text(saving ? '保存中...' : '保存笔记'),
+            label: Text(saving ? '保存中...' : '保存'),
           ),
         ),
       ],
@@ -268,7 +268,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
           );
         }
       });
-      showQingMeiSnackBar(context, '课程笔记已保存');
+      showQingMeiSnackBar(context, '已保存');
     }
   }
 
@@ -305,9 +305,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                 children: [
                   QingMeiPageHeader(
                     title: '课程笔记',
-                    subtitle: _total > 0
-                        ? '随堂记录与视频时间锚点，共 $_total 条笔记（独立于题库笔记）'
-                        : '随堂记录与视频时间锚点（独立于题库笔记）',
+                    subtitle: _total > 0 ? '共 $_total 条' : null,
                     icon: Icons.edit_note_rounded,
                     actions: [
                       OutlinedButton.icon(
@@ -322,11 +320,11 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                     controller: _searchController,
                     onChanged: (v) => setState(() => _keyword = v),
                     decoration: InputDecoration(
-                      hintText: '筛选课程名、课时标题或笔记关键词...',
+                      hintText: '搜索课程、课时或笔记内容',
                       prefixIcon: const Icon(Icons.search_rounded),
                       suffixIcon: _keyword.isNotEmpty
                           ? IconButton(
-                              tooltip: '清除筛选',
+                              tooltip: '清除',
                               onPressed: () {
                                 _searchController.clear();
                                 setState(() => _keyword = '');
@@ -374,7 +372,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载课程笔记...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null)
             SliverFillRemaining(
@@ -389,12 +387,11 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
               hasScrollBody: false,
               child: QingMeiEmptyView(
                 icon: Icons.edit_note_rounded,
-                title: '还没有课程笔记',
-                subtitle: '在观看课程视频时随时记录笔记，会自动关联课时与播放时间戳。',
+                title: '暂无课程笔记',
                 action: FilledButton.icon(
                   onPressed: () => context.go('/courses'),
                   icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
-                  label: const Text('前往我的课程'),
+                  label: const Text('我的课程'),
                 ),
               ),
             )
@@ -403,8 +400,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
               hasScrollBody: false,
               child: QingMeiEmptyView(
                 icon: Icons.filter_alt_off_rounded,
-                title: '未找到匹配的课程笔记',
-                subtitle: '尝试更换关键词或清除课程筛选条件。',
+                title: '无匹配笔记',
                 action: OutlinedButton.icon(
                   onPressed: () {
                     _searchController.clear();
@@ -444,7 +440,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 )
                               : const Icon(Icons.expand_more_rounded),
-                          label: Text(_loadingMore ? '正在加载...' : '加载更多笔记'),
+                          label: Text(_loadingMore ? '加载中...' : '加载更多'),
                         ),
                       ),
                     );
@@ -568,12 +564,12 @@ class _CourseNoteCard extends StatelessWidget {
               OutlinedButton.icon(
                 onPressed: onEdit,
                 icon: const Icon(Icons.edit_outlined, size: 17),
-                label: const Text('编辑笔记'),
+                label: const Text('编辑'),
               ),
               FilledButton.tonalIcon(
                 onPressed: onJump,
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                label: const Text('跳回原课时'),
+                label: const Text('回到课时'),
               ),
             ],
           ),

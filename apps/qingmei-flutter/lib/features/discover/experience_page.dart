@@ -114,7 +114,7 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
         }
       });
       if (!reset) {
-        showQingMeiSnackBar(context, '加载更多经验贴失败：$e', isError: true);
+        showQingMeiSnackBar(context, '加载失败：$e', isError: true);
       }
     }
   }
@@ -212,13 +212,13 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
       await ref.read(qingMeiApiProvider).expLike(summary.id, nextLiked);
       if (!mounted) return;
       setState(() => _togglingLike = false);
-      showQingMeiSnackBar(context, nextLiked ? '已点赞该经验贴' : '已取消点赞');
+      showQingMeiSnackBar(context, nextLiked ? '已点赞' : '已取消点赞');
     } catch (e) {
       if (!mounted) return;
       // Roll back optimistic toggle.
       _applyLikeLocally(summary.id, !nextLiked);
       setState(() => _togglingLike = false);
-      showQingMeiSnackBar(context, '点赞操作失败：$e', isError: true);
+      showQingMeiSnackBar(context, '操作失败：$e', isError: true);
     }
   }
 
@@ -307,11 +307,8 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  QingMeiPageHeader(
-                    title: '高分经验贴',
-                    subtitle: _tabs.isNotEmpty
-                        ? '覆盖 ${_tabs.length} 大备考分类，真实高分上岸心得'
-                        : '精选高分上岸考友备考方法与复盘心得',
+                  const QingMeiPageHeader(
+                    title: '高分经验',
                     icon: Icons.auto_stories_rounded,
                   ),
                   const SizedBox(height: 14),
@@ -354,7 +351,7 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载高分经验贴...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null)
             SliverFillRemaining(
@@ -369,8 +366,7 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
               hasScrollBody: false,
               child: QingMeiEmptyView(
                 icon: Icons.auto_stories_outlined,
-                title: '当前分类暂无经验贴',
-                subtitle: '切换其他备考分类探索更多高分上岸分享。',
+                title: '暂无经验贴',
                 action: _selectedCategoryId != null
                     ? OutlinedButton.icon(
                         onPressed: () {
@@ -378,7 +374,7 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
                           _loadPosts(reset: true);
                         },
                         icon: const Icon(Icons.clear_all_rounded, size: 18),
-                        label: const Text('查看全部经验贴'),
+                        label: const Text('查看全部'),
                       )
                     : null,
               ),
@@ -406,7 +402,7 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
                                       strokeWidth: 2),
                                 )
                               : const Icon(Icons.expand_more_rounded),
-                          label: Text(_loadingMore ? '正在加载...' : '加载更多'),
+                          label: Text(_loadingMore ? '加载中...' : '加载更多'),
                         ),
                       ),
                     );
@@ -430,12 +426,11 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
     if (_selectedPostId == null) {
       return const QingMeiEmptyView(
         icon: Icons.menu_book_rounded,
-        title: '选择一篇经验贴开始阅读',
-        subtitle: '点击左侧任意高分经验分享，在此处沉浸式阅读全文与点赞收藏。',
+        title: '选择一篇经验贴',
       );
     }
     if (_loadingDetail) {
-      return const QingMeiLoadingView(message: '正在加载经验贴正文...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_detailError != null) {
       return QingMeiErrorView(
@@ -848,7 +843,7 @@ class _ExperienceArticleBody extends StatelessWidget {
               RichHtmlView(
                 html: detail.contentHtml.trim().isNotEmpty
                     ? detail.contentHtml
-                    : (summary.summary ?? '<p>暂无正文内容</p>'),
+                    : (summary.summary ?? '<p>暂无正文</p>'),
                 fontSize: 15.5 * fontScale,
                 lineHeight: 1.75,
               ),
@@ -879,40 +874,20 @@ class _ExperienceArticleBody extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 24),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: ext.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: ext.borderSubtle),
-                ),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 10,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      summary.isLiked ? '感谢你的认可，祝早日高分上岸！' : '这篇高分经验对你有启发吗？',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
-                    ),
-                    summary.isLiked
-                        ? FilledButton.icon(
-                            onPressed: togglingLike ? null : onToggleLike,
-                            icon: const Icon(Icons.thumb_up_alt_rounded,
-                                size: 18),
-                            label: Text('已赞 · $likesText'),
-                          )
-                        : OutlinedButton.icon(
-                            onPressed: togglingLike ? null : onToggleLike,
-                            icon: const Icon(Icons.thumb_up_off_alt_rounded,
-                                size: 18),
-                            label: Text('点赞 · $likesText'),
-                          ),
-                  ],
-                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: summary.isLiked
+                    ? FilledButton.icon(
+                        onPressed: togglingLike ? null : onToggleLike,
+                        icon: const Icon(Icons.thumb_up_alt_rounded, size: 18),
+                        label: Text('已赞 · $likesText'),
+                      )
+                    : OutlinedButton.icon(
+                        onPressed: togglingLike ? null : onToggleLike,
+                        icon: const Icon(Icons.thumb_up_off_alt_rounded,
+                            size: 18),
+                        label: Text('点赞 · $likesText'),
+                      ),
               ),
             ],
           ),
@@ -1017,7 +992,7 @@ class _ExperienceDetailSheetState
           .expLike(detail.summary.id, nextLiked);
       if (!mounted) return;
       setState(() => _togglingLike = false);
-      showQingMeiSnackBar(context, nextLiked ? '已点赞该经验贴' : '已取消点赞');
+      showQingMeiSnackBar(context, nextLiked ? '已点赞' : '已取消点赞');
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1025,7 +1000,7 @@ class _ExperienceDetailSheetState
         _detail = detail;
       });
       widget.onLikeChanged(currentLiked);
-      showQingMeiSnackBar(context, '点赞操作失败：$e', isError: true);
+      showQingMeiSnackBar(context, '操作失败：$e', isError: true);
     }
   }
 
@@ -1042,7 +1017,7 @@ class _ExperienceDetailSheetState
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '高分经验全文',
+                  '经验详情',
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
@@ -1059,7 +1034,7 @@ class _ExperienceDetailSheetState
         const Divider(height: 1),
         Expanded(
           child: _loading
-              ? const QingMeiLoadingView(message: '正在加载经验贴正文...')
+              ? const QingMeiLoadingView(message: '加载中...')
               : _error != null
                   ? QingMeiErrorView(error: _error!, onRetry: _load)
                   : _detail == null

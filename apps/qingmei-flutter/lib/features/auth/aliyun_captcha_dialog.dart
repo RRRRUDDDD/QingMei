@@ -63,7 +63,7 @@ String buildAliyunCaptchaHtml({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-  <title>阿里云安全校验</title>
+  <title>安全验证</title>
   <script>
     window.AliyunCaptchaConfig = {
       region: $safeRegion,
@@ -125,9 +125,9 @@ String buildAliyunCaptchaHtml({
 </head>
 <body>
   <div class="wrap">
-    <div id="status">正在加载官方阿里云安全验证组件...</div>
+    <div id="status">正在加载验证...</div>
     <div id="captcha-element"></div>
-    <button id="captcha-submit-btn" type="button">确认提交验证</button>
+    <button id="captcha-submit-btn" type="button">确认</button>
   </div>
   <script>
     (function () {
@@ -152,7 +152,7 @@ String buildAliyunCaptchaHtml({
         if (!value || value === '""' || value === '{}') return;
         sent = true;
         var statusEl = document.getElementById('status');
-        if (statusEl) statusEl.textContent = '验证通过，正在发送短信验证码...';
+        if (statusEl) statusEl.textContent = '验证通过，正在发送...';
         postToNative({ type: 'verified', captchaVerifyParam: value });
       }
 
@@ -163,14 +163,14 @@ String buildAliyunCaptchaHtml({
 
       function initSdk(retryCount) {
         if (window.__qmCaptchaLoadFailed) {
-          setStatus('官方安全验证脚本加载失败，请检查网络或点击右上角刷新');
-          postToNative({ type: 'error', message: '官方阿里云验证脚本加载失败，请检查网络连接' });
+          setStatus('验证加载失败，请检查网络后刷新');
+          postToNative({ type: 'error', message: '验证加载失败，请检查网络' });
           return;
         }
         if (typeof window.initAliyunCaptcha !== 'function') {
           if (retryCount > 40) {
-            setStatus('官方安全验证组件加载超时，请点击刷新重试');
-            postToNative({ type: 'error', message: '官方阿里云验证组件加载超时' });
+            setStatus('验证加载超时，请刷新重试');
+            postToNative({ type: 'error', message: '验证加载超时' });
             return;
           }
           setTimeout(function () { initSdk(retryCount + 1); }, 150);
@@ -210,17 +210,17 @@ String buildAliyunCaptchaHtml({
             },
             onBizResultCallback: function () {},
             fail: function (err) {
-              setStatus('验证未通过，请重新完成滑动或点选验证');
-              postToNative({ type: 'fail', message: String((err && err.msg) || '请重新完成人机验证') });
+              setStatus('验证未通过，请重试');
+              postToNative({ type: 'fail', message: String((err && err.msg) || '验证未通过，请重试') });
             },
             getInstance: function (instance) {
               window.__qmCaptchaInstance = instance;
-              setStatus('请完成下方官方安全验证');
+              setStatus('请完成下方验证');
               postToNative({ type: 'ready' });
             }
           });
         } catch (err) {
-          setStatus('初始化安全验证失败：' + String(err));
+          setStatus('验证初始化失败：' + String(err));
           postToNative({ type: 'error', message: String(err) });
         }
       }
@@ -330,7 +330,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
                 if (error.isForMainFrame == true && mounted && !_completed) {
                   setState(() {
                     _errorMessage =
-                        '安全验证页面加载失败（${error.errorCode}）：${error.description}';
+                        '验证页面加载失败（${error.errorCode}）';
                   });
                 }
               },
@@ -374,7 +374,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
         if (mounted) {
           setState(() {
             _initializing = false;
-            _errorMessage = '当前平台暂不支持内嵌安全验证，请使用众合 App 扫码登录或手动填写参数';
+            _errorMessage = '当前平台暂不支持内嵌验证，请改用扫码登录或手动填写参数';
             _showManualFallback = true;
           });
         }
@@ -383,7 +383,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
       if (mounted) {
         setState(() {
           _initializing = false;
-          _errorMessage = '安全验证窗口初始化失败（可能缺少 WebView2 运行时）：$e';
+          _errorMessage = '验证窗口初始化失败：$e';
           _showManualFallback = true;
         });
       }
@@ -404,7 +404,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
         }
       } else if (type == 'error') {
         setState(() {
-          _errorMessage = decoded['message']?.toString() ?? '验证组件加载异常';
+          _errorMessage = decoded['message']?.toString() ?? '验证加载异常';
         });
       }
     } catch (_) {}
@@ -465,28 +465,16 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '官方安全校验',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          Text(
-                            '阿里云 Captcha 2.0 · 完成后自动发送短信',
-                            style: Theme.of(context)
-                                .textTheme
-                                .labelSmall
-                                ?.copyWith(color: cs.onSurfaceVariant),
-                          ),
-                        ],
+                      child: Text(
+                        '安全验证',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                     ),
                     IconButton(
-                      tooltip: '重新加载验证组件',
+                      tooltip: '刷新',
                       onPressed: _initializing ? null : _initWebView,
                       icon: const Icon(Icons.refresh_rounded, size: 20),
                     ),
@@ -555,7 +543,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
                         size: 16,
                       ),
                       label: Text(
-                        _showManualFallback ? '收起手动参数' : '无法显示？手动粘贴参数',
+                        _showManualFallback ? '收起' : '手动填写参数',
                       ),
                     ),
                     const Spacer(),
@@ -577,7 +565,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
                           controller: _manualParamCtrl,
                           decoration: const InputDecoration(
                             labelText: 'captchaVerifyParam',
-                            hintText: '粘贴官方校验参数',
+                            hintText: '粘贴校验参数',
                             isDense: true,
                           ),
                           onSubmitted: (_) => _submitManualParam(),
@@ -607,7 +595,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
           children: [
             CircularProgressIndicator(strokeWidth: 2.5),
             SizedBox(height: 12),
-            Text('正在加载阿里云安全校验...'),
+            Text('加载中...'),
           ],
         ),
       );
@@ -632,7 +620,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
             Icon(Icons.shield_outlined, size: 40, color: cs.primary),
             const SizedBox(height: 10),
             Text(
-              '内嵌安全校验暂不可用',
+              '暂无法加载验证',
               style: Theme.of(context)
                   .textTheme
                   .titleSmall
@@ -640,7 +628,7 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '可直接返回使用推荐的「众合 App 扫码登录」，或在下方粘贴校验参数。',
+              '可改用扫码登录，或在下方手动填写参数',
               textAlign: TextAlign.center,
               style: Theme.of(context)
                   .textTheme

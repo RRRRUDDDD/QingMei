@@ -126,11 +126,11 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
         _submitting = false;
         _inWizard = false;
       });
-      showQingMeiSnackBar(context, '已为您生成专属学习计划');
+      showQingMeiSnackBar(context, '学习计划已生成');
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
-      showQingMeiSnackBar(context, '提交诊断失败：$e', isError: true);
+      showQingMeiSnackBar(context, '提交失败：$e', isError: true);
     }
   }
 
@@ -159,14 +159,13 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
             sliver: SliverToBoxAdapter(
               child: QingMeiPageHeader(
                 title: '学习计划',
-                subtitle: '${biz.displayName}个性化备考诊断与分阶段进度路线',
                 icon: Icons.route_rounded,
                 actions: [
                   if (!_loadingPlan && _plan?.hasPlan == true && !_inWizard)
                     FilledButton.tonalIcon(
                       onPressed: () => _enterWizard(biz),
                       icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
-                      label: const Text('重新诊断生成计划'),
+                      label: const Text('重新诊断'),
                     ),
                   if (_inWizard && _plan?.hasPlan == true)
                     OutlinedButton.icon(
@@ -174,7 +173,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
                           ? null
                           : () => setState(() => _inWizard = false),
                       icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                      label: const Text('返回当前计划'),
+                      label: const Text('返回计划'),
                     ),
                 ],
               ),
@@ -183,7 +182,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
           if (_loadingPlan)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在获取学习计划...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_planError != null)
             SliverFillRemaining(
@@ -257,7 +256,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
                 child: Text(
                   plan.title?.trim().isNotEmpty == true
                       ? plan.title!
-                      : '${plan.businessType.displayName}个性化学习计划',
+                      : '${plan.businessType.displayName}学习计划',
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -273,8 +272,8 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
               if (plan.dailyHours != null)
                 _PlanMetricChip(
                   icon: Icons.schedule_rounded,
-                  label: '每日学习时长',
-                  value: '${plan.dailyHours!.toStringAsFixed(1)} 小时/天',
+                  label: '每日时长',
+                  value: '${plan.dailyHours!.toStringAsFixed(1)} 小时',
                 ),
               if (plan.startDate != null && plan.startDate!.trim().isNotEmpty)
                 _PlanMetricChip(
@@ -285,13 +284,13 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
               if (plan.endDate != null && plan.endDate!.trim().isNotEmpty)
                 _PlanMetricChip(
                   icon: Icons.event_available_rounded,
-                  label: '目标结课',
+                  label: '结课日期',
                   value: plan.endDate!,
                 ),
               _PlanMetricChip(
                 icon: Icons.timeline_rounded,
-                label: '总体完成度',
-                value: '${avgProgress.toStringAsFixed(0)}%（${plan.stages.length} 阶段）',
+                label: '总进度',
+                value: '${avgProgress.toStringAsFixed(0)}% · ${plan.stages.length} 阶段',
               ),
             ],
           ),
@@ -313,7 +312,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
                       Icon(Icons.insights_rounded, size: 17, color: cs.primary),
                       const SizedBox(width: 6),
                       Text(
-                        '备考诊断建议',
+                        '诊断建议',
                         style: Theme.of(context).textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
@@ -344,7 +343,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
           children: [
             Icon(Icons.info_outline_rounded, color: cs.onSurfaceVariant),
             const SizedBox(width: 10),
-            const Expanded(child: Text('当前计划暂无细化阶段，可点击“重新诊断生成计划”刷新。')),
+            const Expanded(child: Text('暂无阶段安排')),
           ],
         ),
       );
@@ -356,7 +355,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 12),
           child: Text(
-            '分阶段学习路线',
+            '阶段进度',
             style: Theme.of(context)
                 .textTheme
                 .titleMedium
@@ -380,7 +379,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
     final ext = context.qmColors;
 
     if (_loadingQuestions) {
-      return const QingMeiLoadingView(message: '正在加载学情诊断问卷...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_questionsError != null) {
       return QingMeiErrorView(
@@ -391,12 +390,11 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
     if (_questions.isEmpty) {
       return QingMeiEmptyView(
         icon: Icons.quiz_outlined,
-        title: '暂无可用的诊断题目',
-        subtitle: '当前业务线尚未配置诊断问卷，请稍后重试。',
+        title: '暂无诊断题目',
         action: OutlinedButton.icon(
           onPressed: () => _enterWizard(biz),
           icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('重新加载'),
+          label: const Text('重试'),
         ),
       );
     }
@@ -425,7 +423,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      '学情诊断 · 第 ${safeIndex + 1} / ${_questions.length} 步',
+                      '第 ${safeIndex + 1} / ${_questions.length} 题',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -442,7 +440,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      current.multiSelect ? '多选题' : '单选题',
+                      current.multiSelect ? '多选' : '单选',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -513,7 +511,7 @@ class _StudyPlanPageState extends ConsumerState<StudyPlanPage> {
                             )
                           : const Icon(Icons.check_circle_outline_rounded,
                               size: 18),
-                      label: Text(_submitting ? '正在生成计划...' : '提交并生成计划'),
+                      label: Text(_submitting ? '生成中...' : '生成计划'),
                     ),
                 ],
               ),

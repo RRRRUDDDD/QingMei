@@ -36,7 +36,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
   // 核心学习 (5)
   NavDestinationItem(
     route: '/',
-    label: '学习工作台',
+    label: '工作台',
     shortLabel: '工作台',
     icon: Icons.home_outlined,
     selectedIcon: Icons.home_rounded,
@@ -45,12 +45,12 @@ const List<NavDestinationItem> kAllNavDestinations = [
   ),
   NavDestinationItem(
     route: '/question-bank',
-    label: '题库大厅',
+    label: '题库',
     shortLabel: '题库',
     icon: Icons.quiz_outlined,
     selectedIcon: Icons.quiz_rounded,
     group: '核心学习',
-    keywords: ['刷题', '真题', '智能组卷', 'question', 'bank'],
+    keywords: ['刷题', '真题', '组卷', 'question', 'bank'],
   ),
   NavDestinationItem(
     route: '/personal-bank',
@@ -68,7 +68,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
     icon: Icons.gavel_outlined,
     selectedIcon: Icons.gavel_rounded,
     group: '核心学习',
-    keywords: ['电子法条', '985', '背诵', '卡片', 'fts'],
+    keywords: ['电子法条', '985', '背诵', '卡片'],
   ),
   NavDestinationItem(
     route: '/courses',
@@ -119,7 +119,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
   ),
   NavDestinationItem(
     route: '/qa',
-    label: '专业答疑',
+    label: '答疑',
     shortLabel: '答疑',
     icon: Icons.forum_outlined,
     selectedIcon: Icons.forum_rounded,
@@ -128,7 +128,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
   ),
   NavDestinationItem(
     route: '/notices',
-    label: '我的通知',
+    label: '通知',
     shortLabel: '通知',
     icon: Icons.notifications_none_rounded,
     selectedIcon: Icons.notifications_rounded,
@@ -139,7 +139,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
   // 拓展与工具 (6)
   NavDestinationItem(
     route: '/search-question',
-    label: '搜题直达',
+    label: '搜题',
     shortLabel: '搜题',
     icon: Icons.manage_search_rounded,
     selectedIcon: Icons.manage_search_rounded,
@@ -166,7 +166,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
   ),
   NavDestinationItem(
     route: '/experience',
-    label: '高分经验贴',
+    label: '经验贴',
     shortLabel: '经验',
     icon: Icons.auto_stories_outlined,
     selectedIcon: Icons.auto_stories_rounded,
@@ -175,7 +175,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
   ),
   NavDestinationItem(
     route: '/news',
-    label: '备考资讯',
+    label: '资讯',
     shortLabel: '资讯',
     icon: Icons.newspaper_outlined,
     selectedIcon: Icons.newspaper_rounded,
@@ -184,7 +184,7 @@ const List<NavDestinationItem> kAllNavDestinations = [
   ),
   NavDestinationItem(
     route: '/settings',
-    label: '客户端设置',
+    label: '设置',
     shortLabel: '设置',
     icon: Icons.tune_rounded,
     selectedIcon: Icons.tune_rounded,
@@ -401,7 +401,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '快速跳转页面或命令...',
+                        '搜索页面或命令...',
                         style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -432,7 +432,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
               const SyncBadge(),
               const SizedBox(width: 4),
               IconButton(
-                tooltip: '外观主题：${prefs.uiThemeMode.label}',
+                tooltip: '主题：${prefs.uiThemeMode.label}',
                 visualDensity: VisualDensity.compact,
                 onPressed: _cycleThemeMode,
                 icon: Icon(_themeIcon(prefs.uiThemeMode), size: 19),
@@ -486,7 +486,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
               child: Row(
                 children: [
                   IconButton(
-                    tooltip: '打开全量菜单',
+                    tooltip: '菜单',
                     onPressed: () => _scaffoldKey.currentState?.openDrawer(),
                     icon: const Icon(Icons.menu_rounded),
                   ),
@@ -505,7 +505,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                   const SizedBox(width: 8),
                   const SyncBadge(compact: true),
                   IconButton(
-                    tooltip: '切换主题：${prefs.uiThemeMode.label}',
+                    tooltip: '主题：${prefs.uiThemeMode.label}',
                     onPressed: _cycleThemeMode,
                     icon: Icon(_themeIcon(prefs.uiThemeMode), size: 20),
                   ),
@@ -558,7 +558,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
         backgroundColor: ext.surfacePaper,
         surfaceTintColor: Colors.transparent,
         leading: IconButton(
-          tooltip: '全量导航',
+          tooltip: '菜单',
           onPressed: () => _scaffoldKey.currentState?.openDrawer(),
           icon: const Icon(Icons.menu_rounded),
         ),
@@ -573,7 +573,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
           const SizedBox(width: 4),
           const SyncBadge(compact: true),
           IconButton(
-            tooltip: '外观主题：${prefs.uiThemeMode.label}',
+            tooltip: '主题：${prefs.uiThemeMode.label}',
             visualDensity: VisualDensity.compact,
             onPressed: _cycleThemeMode,
             icon: Icon(_themeIcon(prefs.uiThemeMode), size: 20),
@@ -628,12 +628,12 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 IconButton(
-                  tooltip: '命令面板 (Ctrl+K)',
+                  tooltip: '搜索 (Ctrl+K)',
                   onPressed: _openCommandPalette,
                   icon: Icon(Icons.search_rounded, color: cs.onSurfaceVariant),
                 ),
                 IconButton(
-                  tooltip: '客户端设置',
+                  tooltip: '设置',
                   onPressed: () => context.go('/settings'),
                   icon: Icon(
                     Icons.tune_rounded,
@@ -841,7 +841,7 @@ class _BrandMark extends StatelessWidget {
         if (!compact) ...[
           const SizedBox(width: 8),
           Text(
-            'QingMei 青梅',
+            '青梅',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w800,
@@ -893,7 +893,7 @@ class _UserChip extends StatelessWidget {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 96),
                 child: Text(
-                  session.isAuthenticated ? (session.nickname ?? '考生') : '登录',
+                  session.isAuthenticated ? (session.nickname ?? '已登录') : '登录',
                   style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -957,7 +957,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                 autofocus: true,
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search_rounded),
-                  hintText: '搜索页面、功能或快捷键命令...',
+                  hintText: '搜索页面或命令...',
                 ),
                 onChanged: (v) => setState(() => _query = v),
                 onSubmitted: (_) {
@@ -981,7 +981,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                   ),
                   ActionChip(
                     avatar: const Icon(Icons.sync_rounded, size: 16),
-                    label: const Text('立即同步离线草稿'),
+                    label: const Text('立即同步'),
                     onPressed: widget.onFlushSync,
                   ),
                 ],

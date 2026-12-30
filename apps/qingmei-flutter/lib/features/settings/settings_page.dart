@@ -64,9 +64,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     if (!mounted) return;
     final summary = ref.read(syncSummaryProvider);
     if (summary.lastError != null && summary.lastError!.isNotEmpty) {
-      showQingMeiSnackBar(context, '同步遇到异常：${summary.lastError}', isError: true);
+      showQingMeiSnackBar(context, '同步失败：${summary.lastError}', isError: true);
     } else {
-      showQingMeiSnackBar(context, '离线草稿同步队列已刷新');
+      showQingMeiSnackBar(context, '同步完成');
     }
   }
 
@@ -88,36 +88,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<void> _confirmAndClearCache() async {
     final confirmed = await showAdaptiveDialogOrSheet<bool>(
       context: context,
-      title: '确认清理本地缓存',
-      builder: (ctx) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '此操作将清理本地缓存的题目快照与已下载讲义 PDF 临时文件，不会影响云端学习记录或未提交的离线答题草稿。',
-            style: Theme.of(ctx).textTheme.bodyMedium,
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: ctx.qmColors.warningContainer.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.info_outline_rounded, size: 18, color: ctx.qmColors.warning),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '清理后再次离线查法条或打开讲义时会自动重新同步下载。',
-                    style: TextStyle(fontSize: 12.5, color: ctx.qmColors.warning),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+      title: '清理缓存',
+      builder: (ctx) => Text(
+        '将清理本地题目缓存和已下载讲义，不影响云端记录和未同步草稿，需要时会重新下载。',
+        style: Theme.of(ctx).textTheme.bodyMedium,
       ),
       actionsBuilder: (ctx) => [
         OutlinedButton(
@@ -127,7 +101,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         FilledButton.icon(
           onPressed: () => Navigator.of(ctx).pop(true),
           icon: const Icon(Icons.cleaning_services_rounded, size: 18),
-          label: const Text('确认清理'),
+          label: const Text('清理'),
         ),
       ],
     );
@@ -141,20 +115,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         _cacheStats = updated;
         _clearingCache = false;
       });
-      showQingMeiSnackBar(context, '本地缓存已安全清理');
+      showQingMeiSnackBar(context, '缓存已清理');
     } catch (e) {
       if (!mounted) return;
       setState(() => _clearingCache = false);
-      showQingMeiSnackBar(context, '清理缓存失败：$e', isError: true);
+      showQingMeiSnackBar(context, '清理失败：$e', isError: true);
     }
   }
 
   Future<void> _confirmLogout() async {
     final confirmed = await showAdaptiveDialogOrSheet<bool>(
       context: context,
-      title: '退出当前账号',
+      title: '退出登录',
       builder: (ctx) => Text(
-        '退出后将清除本机登录令牌，未同步的离线草稿会保留在本地待重新登录后继续同步。确定要退出吗？',
+        '确定退出当前账号？未同步的本地草稿会保留。',
         style: Theme.of(ctx).textTheme.bodyMedium,
       ),
       actionsBuilder: (ctx) => [
@@ -177,7 +151,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     await ref.read(sessionProvider.notifier).logout();
     if (!mounted) return;
     setState(() => _loggingOut = false);
-    showQingMeiSnackBar(context, '已退出当前账号');
+    showQingMeiSnackBar(context, '已退出登录');
   }
 
   @override
@@ -206,17 +180,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  QingMeiPageHeader(
-                    title: '客户端设置',
-                    subtitle: '管理账号会话、明暗外观、5 套独立机考主题与本地离线缓存',
+                  const QingMeiPageHeader(
+                    title: '设置',
                     icon: Icons.tune_rounded,
                   ),
                   const SizedBox(height: 20),
 
                   // 1. Account & Session
-                  _SectionLabel(
+                  const _SectionLabel(
                     icon: Icons.account_circle_outlined,
-                    title: '账号与会话',
+                    title: '账号',
                   ),
                   const SizedBox(height: 10),
                   QingMeiSectionCard(
@@ -242,42 +215,39 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                         session.isAuthenticated
                                             ? (session.nickname?.isNotEmpty == true
                                                 ? session.nickname!
-                                                : '青梅学员')
-                                            : '未登录状态',
+                                                : '已登录用户')
+                                            : '未登录',
                                         style: Theme.of(context)
                                             .textTheme
                                             .titleMedium
                                             ?.copyWith(fontWeight: FontWeight.w700),
                                       ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: session.isAuthenticated
-                                              ? ext.successContainer
-                                              : ext.surfaceContainerHigh,
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: Text(
-                                          session.isAuthenticated ? '会话有效' : '游客模式',
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: session.isAuthenticated
-                                                ? ext.success
-                                                : cs.onSurfaceVariant,
+                                      if (session.isAuthenticated)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: ext.successContainer,
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            '已登录',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: ext.success,
+                                            ),
                                           ),
                                         ),
-                                      ),
                                     ],
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
                                     session.maskedPhone?.isNotEmpty == true
-                                        ? '绑定手机：${session.maskedPhone}'
-                                        : '登录后可同步课程、题库记录与离线草稿',
+                                        ? session.maskedPhone!
+                                        : '登录后同步学习记录',
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodySmall
@@ -319,7 +289,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                       maxWidth: isPhone ? 200 : 380,
                                     ),
                                     child: Text(
-                                      '设备标识：${session.deviceId?.isNotEmpty == true ? session.deviceId : '本机自动生成'}',
+                                      '设备 ID：${session.deviceId?.isNotEmpty == true ? session.deviceId : '--'}',
                                       overflow: TextOverflow.ellipsis,
                                       style: Theme.of(context)
                                           .textTheme
@@ -335,7 +305,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                         Clipboard.setData(
                                           ClipboardData(text: session.deviceId!),
                                         );
-                                        showQingMeiSnackBar(context, '已复制设备标识');
+                                        showQingMeiSnackBar(context, '已复制');
                                       },
                                       icon: const Icon(Icons.copy_rounded, size: 15),
                                     ),
@@ -360,7 +330,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                 FilledButton.icon(
                                   onPressed: () => context.go('/login'),
                                   icon: const Icon(Icons.login_rounded, size: 18),
-                                  label: const Text('立即登录'),
+                                  label: const Text('登录'),
                                 ),
                             ],
                           ),
@@ -372,9 +342,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   const SizedBox(height: 22),
 
                   // 2. Appearance & Light/Dark mode
-                  _SectionLabel(
+                  const _SectionLabel(
                     icon: Icons.palette_outlined,
-                    title: '外观与明暗模式',
+                    title: '外观',
                   ),
                   const SizedBox(height: 10),
                   QingMeiSectionCard(
@@ -383,21 +353,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Text(
-                          '全局明暗主题',
+                          '主题模式',
                           style: Theme.of(context)
                               .textTheme
                               .titleSmall
                               ?.copyWith(fontWeight: FontWeight.w700),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '适配 NotebookLM 纸质明暗观感，并自动同步 Android 与桌面端系统栏图标对比度',
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(color: cs.onSurfaceVariant),
-                        ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 12),
                         SegmentedButton<UiThemeMode>(
                           selected: {prefs.uiThemeMode},
                           showSelectedIcon: false,
@@ -410,12 +372,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             ButtonSegment<UiThemeMode>(
                               value: UiThemeMode.light,
                               icon: Icon(Icons.light_mode_rounded, size: 18),
-                              label: Text('浅色模式'),
+                              label: Text('浅色'),
                             ),
                             ButtonSegment<UiThemeMode>(
                               value: UiThemeMode.dark,
                               icon: Icon(Icons.dark_mode_rounded, size: 18),
-                              label: Text('深色模式'),
+                              label: Text('深色'),
                             ),
                           ],
                           onSelectionChanged: (set) {
@@ -429,8 +391,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
                           secondary: const Icon(Icons.view_sidebar_outlined),
-                          title: const Text('桌面端默认折叠左侧导航栏'),
-                          subtitle: const Text('折叠后保留紧凑图标轨道，释放更多阅读与刷题宽度'),
+                          title: const Text('折叠侧边栏'),
                           value: prefs.sidebarCollapsed,
                           onChanged: (_) => ref
                               .read(preferencesProvider.notifier)
@@ -443,9 +404,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   const SizedBox(height: 22),
 
                   // 3. Practice & CBT Preferences
-                  _SectionLabel(
+                  const _SectionLabel(
                     icon: Icons.school_outlined,
-                    title: '刷题与机考偏好',
+                    title: '刷题与机考',
                   ),
                   const SizedBox(height: 10),
                   QingMeiSectionCard(
@@ -459,24 +420,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           alignment: WrapAlignment.spaceBetween,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '默认考试方向',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleSmall
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                                Text(
-                                  '切换后立即同步题库、课程与资讯视图',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(color: cs.onSurfaceVariant),
-                                ),
-                              ],
+                            Text(
+                              '考试类型',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
                             ),
                             SegmentedButton<BusinessType>(
                               selected: {prefs.defaultBusinessType},
@@ -506,7 +455,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           children: [
                             Expanded(
                               child: Text(
-                                '题目与法条正文缩放：${(prefs.fontScale * 100).round()}%',
+                                '字体大小：${(prefs.fontScale * 100).round()}%',
                                 style: Theme.of(context)
                                     .textTheme
                                     .titleSmall
@@ -519,7 +468,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                   : () => ref
                                       .read(preferencesProvider.notifier)
                                       .setFontScale(1.0),
-                              child: const Text('恢复 100%'),
+                              child: const Text('重置'),
                             ),
                           ],
                         ),
@@ -541,7 +490,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             border: Border.all(color: ext.borderSubtle),
                           ),
                           child: Text(
-                            '预览示例：甲将自有房屋出租给乙，租赁期内甲欲出售该房屋，乙在同等条件下享有优先购买权。',
+                            '甲将自有房屋出租给乙，租赁期内甲欲出售该房屋，乙在同等条件下享有优先购买权。',
                             style: TextStyle(
                               fontSize: 14 * prefs.fontScale,
                               height: 1.6,
@@ -552,8 +501,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
                           secondary: const Icon(Icons.cloud_sync_outlined),
-                          title: const Text('作答自动离线同步'),
-                          subtitle: const Text('做题时自动写入本地 SQLite 并在网络恢复后后台同步'),
+                          title: const Text('自动同步答题记录'),
+                          subtitle: const Text('联网后自动上传本地草稿'),
                           value: prefs.autoSyncEnabled,
                           onChanged: (v) => ref
                               .read(preferencesProvider.notifier)
@@ -562,43 +511,28 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         const SizedBox(height: 12),
                         Divider(color: ext.borderSubtle),
                         const SizedBox(height: 14),
-                        Text(
-                          '官方 5 套机考配色主题',
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w700),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '机考主题',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              '独立于全局明暗模式',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: cs.onSurfaceVariant),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: cs.primaryContainer.withValues(alpha: 0.55),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(
-                                Icons.info_outline_rounded,
-                                size: 18,
-                                color: cs.onPrimaryContainer,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  '机考配色完全独立于上方全局明暗模式：即使全局处于深色或浅色模式，进入机考答题页仍会精准呈现您所选的考场配色方案。',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: cs.onPrimaryContainer,
-                                    height: 1.45,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 12),
                         LayoutBuilder(
                           builder: (context, constraints) {
                             final cols = constraints.maxWidth >= 700
@@ -633,9 +567,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   const SizedBox(height: 22),
 
                   // 4. Offline Sync Queue
-                  _SectionLabel(
+                  const _SectionLabel(
                     icon: Icons.sync_rounded,
-                    title: '离线同步队列',
+                    title: '同步队列',
                   ),
                   const SizedBox(height: 10),
                   QingMeiSectionCard(
@@ -703,7 +637,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                           ),
                                         )
                                       : const Icon(Icons.cloud_upload_outlined, size: 18),
-                                  label: Text(syncSummary.isSyncing ? '正在同步...' : '立即同步'),
+                                  label: Text(syncSummary.isSyncing ? '同步中...' : '立即同步'),
                                 ),
                               ],
                             ),
@@ -713,7 +647,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             syncSummary.lastError!.isNotEmpty) ...[
                           const SizedBox(height: 10),
                           Text(
-                            '最近同步异常：${syncSummary.lastError}',
+                            '同步失败：${syncSummary.lastError}',
                             style: TextStyle(fontSize: 12.5, color: cs.error),
                           ),
                         ],
@@ -738,7 +672,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                 const SizedBox(width: 10),
                                 const Expanded(
                                   child: Text(
-                                    '所有答题记录与离线草稿均已与云端保持一致',
+                                    '暂无待同步记录',
                                     style: TextStyle(fontSize: 13),
                                   ),
                                 ),
@@ -795,7 +729,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                         ),
                                         Chip(
                                           label: Text(
-                                            draft.isFinalSubmit ? '整卷交卷' : '单题暂存',
+                                            draft.isFinalSubmit ? '交卷' : '暂存',
                                             style: const TextStyle(fontSize: 11),
                                           ),
                                           visualDensity: VisualDensity.compact,
@@ -812,10 +746,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
                   const SizedBox(height: 22),
 
-                  // 5. Local SQLite & Ware Cache
-                  _SectionLabel(
+                  // 5. Local Cache
+                  const _SectionLabel(
                     icon: Icons.storage_rounded,
-                    title: '本地 SQLite 与讲义缓存',
+                    title: '本地缓存',
                   ),
                   const SizedBox(height: 10),
                   QingMeiSectionCard(
@@ -845,11 +779,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                         width: w,
                                         child: _CacheMetricTile(
                                           icon: Icons.gavel_rounded,
-                                          label: '电子法条库',
+                                          label: '法条',
                                           value: '${stats.statuteArticleCount} 条',
                                           sub: stats.statuteVersion?.isNotEmpty == true
-                                              ? '版本 ${stats.statuteVersion}'
-                                              : '尚未同步',
+                                              ? 'v${stats.statuteVersion}'
+                                              : '未同步',
                                         ),
                                       ),
                                       SizedBox(
@@ -858,7 +792,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                           icon: Icons.quiz_outlined,
                                           label: '缓存题目',
                                           value: '${stats.cachedQuestionCount} 道',
-                                          sub: '离线快速回看',
                                         ),
                                       ),
                                       SizedBox(
@@ -867,7 +800,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                           icon: Icons.picture_as_pdf_outlined,
                                           label: '讲义 PDF',
                                           value: '${stats.cachedWareCount} 份',
-                                          sub: '已缓存到本地',
                                         ),
                                       ),
                                       SizedBox(
@@ -876,7 +808,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                           icon: Icons.sd_storage_outlined,
                                           label: '占用空间',
                                           value: formatBytes(stats.dbSizeBytes),
-                                          sub: 'SQLite 与文件',
                                         ),
                                       ),
                                     ],
@@ -892,7 +823,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                   OutlinedButton.icon(
                                     onPressed: _loadCacheStats,
                                     icon: const Icon(Icons.refresh_rounded, size: 18),
-                                    label: const Text('刷新统计'),
+                                    label: const Text('刷新'),
                                   ),
                                   FilledButton.tonalIcon(
                                     onPressed: _clearingCache ? null : _confirmAndClearCache,
@@ -903,7 +834,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                             child: CircularProgressIndicator(strokeWidth: 2),
                                           )
                                         : const Icon(Icons.cleaning_services_rounded, size: 18),
-                                    label: Text(_clearingCache ? '正在清理...' : '清理缓存'),
+                                    label: Text(_clearingCache ? '清理中...' : '清理缓存'),
                                   ),
                                 ],
                               ),
@@ -1132,13 +1063,13 @@ class _CacheMetricTile extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.value,
-    required this.sub,
+    this.sub,
   });
 
   final IconData icon;
   final String label;
   final String value;
-  final String sub;
+  final String? sub;
 
   @override
   Widget build(BuildContext context) {
@@ -1178,13 +1109,15 @@ class _CacheMetricTile extends StatelessWidget {
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
           ),
-          const SizedBox(height: 2),
-          Text(
-            sub,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-          ),
+          if (sub != null && sub!.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              sub!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+            ),
+          ],
         ],
       ),
     );

@@ -96,7 +96,7 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
                   constraints: const BoxConstraints(maxWidth: 980),
                   child: QingMeiPageHeader(
                     title: '观看历史',
-                    subtitle: '共记录 $_total 条听课足迹 · 自动记忆上次播放断点',
+                    subtitle: _total > 0 ? '共 $_total 条' : null,
                     icon: Icons.history_rounded,
                     actions: [
                       OutlinedButton.icon(
@@ -105,7 +105,7 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
                         label: const Text('全部课程'),
                       ),
                       IconButton.outlined(
-                        tooltip: '刷新观看历史',
+                        tooltip: '刷新',
                         onPressed: _loading ? null : () => _loadHistory(reset: true),
                         icon: const Icon(Icons.refresh_rounded, size: 19),
                       ),
@@ -118,7 +118,7 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载观看历史...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null && _items.isEmpty)
             SliverFillRemaining(
@@ -134,11 +134,10 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
               child: QingMeiEmptyView(
                 icon: Icons.history_toggle_off_rounded,
                 title: '暂无观看记录',
-                subtitle: '前往“我的课程”开始学习任意课时，系统会自动记录您的播放进度。',
                 action: FilledButton.tonalIcon(
                   onPressed: () => context.go('/courses'),
                   icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
-                  label: const Text('去逛逛课程'),
+                  label: const Text('查看课程'),
                 ),
               ),
             )
@@ -175,7 +174,7 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
                                         child: CircularProgressIndicator(strokeWidth: 2),
                                       )
                                     : const Icon(Icons.expand_more_rounded, size: 19),
-                                label: Text(_loadingMore ? '正在加载更多...' : '加载更多'),
+                                label: Text(_loadingMore ? '加载中...' : '加载更多'),
                               ),
                             ),
                           ),
@@ -291,7 +290,7 @@ class _WatchHistoryCard extends StatelessWidget {
             Icon(Icons.play_arrow_rounded, size: 15, color: cs.primary),
             const SizedBox(width: 4),
             Text(
-              '断点 ${formatDurationSecs(item.lastPlayPosition)} / ${formatDurationSecs(item.durationSecs)}',
+              '已看 ${formatDurationSecs(item.lastPlayPosition)} / ${formatDurationSecs(item.durationSecs)}',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: cs.onSurface,
                     fontWeight: FontWeight.w600,
@@ -328,7 +327,7 @@ class _WatchHistoryCard extends StatelessWidget {
           child: FilledButton.tonalIcon(
             onPressed: onResume,
             icon: const Icon(Icons.play_circle_filled_rounded, size: 18),
-            label: const Text('断点续播'),
+            label: const Text('继续播放'),
             style: FilledButton.styleFrom(
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),

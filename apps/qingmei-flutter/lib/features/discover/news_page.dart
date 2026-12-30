@@ -129,7 +129,7 @@ class _NewsPageState extends ConsumerState<NewsPage> {
         }
       });
       if (!reset) {
-        showQingMeiSnackBar(context, '加载更多资讯失败：$e', isError: true);
+        showQingMeiSnackBar(context, '加载失败：$e', isError: true);
       }
     }
   }
@@ -261,9 +261,8 @@ class _NewsPageState extends ConsumerState<NewsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  QingMeiPageHeader(
+                  const QingMeiPageHeader(
                     title: '备考资讯',
-                    subtitle: '${biz.displayName}考纲动态、报名公告与新法速递',
                     icon: Icons.newspaper_rounded,
                   ),
                   if (_hotNews.isNotEmpty) ...[
@@ -376,7 +375,7 @@ class _NewsPageState extends ConsumerState<NewsPage> {
                     child: Row(
                       children: [
                         ChoiceChip(
-                          label: const Text('全部资讯'),
+                          label: const Text('全部'),
                           selected: _selectedCategoryId == null,
                           onSelected: (_) {
                             if (_selectedCategoryId != null) {
@@ -442,7 +441,7 @@ class _NewsPageState extends ConsumerState<NewsPage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载备考资讯...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null)
             SliverFillRemaining(
@@ -457,10 +456,7 @@ class _NewsPageState extends ConsumerState<NewsPage> {
               hasScrollBody: false,
               child: QingMeiEmptyView(
                 icon: Icons.newspaper_outlined,
-                title: '暂无相关备考资讯',
-                subtitle: (_selectedCategoryId != null || _selectedTag != null)
-                    ? '当前筛选条件下暂无文章，可清除标签或切换分类。'
-                    : '最新考试公告与备考资讯将在此实时同步。',
+                title: '暂无资讯',
                 action: (_selectedCategoryId != null || _selectedTag != null)
                     ? OutlinedButton.icon(
                         onPressed: () {
@@ -499,7 +495,7 @@ class _NewsPageState extends ConsumerState<NewsPage> {
                                       strokeWidth: 2),
                                 )
                               : const Icon(Icons.expand_more_rounded),
-                          label: Text(_loadingMore ? '正在加载...' : '加载更多资讯'),
+                          label: Text(_loadingMore ? '加载中...' : '加载更多'),
                         ),
                       ),
                     );
@@ -523,12 +519,11 @@ class _NewsPageState extends ConsumerState<NewsPage> {
     if (_selectedNewsId == null) {
       return const QingMeiEmptyView(
         icon: Icons.article_outlined,
-        title: '选择一篇备考资讯阅读',
-        subtitle: '点击左侧列表或热门资讯卡片，在此处原生排版阅读全文。',
+        title: '选择一篇资讯',
       );
     }
     if (_loadingDetail) {
-      return const QingMeiLoadingView(message: '正在加载资讯全文...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_detailError != null) {
       return QingMeiErrorView(
@@ -874,7 +869,7 @@ class _NewsArticleBody extends StatelessWidget {
               RichHtmlView(
                 html: detail.contentHtml.trim().isNotEmpty
                     ? detail.contentHtml
-                    : (summary.summary ?? '<p>暂无正文内容</p>'),
+                    : (summary.summary ?? '<p>暂无正文</p>'),
                 fontSize: 15.5 * fontScale,
                 lineHeight: 1.75,
               ),
@@ -966,7 +961,7 @@ class _NewsDetailSheetState extends ConsumerState<_NewsDetailSheet> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '备考资讯详情',
+                  '资讯详情',
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
@@ -983,7 +978,7 @@ class _NewsDetailSheetState extends ConsumerState<_NewsDetailSheet> {
         const Divider(height: 1),
         Expanded(
           child: _loading
-              ? const QingMeiLoadingView(message: '正在加载资讯全文...')
+              ? const QingMeiLoadingView(message: '加载中...')
               : _error != null
                   ? QingMeiErrorView(error: _error!, onRetry: _load)
                   : _detail == null

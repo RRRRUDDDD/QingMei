@@ -49,7 +49,7 @@ class _QingMeiAppState extends ConsumerState<QingMeiApp> {
     final prefs = ref.watch(preferencesProvider);
 
     return MaterialApp.router(
-      title: 'QingMei 青梅',
+      title: '青梅',
       debugShowCheckedModeBanner: false,
       theme: QingMeiTheme.light(),
       darkTheme: QingMeiTheme.dark(),

@@ -25,7 +25,7 @@ Future<void> main() async {
     try {
       final window = WindowManager.instance.getCurrent();
       if (window != null) {
-        window.title = 'QingMei（青梅）';
+        window.title = '青梅';
         window.titleBarStyle = TitleBarStyle.hidden;
         window.setSize(const Size(1280, 840).toNative(), false);
         window.minimumSize = const Size(360, 640).toNative();

@@ -176,13 +176,12 @@ class _SchedulePageState extends ConsumerState<SchedulePage> {
         children: [
           QingMeiPageHeader(
             title: '课程表',
-            subtitle: '按周或月视图统筹直播与录播学习计划，点击日程卡片一键进入听课',
             icon: Icons.calendar_month_rounded,
             actions: [
               OutlinedButton.icon(
                 onPressed: _jumpToToday,
                 icon: const Icon(Icons.today_rounded, size: 17),
-                label: const Text('回到今天'),
+                label: const Text('今天'),
               ),
               SegmentedButton<ScheduleViewMode>(
                 selected: {_viewMode},
@@ -190,11 +189,11 @@ class _SchedulePageState extends ConsumerState<SchedulePage> {
                 segments: const [
                   ButtonSegment(
                     value: ScheduleViewMode.week,
-                    label: Text('周视图'),
+                    label: Text('周'),
                   ),
                   ButtonSegment(
                     value: ScheduleViewMode.month,
-                    label: Text('月视图'),
+                    label: Text('月'),
                   ),
                 ],
                 onSelectionChanged: (set) {
@@ -471,7 +470,7 @@ class _SchedulePageState extends ConsumerState<SchedulePage> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '$iso 课表安排',
+                  iso,
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                         fontFeatures: const [FontFeature.tabularFigures()],
@@ -506,8 +505,7 @@ class _SchedulePageState extends ConsumerState<SchedulePage> {
               padding: EdgeInsets.symmetric(vertical: 16),
               child: QingMeiEmptyView(
                 icon: Icons.event_available_rounded,
-                title: '当日暂无排课',
-                subtitle: '可以选择其他带圆点标记的日期查看课表，或前往题库刷题巩固。',
+                title: '当日无排课',
               ),
             )
           else

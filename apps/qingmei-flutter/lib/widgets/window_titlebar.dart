@@ -159,7 +159,7 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
               onPressed: _minimize,
             ),
             _WindowCaptionButton(
-              tooltip: _isMaximized ? '还原窗口' : '最大化',
+              tooltip: _isMaximized ? '还原' : '最大化',
               icon: _isMaximized
                   ? Icons.filter_none_rounded
                   : Icons.crop_square_rounded,

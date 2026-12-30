@@ -26,7 +26,7 @@ void showQingMeiSnackBar(BuildContext context, String message, {bool isError = f
 }
 
 class QingMeiLoadingView extends StatelessWidget {
-  const QingMeiLoadingView({super.key, this.message = '正在加载数据...'});
+  const QingMeiLoadingView({super.key, this.message = '加载中...'});
   final String message;
 
   @override
@@ -182,7 +182,7 @@ class QingMeiErrorView extends StatelessWidget {
 
     return QingMeiEmptyView(
       icon: isSessionExpired ? Icons.lock_outline_rounded : Icons.wifi_off_rounded,
-      title: isSessionExpired ? '当前需要登录账号' : '数据加载失败',
+      title: isSessionExpired ? '请先登录' : '加载失败',
       subtitle: message,
       action: Wrap(
         spacing: 10,
@@ -206,7 +206,7 @@ class QingMeiErrorView extends StatelessWidget {
                 context.go(target);
               },
               icon: const Icon(Icons.login_rounded, size: 18),
-              label: const Text('前往登录'),
+              label: const Text('登录'),
             ),
           if (onRetry != null)
             OutlinedButton.icon(

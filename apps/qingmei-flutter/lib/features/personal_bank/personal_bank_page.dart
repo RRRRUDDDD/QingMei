@@ -156,7 +156,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
       if (openSheetOnPhone) {
         showQingMeiSnackBar(
           context,
-          e is ApiErrorDto ? e.message : '加载题目列表失败：$e',
+          e is ApiErrorDto ? e.message : '加载失败：$e',
           isError: true,
         );
       }
@@ -202,14 +202,14 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
           .read(preferencesProvider.notifier)
           .update(prefs.copyWith(wrongRemovalRule: rule));
       if (mounted) {
-        showQingMeiSnackBar(context, '错题移除规则已更新：${rule.label}');
+        showQingMeiSnackBar(context, '已更新：${rule.label}');
       }
     } catch (e) {
       if (!mounted) return;
       setState(() => _wrongRule = prev);
       showQingMeiSnackBar(
         context,
-        e is ApiErrorDto ? e.message : '设置移除规则失败：$e',
+        e is ApiErrorDto ? e.message : '设置失败：$e',
         isError: true,
       );
     }
@@ -251,12 +251,12 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
               item,
         ];
       });
-      showQingMeiSnackBar(context, next ? '已加入收藏夹' : '已取消收藏');
+      showQingMeiSnackBar(context, next ? '已收藏' : '已取消收藏');
     } catch (e) {
       if (mounted) {
         showQingMeiSnackBar(
           context,
-          e is ApiErrorDto ? e.message : '收藏操作失败：$e',
+          e is ApiErrorDto ? e.message : '收藏失败：$e',
           isError: true,
         );
       }
@@ -268,7 +268,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
     bool saving = false;
     await showAdaptiveDialogOrSheet<void>(
       context: context,
-      title: '编辑题目笔记',
+      title: '编辑笔记',
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
@@ -281,7 +281,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                   minLines: 4,
                   maxLines: 8,
                   decoration: const InputDecoration(
-                    hintText: '输入题目复盘笔记、关键词或记忆口诀...',
+                    hintText: '写下笔记...',
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -342,14 +342,14 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                                 }
                                 if (ctx.mounted) Navigator.of(ctx).pop();
                                 if (mounted) {
-                                  showQingMeiSnackBar(context, '题目笔记已更新');
+                                  showQingMeiSnackBar(context, '笔记已保存');
                                 }
                               } catch (e) {
                                 setModalState(() => saving = false);
                                 if (mounted) {
                                   showQingMeiSnackBar(
                                     context,
-                                    e is ApiErrorDto ? e.message : '保存笔记失败：$e',
+                                    e is ApiErrorDto ? e.message : '保存失败：$e',
                                     isError: true,
                                   );
                                 }
@@ -370,7 +370,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
 
   Future<void> _exportCurrentGroup() async {
     if (_detailQuestions.isEmpty) {
-      showQingMeiSnackBar(context, '请先选择一个包含题目的分组再导出', isError: true);
+      showQingMeiSnackBar(context, '当前分组暂无题目可导出', isError: true);
       return;
     }
 
@@ -380,7 +380,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
 
     final confirmed = await showAdaptiveDialogOrSheet<bool>(
       context: context,
-      title: '本地导出错题 / 笔记',
+      title: '导出题目',
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
@@ -389,20 +389,20 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '将导出「${_selectedGroup?.name ?? "当前分组"}」下的 ${_detailQuestions.length} 道题目。',
+                  '导出「${_selectedGroup?.name ?? "当前分组"}」，共 ${_detailQuestions.length} 题',
                 ),
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   children: [
                     ChoiceChip(
-                      label: const Text('Markdown (.md)'),
+                      label: const Text('Markdown'),
                       selected: format == ExportFormat.markdown,
                       onSelected: (_) =>
                           setModalState(() => format = ExportFormat.markdown),
                     ),
                     ChoiceChip(
-                      label: const Text('HTML 网页 (.html)'),
+                      label: const Text('HTML'),
                       selected: format == ExportFormat.html,
                       onSelected: (_) =>
                           setModalState(() => format = ExportFormat.html),
@@ -412,13 +412,13 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                 const SizedBox(height: 8),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('包含答案与详细解析'),
+                  title: const Text('包含答案与解析'),
                   value: includeAnalysis,
                   onChanged: (v) => setModalState(() => includeAnalysis = v),
                 ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('包含个人题目笔记'),
+                  title: const Text('包含笔记'),
                   value: includeNotes,
                   onChanged: (v) => setModalState(() => includeNotes = v),
                 ),
@@ -435,7 +435,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
         FilledButton.icon(
           onPressed: () => Navigator.of(ctx).pop(true),
           icon: const Icon(Icons.download_rounded, size: 18),
-          label: const Text('生成并保存/分享'),
+          label: const Text('导出'),
         ),
       ],
     );
@@ -464,7 +464,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
       setState(() => _exporting = false);
       showQingMeiSnackBar(
         context,
-        '已导出 ${result.exportedCount} 题至：${outFile.path}',
+        '已导出 ${result.exportedCount} 题：${outFile.path}',
       );
 
       try {
@@ -546,10 +546,10 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           QingMeiPageHeader(
-            title: '个人题库与错题本',
+            title: '错题本',
             subtitle: _stats != null
                 ? '错题 ${_stats!.wrongCount} · 收藏 ${_stats!.favoriteCount} · 笔记 ${_stats!.noteCount} · 正确率 ${_stats!.accuracyRate.toStringAsFixed(1)}%'
-                : '集中复盘错题、收藏夹、题目笔记与练习记录',
+                : null,
             icon: Icons.folder_special_rounded,
             actions: [
               if (_activeTab != 3)
@@ -564,7 +564,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.download_rounded, size: 17),
-                  label: const Text('导出 MD / HTML'),
+                  label: const Text('导出'),
                 ),
               IconButton.outlined(
                 tooltip: '刷新',
@@ -593,12 +593,12 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                 ButtonSegment(
                   value: 2,
                   icon: Icon(Icons.edit_note_rounded, size: 17),
-                  label: Text('题库笔记'),
+                  label: Text('笔记'),
                 ),
                 ButtonSegment(
                   value: 3,
                   icon: Icon(Icons.history_rounded, size: 17),
-                  label: Text('做题历史'),
+                  label: Text('做题记录'),
                 ),
               ],
               selected: {_activeTab},
@@ -623,7 +623,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 ChoiceChip(
-                  label: const Text('按知识点分组'),
+                  label: const Text('按知识点'),
                   selected: _groupMode == PersonalBankGroupMode.byKnowledgePoint,
                   onSelected: (_) {
                     if (_groupMode != PersonalBankGroupMode.byKnowledgePoint) {
@@ -635,7 +635,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                   },
                 ),
                 ChoiceChip(
-                  label: const Text('按试卷分组'),
+                  label: const Text('按试卷'),
                   selected: _groupMode == PersonalBankGroupMode.byPaper,
                   onSelected: (_) {
                     if (_groupMode != PersonalBankGroupMode.byPaper) {
@@ -646,7 +646,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                 ),
                 if (_activeTab == 0)
                   PopupMenuButton<WrongRemovalRule>(
-                    tooltip: '自动移除错题规则',
+                    tooltip: '错题移出规则',
                     onSelected: _updateWrongRemovalRule,
                     itemBuilder: (ctx) => [
                       for (final rule in WrongRemovalRule.values)
@@ -733,7 +733,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
     QingMeiColors ext,
   ) {
     if (_loadingGroups) {
-      return const QingMeiLoadingView(message: '正在加载题库分组...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_groupsError != null) {
       return QingMeiErrorView(
@@ -742,10 +742,14 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
       );
     }
     if (_groups.isEmpty) {
-      return const QingMeiEmptyView(
+      final emptyTitle = switch (_activeTab) {
+        0 => '暂无错题',
+        1 => '暂无收藏',
+        _ => '暂无笔记',
+      };
+      return QingMeiEmptyView(
         icon: Icons.inbox_rounded,
-        title: '当前栏目暂无记录',
-        subtitle: '刷题时标记错题、收藏题目或记录笔记后将自动归档到这里',
+        title: emptyTitle,
       );
     }
 
@@ -787,10 +791,9 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
           ? const QingMeiEmptyView(
               icon: Icons.touch_app_rounded,
               title: '选择左侧分组查看题目',
-              subtitle: '支持复盘解析、切换收藏、编辑笔记以及本地导出',
             )
           : _loadingDetail
-              ? const QingMeiLoadingView(message: '正在加载分组题目...')
+              ? const QingMeiLoadingView(message: '加载中...')
               : _detailError != null
                   ? QingMeiErrorView(
                       error: _detailError!,
@@ -860,7 +863,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
 
   Widget _buildHistoryView(ColorScheme cs, QingMeiColors ext) {
     if (_loadingHistory) {
-      return const QingMeiLoadingView(message: '正在加载做题历史...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_historyError != null) {
       return QingMeiErrorView(
@@ -871,8 +874,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
     if (_historyItems.isEmpty) {
       return const QingMeiEmptyView(
         icon: Icons.history_rounded,
-        title: '暂无做题历史',
-        subtitle: '完成任意一次考点刷题或真题模考后都会记录于此',
+        title: '暂无做题记录',
       );
     }
 
@@ -1162,7 +1164,7 @@ class _QuestionDetailCard extends StatelessWidget {
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(bottom: 8),
               title: Text(
-                '查看题目解析',
+                '查看解析',
                 style: Theme.of(context).textTheme.labelLarge?.copyWith(
                       color: cs.primary,
                       fontWeight: FontWeight.w700,
@@ -1187,7 +1189,7 @@ class _QuestionDetailCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '个人笔记',
+                    '笔记',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           fontWeight: FontWeight.w700,
                           color: cs.primary,

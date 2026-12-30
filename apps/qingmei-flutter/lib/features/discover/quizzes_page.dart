@@ -109,7 +109,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
         }
       });
       if (!reset) {
-        showQingMeiSnackBar(context, '加载更多测试失败：$e', isError: true);
+        showQingMeiSnackBar(context, '加载失败：$e', isError: true);
       }
     }
   }
@@ -157,9 +157,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                 children: [
                   QingMeiPageHeader(
                     title: '学习效果测试',
-                    subtitle: _total > 0
-                        ? '${biz.displayName}阶段测验与模考检验，共 $_total 场测试'
-                        : '${biz.displayName}随堂测试、分科测试、模考大赛与每日打卡',
+                    subtitle: _total > 0 ? '共 $_total 场' : null,
                     icon: Icons.fact_check_rounded,
                     actions: [
                       OutlinedButton.icon(
@@ -235,7 +233,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
           if (_loading)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: QingMeiLoadingView(message: '正在加载测试列表...'),
+              child: QingMeiLoadingView(message: '加载中...'),
             )
           else if (_error != null)
             SliverFillRemaining(
@@ -250,10 +248,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
               hasScrollBody: false,
               child: QingMeiEmptyView(
                 icon: Icons.fact_check_outlined,
-                title: '暂无${_category.label}安排',
-                subtitle: _selectedSkuId != null
-                    ? '当前班次下暂无测试，可切换回“全部班次”或查看其他测试类型。'
-                    : '该分类下暂时没有可参与的测验，切换其他标签试试看。',
+                title: '暂无${_category.label}',
                 action: _selectedSkuId != null
                     ? OutlinedButton.icon(
                         onPressed: () {
@@ -261,7 +256,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                           _loadQuizzes(biz, reset: true);
                         },
                         icon: const Icon(Icons.clear_all_rounded, size: 18),
-                        label: const Text('查看全部班次'),
+                        label: const Text('全部班次'),
                       )
                     : null,
               ),
@@ -289,7 +284,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                                       strokeWidth: 2),
                                 )
                               : const Icon(Icons.expand_more_rounded),
-                          label: Text(_loadingMore ? '正在加载...' : '加载更多测试'),
+                          label: Text(_loadingMore ? '加载中...' : '加载更多'),
                         ),
                       ),
                     );
@@ -464,7 +459,7 @@ class _QuizItemCard extends StatelessWidget {
                 const SizedBox(width: 5),
                 Expanded(
                   child: Text(
-                    '测试时间：$timeWindow',
+                    timeWindow,
                     style: TextStyle(
                       fontSize: 12.5,
                       color: cs.onSurfaceVariant,
@@ -482,8 +477,8 @@ class _QuizItemCard extends StatelessWidget {
               const SizedBox(width: 5),
               Text(
                 item.questionCount > 0
-                    ? '已完成 ${item.doneCount} / ${item.questionCount} 题'
-                    : '题量：${item.questionCount} 题',
+                    ? '已做 ${item.doneCount}/${item.questionCount} 题'
+                    : '共 ${item.questionCount} 题',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
@@ -536,7 +531,7 @@ class _QuizItemCard extends StatelessWidget {
                           size: 15, color: cs.primary),
                       const SizedBox(width: 4),
                       Text(
-                        '支持打卡记录',
+                        '可打卡',
                         style: TextStyle(
                           fontSize: 12,
                           color: cs.onSurfaceVariant,

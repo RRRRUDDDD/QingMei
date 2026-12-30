@@ -41,9 +41,9 @@ enum UiThemeMode {
       case UiThemeMode.system:
         return '跟随系统';
       case UiThemeMode.light:
-        return '浅色模式';
+        return '浅色';
       case UiThemeMode.dark:
-        return '深色模式';
+        return '深色';
     }
   }
 }
