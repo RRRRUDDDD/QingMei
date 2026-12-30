@@ -1,7 +1,5 @@
 //! Section 9: Local Preferences & Offline Cache IPC commands (4 commands).
 
-use std::time::Duration;
-
 use tauri::State;
 use zhuma_core::ZhumaResult;
 use zhuma_shared::{ApiErrorDto, CacheStats, ClientPreferences};
@@ -34,10 +32,7 @@ pub(crate) fn clear_local_cache(state: &AppState) -> ZhumaResult<CacheStats> {
         let _ = std::fs::remove_dir_all(&wares_dir);
     }
 
-    let conn = rusqlite::Connection::open(&state.db_path)?;
-    let _ = conn.busy_timeout(Duration::from_secs(5));
-    conn.execute_batch("DELETE FROM cached_entities; DELETE FROM cached_wares;")?;
-
+    state.db.clear_cache()?;
     compute_cache_stats(state)
 }
 

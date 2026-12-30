@@ -62,15 +62,6 @@ fn ware_cache_path(state: &AppState, ware: &LessonWareItem) -> PathBuf {
     state.wares_dir().join(format!("{safe_id}.{ext}"))
 }
 
-fn flatten_lessons(chapters: Vec<CourseChapterNode>) -> Vec<CourseLessonNode> {
-    let mut out = Vec::new();
-    for ch in chapters {
-        out.extend(ch.lessons);
-        out.extend(flatten_lessons(ch.children));
-    }
-    out
-}
-
 #[tauri::command(rename_all = "snake_case")]
 pub async fn course_my_list(
     state: State<'_, AppState>,
@@ -140,13 +131,12 @@ pub async fn course_sub_videos(
     package_id: String,
     lesson_id: String,
 ) -> Result<Vec<CourseLessonNode>, ApiErrorDto> {
-    let tree = state
+    state
         .client
         .courses()
-        .video_tree(&package_id, Some(&lesson_id))
+        .sub_videos(&package_id, &lesson_id)
         .await
-        .map_err(ApiErrorDto::from)?;
-    Ok(flatten_lessons(tree))
+        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -157,11 +147,15 @@ pub async fn course_lesson_play_info(
     sku_id: Option<String>,
     is_sub_video: bool,
 ) -> Result<LessonPlayInfo, ApiErrorDto> {
-    let _ = (product_id, sku_id, is_sub_video);
     state
         .client
         .courses()
-        .lesson_play_info(&lesson_id)
+        .lesson_play_info_full(
+            &lesson_id,
+            product_id.as_deref(),
+            sku_id.as_deref(),
+            is_sub_video,
+        )
         .await
         .map_err(Into::into)
 }
@@ -339,11 +333,10 @@ pub async fn course_play_rank(
     spec_id: Option<String>,
     period: RankPeriod,
 ) -> Result<CourseDurationRankBoard, ApiErrorDto> {
-    let _ = (course_id, spec_id);
     state
         .client
         .courses()
-        .duration_rank(period)
+        .duration_rank_for_course(&course_id, spec_id.as_deref(), period)
         .await
         .map_err(Into::into)
 }

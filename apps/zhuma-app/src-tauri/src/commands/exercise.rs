@@ -5,7 +5,7 @@ use zhuma_core::ZhumaError;
 use zhuma_shared::{
     AiSubjectiveScoreRequest, AiSubjectiveScoreResult, ApiErrorDto, BusinessType, ExercisePaper,
     OfflineDraftItem, PracticeReport, PracticeSettings, SaveAnswerRequest, SubmitPracticeRequest,
-    SyncQueueSummary, SyncState,
+    SyncQueueSummary,
 };
 
 use crate::state::AppState;
@@ -50,26 +50,11 @@ pub async fn exercise_save_answer(
     state: State<'_, AppState>,
     request: SaveAnswerRequest,
 ) -> Result<SyncQueueSummary, ApiErrorDto> {
-    let draft_id = state
+    let summary = state
         .sync_engine
-        .enqueue_answer_draft(&request)
+        .save_answer_with_fallback(&request)
+        .await
         .map_err(ApiErrorDto::from)?;
-
-    match state.client.exercise().save_answer(&request).await {
-        Ok(()) => {
-            let _ = state.db.mark_draft_state(draft_id, SyncState::Synced, None);
-        }
-        Err(err) => {
-            // Keep locally queued as Pending for background replay without dropping the draft.
-            tracing::debug!(
-                draft_id,
-                error = %err,
-                "online save_answer deferred to offline sync queue"
-            );
-        }
-    }
-
-    let summary = state.sync_engine.summary().map_err(ApiErrorDto::from)?;
     let _ = app.emit(SYNC_STATUS_CHANGED_EVENT, &summary);
     Ok(summary)
 }
@@ -80,32 +65,23 @@ pub async fn exercise_submit_paper(
     state: State<'_, AppState>,
     request: SubmitPracticeRequest,
 ) -> Result<PracticeReport, ApiErrorDto> {
-    match state.client.exercise().submit_practice(&request).await {
-        Ok(report) => Ok(report),
-        Err(ZhumaError::Network(net_err)) => {
-            if let Ok(payload) = serde_json::to_string(&request) {
-                let draft = OfflineDraftItem {
-                    id: 0,
-                    paper_id: request.paper_id.clone(),
-                    question_id: "__final_submit__".into(),
-                    question_type: None,
-                    answer_payload: payload,
-                    elapsed_ms: (request.elapsed_secs as i64).saturating_mul(1000),
-                    is_final_submit: true,
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    sync_state: SyncState::Pending,
-                    retry_count: 0,
-                    last_error: Some(net_err.to_string()),
-                };
-                if state.db.upsert_offline_draft(&draft).is_ok() {
-                    if let Ok(summary) = state.sync_engine.summary() {
-                        let _ = app.emit(SYNC_STATUS_CHANGED_EVENT, &summary);
-                    }
-                }
-            }
-            Err(ZhumaError::Network(net_err).into())
-        }
-        Err(err) => Err(err.into()),
+    let maybe_report = state
+        .sync_engine
+        .submit_paper_with_fallback(&request)
+        .await
+        .map_err(ApiErrorDto::from)?;
+
+    if let Ok(summary) = state.sync_engine.summary() {
+        let _ = app.emit(SYNC_STATUS_CHANGED_EVENT, &summary);
+    }
+
+    match maybe_report {
+        Some(report) => Ok(report),
+        None => Err(ApiErrorDto {
+            code: "OFFLINE_QUEUED".into(),
+            message: "当前处于离线状态，交卷请求已安全暂存本地队列，联网后将自动回放提交。".into(),
+            ..ApiErrorDto::default()
+        }),
     }
 }
 
@@ -154,7 +130,7 @@ pub async fn sync_flush_now(
 ) -> Result<SyncQueueSummary, ApiErrorDto> {
     let summary = state
         .sync_engine
-        .flush_pending()
+        .flush_pending_now()
         .await
         .map_err(ApiErrorDto::from)?;
     let _ = app.emit(SYNC_STATUS_CHANGED_EVENT, &summary);

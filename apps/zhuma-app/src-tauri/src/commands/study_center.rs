@@ -66,21 +66,12 @@ pub async fn study_schedule_cards(
     state: State<'_, AppState>,
     date: String,
 ) -> Result<ScheduleDayCard, ApiErrorDto> {
-    let cards = state
+    state
         .client
         .study_center()
-        .schedule(ScheduleViewMode::Week, &date)
+        .schedule_day_card(&date)
         .await
-        .map_err(ApiErrorDto::from)?;
-
-    let matched = cards
-        .into_iter()
-        .find(|card| card.date == date)
-        .unwrap_or_else(|| ScheduleDayCard {
-            date,
-            ..ScheduleDayCard::default()
-        });
-    Ok(matched)
+        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]

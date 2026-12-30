@@ -30,11 +30,10 @@ pub async fn pb_list_by_knowledge(
     section: PersonalBankSection,
     mode: PersonalBankGroupMode,
 ) -> Result<Vec<PersonalBankGroupNode>, ApiErrorDto> {
-    let _ = section;
     state
         .client
         .personal_bank()
-        .wrong_groups(business_type, mode)
+        .section_groups(business_type, section, mode)
         .await
         .map_err(Into::into)
 }
@@ -48,11 +47,10 @@ pub async fn pb_detail_by_knowledge(
     page_num: u32,
     page_size: u32,
 ) -> Result<PageResult<QuestionItem>, ApiErrorDto> {
-    let _ = section;
     state
         .client
         .personal_bank()
-        .group_questions(business_type, &group_id, page_num, page_size)
+        .section_group_questions(business_type, section, &group_id, page_num, page_size)
         .await
         .map_err(Into::into)
 }
