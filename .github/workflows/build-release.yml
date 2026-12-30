@@ -1,0 +1,189 @@
+name: QingMei Build & Release (Windows + Android)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-test:
+    name: Rust Workspace Tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95'
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run cargo test --workspace
+        run: cargo test --workspace
+
+  build-windows:
+    name: Build Windows x64 (Rust FFI + Flutter)
+    runs-on: windows-latest
+    needs: [rust-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95'
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup NuGet (required by webview_windows)
+        uses: nuget/setup-nuget@v2
+
+      - name: Setup Flutter Stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Rust FFI library (qingmei_ffi.dll)
+        shell: pwsh
+        run: |
+          cargo build -p qingmei-ffi --release
+          New-Item -ItemType Directory -Force apps/qingmei-flutter/windows/native | Out-Null
+          Copy-Item -Force target/release/qingmei_ffi.dll apps/qingmei-flutter/windows/native/qingmei_ffi.dll
+
+      - name: Analyze, test & build Flutter Windows app
+        shell: pwsh
+        working-directory: apps/qingmei-flutter
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build windows --release
+
+      - name: Verify & archive Windows release bundle
+        shell: pwsh
+        run: |
+          $releaseDir = "apps/qingmei-flutter/build/windows/x64/runner/Release"
+          if (-not (Test-Path "$releaseDir/qingmei.exe")) { throw "qingmei.exe missing" }
+          if (-not (Test-Path "$releaseDir/qingmei_ffi.dll")) { throw "qingmei_ffi.dll missing" }
+          Compress-Archive -Path "$releaseDir/*" -DestinationPath "QingMei-Windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QingMei-Windows-x64
+          path: QingMei-Windows-x64.zip
+          retention-days: 30
+
+  build-android:
+    name: Build Android arm64 APK (Rust FFI + Flutter)
+    runs-on: ubuntu-latest
+    needs: [rust-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (with aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95'
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK & detect NDK
+        id: android-ndk
+        shell: bash
+        run: |
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_ROOT" ] || [ ! -d "$NDK_ROOT" ]; then
+            NDK_ROOT="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          NDK_VERSION="$(basename "$NDK_ROOT")"
+          echo "Using NDK: $NDK_ROOT (version=$NDK_VERSION)"
+          echo "ndk_root=$NDK_ROOT" >> "$GITHUB_OUTPUT"
+          echo "ANDROID_NDK_HOME=$NDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_VERSION=$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build Rust Android arm64 FFI library (libqingmei_ffi.so)
+        shell: bash
+        run: |
+          NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android24-clang"
+          export CXX_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android24-clang++"
+          export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
+          export RANLIB_aarch64_linux_android="${NDK_BIN}/llvm-ranlib"
+
+          cargo build -p qingmei-ffi --target aarch64-linux-android --release
+          mkdir -p apps/qingmei-flutter/android/app/src/main/jniLibs/arm64-v8a
+          cp -f target/aarch64-linux-android/release/libqingmei_ffi.so \
+                apps/qingmei-flutter/android/app/src/main/jniLibs/arm64-v8a/libqingmei_ffi.so
+
+      - name: Setup Flutter Stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Analyze, test & build Android arm64 APK
+        shell: bash
+        working-directory: apps/qingmei-flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build apk --release --target-platform android-arm64
+          cp -f build/app/outputs/flutter-apk/app-release.apk ../../QingMei-Android-arm64.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QingMei-Android-arm64
+          path: QingMei-Android-arm64.apk
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-android]
+    permissions:
+      contents: write
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/QingMei-Windows-x64.zip
+            artifacts/QingMei-Android-arm64.apk
