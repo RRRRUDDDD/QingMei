@@ -1,0 +1,299 @@
+use serde::{Deserialize, Serialize};
+
+use crate::common::BusinessType;
+
+/// Course list filter tabs (strictly excludes mall/purchasable store items).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CourseFilterTab {
+    #[default]
+    All,
+    Active,
+    Expired,
+    Open,
+}
+
+/// Product/category grouping returned by `myCourseProductTypeList`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseProductType {
+    pub id: String,
+    pub name: String,
+    pub count: u32,
+}
+
+/// Summary card for a course in "My Courses" or "Open Courses".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseSummary {
+    pub course_id: String,
+    pub package_id: String,
+    pub spec_id: Option<String>,
+    pub title: String,
+    pub cover_url: Option<String>,
+    pub teacher_names: Vec<String>,
+    pub business_type: BusinessType,
+    pub category_name: Option<String>,
+    pub total_lessons: u32,
+    pub learned_lessons: u32,
+    pub progress_percent: f32,
+    pub is_expired: bool,
+    pub is_open_course: bool,
+    pub expire_date: Option<String>,
+    pub last_lesson_id: Option<String>,
+    pub last_lesson_title: Option<String>,
+}
+
+/// Named filter choice for open courses (categories or teachers).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenCourseFilterChoice {
+    pub id: String,
+    pub name: String,
+}
+
+/// Filter metadata for Open Courses (including Fashuo categories & teacher tags).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenCourseFilterOptions {
+    pub categories: Vec<OpenCourseFilterChoice>,
+    pub teachers: Vec<OpenCourseFilterChoice>,
+}
+
+/// Query parameters for open course listing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenCourseQuery {
+    pub business_type: BusinessType,
+    pub category_id: Option<String>,
+    pub teacher_id: Option<String>,
+    pub page_num: u32,
+    pub page_size: u32,
+}
+
+/// Instructor profile inside a course package.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseTeacherInfo {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub title: Option<String>,
+    pub bio: Option<String>,
+}
+
+/// Single playable lesson within a chapter or sub-video tree.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseLessonNode {
+    pub lesson_id: String,
+    pub video_id: Option<String>,
+    pub file_id: Option<String>,
+    pub title: String,
+    pub duration_secs: u64,
+    pub learned_secs: u64,
+    pub is_learned: bool,
+    pub is_live: bool,
+    pub has_ware: bool,
+    pub has_exercise: bool,
+    pub ai_knowledge_count: u32,
+    pub sort_order: i32,
+}
+
+/// Main/sub chapter tree node inside a course package.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseChapterNode {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub lesson_count: u32,
+    pub learned_count: u32,
+    pub children: Vec<CourseChapterNode>,
+    pub lessons: Vec<CourseLessonNode>,
+}
+
+/// Detailed course package view including intro, learned rule explanation, and catalog tree.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CoursePackageDetail {
+    pub package_id: String,
+    pub course_id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub cover_url: Option<String>,
+    pub intro_html: Option<String>,
+    pub learned_rule_desc: Option<String>,
+    pub teachers: Vec<CourseTeacherInfo>,
+    pub total_lessons: u32,
+    pub learned_lessons: u32,
+    pub chapters: Vec<CourseChapterNode>,
+}
+
+/// Watermark configuration returned inside `getLessonsInfoV3`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WaterMarkDto {
+    pub water_self_mark: bool,
+    pub water_third_mark: bool,
+    pub text: Option<String>,
+    pub phone: Option<String>,
+    pub user_id: Option<String>,
+    pub color: Option<String>,
+    pub opacity: Option<f32>,
+    pub font_size: Option<u32>,
+}
+
+/// Unpacked Tencent Cloud VOD signature fields (`videoSign` from `vsCipher` or `office/tencent/sign`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TencentVodSign {
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
+    pub app_id: String,
+    pub t: String,
+    pub us: String,
+    pub sign: String,
+}
+
+/// Official TCPlayer playback parameters returned by `getLessonsInfoV3`.
+///
+/// Passed directly to the thin `tcplayer-bridge.js` host so Tencent VOD DRM,
+/// `v_cube` licensing, and user watermarks remain intact.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LessonPlayInfo {
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
+    pub lesson_id: String,
+    #[serde(alias = "lessonName")]
+    pub title: String,
+    pub app_id: Option<String>,
+    #[serde(
+        alias = "videoId",
+        deserialize_with = "crate::flex::de_flex_opt_string"
+    )]
+    pub file_id: Option<String>,
+    pub vs_cipher: Option<String>,
+    pub vid_cipher: Option<String>,
+    pub pg_cipher: Option<String>,
+    pub video_sign: Option<TencentVodSign>,
+    pub psign: Option<String>,
+    pub audio_psign: Option<String>,
+    pub license_url: Option<String>,
+    pub play_url: Option<String>,
+    pub audio_url: Option<String>,
+    pub water_mark_dto: Option<WaterMarkDto>,
+    pub last_play_position: u64,
+    pub duration_secs: u64,
+    pub has_buy: bool,
+    pub audition: bool,
+    pub sale_model: i32,
+    pub validity_period: i64,
+    pub current_time: i64,
+    pub supports_audio_only: bool,
+}
+
+/// Course handout / PDF ware returned by `getLessonWareListV2`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LessonWareItem {
+    pub id: String,
+    pub lesson_id: String,
+    pub title: String,
+    pub file_url: String,
+    pub file_type: Option<String>,
+    pub file_size_bytes: Option<u64>,
+    pub local_cached_path: Option<String>,
+}
+
+/// Single AI-extracted knowledge timestamp node for a lesson video.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiKnowledgeNode {
+    pub id: String,
+    pub title: String,
+    pub start_secs: u64,
+    pub end_secs: Option<u64>,
+    pub summary: Option<String>,
+}
+
+/// AI video summary & knowledge outline (`video/summery/node/{fileId}`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiVideoSummary {
+    pub file_id: String,
+    pub summary_text: Option<String>,
+    pub outline_html: Option<String>,
+    pub knowledge_nodes: Vec<AiKnowledgeNode>,
+}
+
+/// After-class exercise attached to a lesson (`getAfterClassExercises`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AfterClassExerciseItem {
+    pub exercise_id: String,
+    pub lesson_id: String,
+    pub paper_id: String,
+    pub title: String,
+    pub question_count: u32,
+    pub done_count: u32,
+    pub accuracy: Option<f32>,
+}
+
+/// In-class / course note (independent from question bank notes).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseNoteItem {
+    pub id: String,
+    pub course_id: String,
+    pub course_title: Option<String>,
+    pub spec_id: Option<String>,
+    pub lesson_id: String,
+    pub lesson_title: Option<String>,
+    pub video_position_secs: Option<u64>,
+    pub content: String,
+    pub updated_at: String,
+}
+
+/// Request to create or update a course note.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveCourseNoteRequest {
+    pub note_id: Option<String>,
+    pub course_id: String,
+    pub spec_id: Option<String>,
+    pub lesson_id: String,
+    pub video_position_secs: Option<u64>,
+    pub content: String,
+}
+
+/// Leaderboard period for course watch duration rank (`course/duration/rank`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RankPeriod {
+    #[default]
+    Daily,
+    Weekly,
+    Monthly,
+    Total,
+}
+
+/// Single entry on the course play duration leaderboard.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseDurationRankEntry {
+    pub rank: u32,
+    pub user_id: String,
+    pub nickname: String,
+    pub avatar_url: Option<String>,
+    pub duration_secs: u64,
+    pub is_me: bool,
+}
+
+/// Play duration leaderboard snapshot for a given period.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CourseDurationRankBoard {
+    pub period: RankPeriod,
+    pub my_rank: Option<CourseDurationRankEntry>,
+    pub entries: Vec<CourseDurationRankEntry>,
+}

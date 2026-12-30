@@ -1,0 +1,39 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": [
+    {
+      "subList": null,
+      "catalogList": null,
+      "subStatus": "0",
+      "legalQuestionType": null,
+      "businessTypeId": 90,
+      "catalogName": "法硕目录树（客观题）",
+      "catalogId": 232,
+      "businessTypeName": "法硕",
+      "name": "客观题",
+      "kindName": "章节练习",
+      "id": 604,
+      "testPaperType": null,
+      "kindId": "1"
+    },
+    {
+      "subList": null,
+      "catalogList": null,
+      "subStatus": "0",
+      "legalQuestionType": null,
+      "businessTypeId": 90,
+      "catalogName": "法硕目录树（主观题）",
+      "catalogId": 265,
+      "businessTypeName": "法硕",
+      "name": "主观题",
+      "kindName": "章节练习",
+      "id": 639,
+      "testPaperType": null,
+      "kindId": "1"
+    }
+  ],
+  "notifyInfo": null
+}

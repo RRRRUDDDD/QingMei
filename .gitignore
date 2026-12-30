@@ -1,0 +1,38 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# SQLite databases and WAL/SHM files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Secrets, local sessions, and environment files
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+credentials.json
+session.json
+.zhuma/
+
+# Frontend / Trunk / Tauri / Android build artifacts
+apps/zhuma-app/ui/dist
+apps/zhuma-app/src-tauri/gen/android/app/build
+apps/zhuma-app/src-tauri/gen/android/.gradle
+apps/zhuma-app/src-tauri/gen/android/local.properties
+*.apk
+*.aab
+
+# OS / Editor / Temp files
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+.vscode/
+.idea/

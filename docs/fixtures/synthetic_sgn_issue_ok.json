@@ -1,0 +1,15 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000022",
+  "data": {
+    "sId": "a1b2c3d4e5f64789a0b1c2d3e4f56789",
+    "sKey": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+    "aId": "zhuma-web-app-01",
+    "expireAt": 1767092400000,
+    "expireSeconds": 3600,
+    "dateTime": 1767088800000
+  },
+  "notifyInfo": null
+}

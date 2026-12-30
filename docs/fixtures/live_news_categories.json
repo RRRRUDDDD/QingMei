@@ -1,0 +1,33 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": [
+    {
+      "title": "推荐资讯",
+      "categoryId": 0
+    },
+    {
+      "title": "过关心得",
+      "categoryId": 43
+    },
+    {
+      "title": "新闻动态",
+      "categoryId": 42
+    },
+    {
+      "title": "班次推荐",
+      "categoryId": 46
+    },
+    {
+      "title": "法考干货",
+      "categoryId": 45
+    },
+    {
+      "title": "法考快讯",
+      "categoryId": 44
+    }
+  ],
+  "notifyInfo": null
+}

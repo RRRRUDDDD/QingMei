@@ -1,0 +1,17 @@
+[package]
+name = "zhuma-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zhuma-shared.workspace = true
+zhuma-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+qrcode.workspace = true
+dirs.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

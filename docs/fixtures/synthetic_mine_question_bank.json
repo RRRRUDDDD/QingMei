@@ -1,0 +1,13 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000026",
+  "data": {
+    "errorCount": 42,
+    "collectCount": 18,
+    "noteCount": 9,
+    "historyCount": 15
+  },
+  "notifyInfo": null
+}

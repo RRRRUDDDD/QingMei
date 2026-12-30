@@ -1,0 +1,34 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": [
+    {
+      "newsCount": 2,
+      "id": 1147,
+      "title": "竹马法考"
+    },
+    {
+      "newsCount": 44,
+      "id": 989,
+      "title": "法考"
+    },
+    {
+      "newsCount": 33,
+      "id": 1119,
+      "title": "法考干货"
+    },
+    {
+      "newsCount": 14,
+      "id": 982,
+      "title": "民法"
+    },
+    {
+      "newsCount": 12,
+      "id": 983,
+      "title": "刑法"
+    }
+  ],
+  "notifyInfo": null
+}

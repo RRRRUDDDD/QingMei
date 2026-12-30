@@ -1,0 +1,59 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": {
+    "express": {
+      "title": null,
+      "documents": "祝您考试顺利，马到功成！",
+      "frontColor": "#FB5200",
+      "days": 0
+    },
+    "navbar": [
+      {
+        "title": "电子法条",
+        "idx": 6,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1635245104183%E6%B3%95%E6%9D%A1%403x.png",
+        "linkUrl": "/w/fvhuibian",
+        "openBy": "06"
+      },
+      {
+        "title": "历年真题",
+        "idx": 5,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1635244979978%E5%8E%86%E5%B9%B4%E7%9C%9F%E9%A2%98%403x.png",
+        "linkUrl": "/w/overYearsOptions/?code=fashuo",
+        "openBy": "06"
+      },
+      {
+        "title": "背诵卡片",
+        "idx": 4,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1642571647672%E8%83%8C%E8%AF%B5%E5%8D%A1%E7%89%87%403x.png",
+        "linkUrl": "/w/recite",
+        "openBy": "06"
+      },
+      {
+        "title": "智能组卷",
+        "idx": 3,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1635244894497%E6%99%BA%E8%83%BD%E7%BB%84%E5%8D%B7%403x.png",
+        "linkUrl": "/w/setUpIntelligence",
+        "openBy": "06"
+      },
+      {
+        "title": "错题本",
+        "idx": 2,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1642574899295%E9%94%99%E9%A2%98%E6%9C%AC%403x.png",
+        "linkUrl": "/w/my/errorbooks",
+        "openBy": "06"
+      },
+      {
+        "title": "收藏题目",
+        "idx": 1,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1642574988045%E6%94%B6%E8%97%8F%E9%A2%98%E7%9B%AE%403x.png",
+        "linkUrl": "/w/my/favorites",
+        "openBy": "06"
+      }
+    ]
+  },
+  "notifyInfo": null
+}

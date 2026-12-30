@@ -1,0 +1,134 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": [
+    {
+      "id": 1080,
+      "type": 0,
+      "title": "宪法",
+      "parentId": 0,
+      "position": 0,
+      "topId": 0,
+      "createdAt": 1654002678000,
+      "children": [
+        {
+          "id": 1081,
+          "type": 1,
+          "title": "中华人民共和国宪法",
+          "parentId": 1080,
+          "position": 0,
+          "topId": 1080,
+          "createdAt": 1654002678000,
+          "children": [
+            {
+              "id": 1082,
+              "type": 4,
+              "title": "序言",
+              "parentId": 1081,
+              "position": 0,
+              "topId": 1080,
+              "createdAt": 1654002678000,
+              "children": []
+            },
+            {
+              "id": 1083,
+              "type": 4,
+              "title": "第一章 总纲",
+              "parentId": 1081,
+              "position": 1,
+              "topId": 1080,
+              "createdAt": 1654002678000,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": 1087,
+          "type": 4,
+          "title": "反分裂国家法",
+          "parentId": 1080,
+          "position": 1,
+          "topId": 1080,
+          "createdAt": 1654002678000,
+          "children": []
+        }
+      ]
+    },
+    {
+      "id": 1217,
+      "type": 0,
+      "title": "司法制度和法律职业道德",
+      "parentId": 0,
+      "position": 1,
+      "topId": 0,
+      "createdAt": 1654002709000,
+      "children": [
+        {
+          "id": 1218,
+          "type": 1,
+          "title": "中华人民共和国人民法院组织法",
+          "parentId": 1217,
+          "position": 0,
+          "topId": 1217,
+          "createdAt": 1654002709000,
+          "children": [
+            {
+              "id": 1219,
+              "type": 4,
+              "title": "第一章　",
+              "parentId": 1218,
+              "position": 0,
+              "topId": 1217,
+              "createdAt": 1654002709000,
+              "children": []
+            },
+            {
+              "id": 1220,
+              "type": 4,
+              "title": "第二章",
+              "parentId": 1218,
+              "position": 1,
+              "topId": 1217,
+              "createdAt": 1654002709000,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": 1225,
+          "type": 1,
+          "title": "中华人民共和国法官法",
+          "parentId": 1217,
+          "position": 1,
+          "topId": 1217,
+          "createdAt": 1654002709000,
+          "children": [
+            {
+              "id": 1226,
+              "type": 4,
+              "title": "第一章",
+              "parentId": 1225,
+              "position": 0,
+              "topId": 1217,
+              "createdAt": 1654002709000,
+              "children": []
+            },
+            {
+              "id": 1227,
+              "type": 4,
+              "title": "第二章",
+              "parentId": 1225,
+              "position": 1,
+              "topId": 1217,
+              "createdAt": 1654002709000,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "notifyInfo": null
+}

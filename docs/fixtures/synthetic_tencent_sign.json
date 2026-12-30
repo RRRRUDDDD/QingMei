@@ -1,0 +1,13 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000028",
+  "data": {
+    "appId": 1256142582,
+    "t": "6953a100",
+    "us": "sample_us_nonce",
+    "sign": "sample_teacher_video_sign_placeholder"
+  },
+  "notifyInfo": null
+}

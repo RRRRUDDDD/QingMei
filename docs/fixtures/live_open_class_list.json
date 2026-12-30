@@ -1,0 +1,88 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": {
+    "total": 38,
+    "pages": 4,
+    "size": 1,
+    "productList": [
+      {
+        "businessTypeTitle": null,
+        "productTypeTitle": "公开课",
+        "teacherMsg": "",
+        "selectLevelLastViewFlag": false,
+        "sellPoint": "视频已完结",
+        "thumbnail": "https://crmoss.zhongheschool.com/wzb-crm/images/1793607694806.jpeg",
+        "productId": "6ae04300e4b05b02106f13f6",
+        "saleCountMsg": "140251人已学习",
+        "saleMsg": "",
+        "description": "",
+        "title": "民法-2027专题讲座精讲卷",
+        "productTypeId": 108,
+        "showLabel": 2,
+        "businessTypeId": null,
+        "tagList": [],
+        "sellingPrice": 0,
+        "price": 0,
+        "teachers": [
+          {
+            "zhProfessionalTitle": "众合民法讲师",
+            "nameCode": "mengxiangui",
+            "name": "孟献贵",
+            "icon": "https://crmoss.zhongheschool.com/wzb-crm/images/1685441237035.png",
+            "professionalTitle": null,
+            "id": 59,
+            "sort": 1495,
+            "mongodbId": null,
+            "iconDetail": "https://crmoss.zhongheschool.com/wzb-crm/images/1669785374615.png"
+          }
+        ],
+        "detailPage": "https://crmoss.zhongheschool.com/wzb-crm/images/1793607705674.jpeg",
+        "saleModel": 0,
+        "details": null,
+        "id": 8069,
+        "activityEntity": null
+      },
+      {
+        "businessTypeTitle": null,
+        "productTypeTitle": "公开课",
+        "teacherMsg": "",
+        "selectLevelLastViewFlag": false,
+        "sellPoint": "视频已完结",
+        "thumbnail": "https://crmoss.zhongheschool.com/wzb-crm/images/1793607848326.jpeg",
+        "productId": "6ae8382ce4b09977695dcafb",
+        "saleCountMsg": "115646人已学习",
+        "saleMsg": "",
+        "description": "",
+        "title": "刑法-2027专题讲座精讲卷",
+        "productTypeId": 108,
+        "showLabel": 2,
+        "businessTypeId": null,
+        "tagList": [],
+        "sellingPrice": 0,
+        "price": 0,
+        "teachers": [
+          {
+            "zhProfessionalTitle": "众合刑法讲师",
+            "nameCode": "bolangtao",
+            "name": "柏浪涛",
+            "icon": "https://crmoss.zhongheschool.com/wzb-crm/images/1685440145190.png",
+            "professionalTitle": null,
+            "id": 45,
+            "sort": 1490,
+            "mongodbId": null,
+            "iconDetail": "https://crmoss.zhongheschool.com/wzb-crm/images/1669785675108.png"
+          }
+        ],
+        "detailPage": "https://crmoss.zhongheschool.com/wzb-crm/images/1793607837700.jpeg",
+        "saleModel": 0,
+        "details": null,
+        "id": 8079,
+        "activityEntity": null
+      }
+    ]
+  },
+  "notifyInfo": null
+}

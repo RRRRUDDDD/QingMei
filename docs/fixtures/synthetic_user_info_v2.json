@@ -1,0 +1,15 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000023",
+  "data": {
+    "userId": "100000000000000001",
+    "nickname": "测试考生",
+    "sex": 1,
+    "headimgurl": "https://osscdn2.zhongheschool.com/common/defaultType/202405/202405091651520310.png",
+    "mobile": "138****0000",
+    "needShowTour": 1
+  },
+  "notifyInfo": null
+}

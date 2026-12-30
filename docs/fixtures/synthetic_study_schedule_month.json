@@ -1,0 +1,23 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000029",
+  "data": [
+    {
+      "date": "2026-12-30",
+      "studyStatus": 1,
+      "courseCount": 2,
+      "lessons": [
+        {
+          "productId": "6ae04300e4b05b02106f13f6",
+          "skuId": "6ae04300e4b05b02106f13f7",
+          "lessonId": "1876543210987659001",
+          "lessonName": "民法精讲第1讲",
+          "status": 1
+        }
+      ]
+    }
+  ],
+  "notifyInfo": null
+}

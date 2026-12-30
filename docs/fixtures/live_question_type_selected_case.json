@@ -1,0 +1,39 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": [
+    {
+      "subList": null,
+      "catalogList": null,
+      "subStatus": "0",
+      "legalQuestionType": null,
+      "businessTypeId": 104,
+      "catalogName": "综合版",
+      "catalogId": 273,
+      "businessTypeName": "法考(新)",
+      "name": "综合版",
+      "kindName": "官方案例",
+      "id": 708,
+      "testPaperType": null,
+      "kindId": "6"
+    },
+    {
+      "subList": null,
+      "catalogList": null,
+      "subStatus": "0",
+      "legalQuestionType": null,
+      "businessTypeId": 104,
+      "catalogName": "拆解版",
+      "catalogId": 274,
+      "businessTypeName": "法考(新)",
+      "name": "拆解版",
+      "kindName": "官方案例",
+      "id": 709,
+      "testPaperType": null,
+      "kindId": "6"
+    }
+  ],
+  "notifyInfo": null
+}

@@ -1,0 +1,29 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": {
+    "ext": null,
+    "total": 365,
+    "list": [
+      {
+        "summary": "如何判断自己法考薄弱科",
+        "createdAt": 1798437005000,
+        "id": 1252,
+        "viewCount": 12,
+        "title": "法考备考怎么发现自己哪科最薄弱？一份从\"凭感觉\"到\"看数据\"的定位指南",
+        "poster": "https://crmoss.zhongheschool.com/wzb-crm/images/1798436982918.jpeg"
+      },
+      {
+        "summary": "二战法考APP推荐",
+        "createdAt": 1798016451000,
+        "id": 1251,
+        "viewCount": 72,
+        "title": "二战法考｜别再盲目堆刷题量了",
+        "poster": "https://crmoss.zhongheschool.com/wzb-crm/images/1798016320483.jpeg"
+      }
+    ]
+  },
+  "notifyInfo": null
+}

@@ -1,0 +1,31 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": [
+    {
+      "catalogName": "客观一目录",
+      "catalogId": 267,
+      "businessTypeName": "法考（勿动）",
+      "name": "客观题一",
+      "kindName": "章节练习",
+      "id": 702,
+      "subStatus": "0",
+      "kindId": "1",
+      "businessTypeId": 104
+    },
+    {
+      "catalogName": "客观二目录",
+      "catalogId": 268,
+      "businessTypeName": "法考（勿动）",
+      "name": "客观题二",
+      "kindName": "章节练习",
+      "id": 703,
+      "subStatus": "0",
+      "kindId": "1",
+      "businessTypeId": 104
+    }
+  ],
+  "notifyInfo": null
+}

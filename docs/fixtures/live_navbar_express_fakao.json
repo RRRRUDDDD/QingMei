@@ -1,0 +1,59 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": {
+    "express": {
+      "title": "法考客观题倒计时",
+      "documents": "距2027年客观题考试还有【】天",
+      "frontColor": "#4BD345",
+      "days": 255
+    },
+    "navbar": [
+      {
+        "title": "历年真题",
+        "idx": 6,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1658297439443%E5%8E%86%E5%B9%B4%E7%9C%9F%E9%A2%98%403x.png",
+        "linkUrl": "/w/overYearsOptions",
+        "openBy": "07"
+      },
+      {
+        "title": "错题本",
+        "idx": 5,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1673416649046.png",
+        "linkUrl": "/w/my/errorbooks",
+        "openBy": "07"
+      },
+      {
+        "title": "速记刷题",
+        "idx": 4,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1658297444816%E9%80%9F%E8%AE%B0%E5%88%B7%E9%A2%98%403x.png",
+        "linkUrl": "/w/sujiRecite",
+        "openBy": "07"
+      },
+      {
+        "title": "智能组卷",
+        "idx": 3,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1658297433756%E6%99%BA%E8%83%BD%E7%BB%84%E5%8D%B7%403x.png",
+        "linkUrl": "/w/setUpIntelligence",
+        "openBy": "07"
+      },
+      {
+        "title": "我的笔记",
+        "idx": 2,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1673416661216.png",
+        "linkUrl": "/w/my/notes",
+        "openBy": "07"
+      },
+      {
+        "title": "我的收藏",
+        "idx": 1,
+        "coverUrl": "https://crmoss.zhongheschool.com/wzb-crm/images/1673416611669.png",
+        "linkUrl": "/w/my/favorites",
+        "openBy": "07"
+      }
+    ]
+  },
+  "notifyInfo": null
+}

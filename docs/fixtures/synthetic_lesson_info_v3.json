@@ -1,0 +1,39 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000027",
+  "data": {
+    "lessonId": "1876543210987659001",
+    "lessonName": "第1讲 刑法概说与罪刑法定原则",
+    "type": 2,
+    "videoMark": 0,
+    "hasBuy": true,
+    "audition": true,
+    "saleModel": 0,
+    "validityPeriod": 0,
+    "currentTime": 1767088800000,
+    "lastPlayPosition": 425,
+    "videoId": "387702300000000999",
+    "vidCipher": null,
+    "vsCipher": null,
+    "pgCipher": null,
+    "videoSign": {
+      "appId": 1256142582,
+      "t": "6953a100",
+      "us": "sample_us_nonce",
+      "sign": "sample_vod_sign_placeholder"
+    },
+    "psign": {
+      "psign": "sample_video_psign_jwt_placeholder",
+      "yinpin": "sample_audio_psign_jwt_placeholder"
+    },
+    "licenseUrl": "https://license.vod2.myqcloud.com/license/v2/1256142582_1/v_cube.license",
+    "waterMarkDto": {
+      "waterSelfMark": true,
+      "waterThirdMark": true
+    },
+    "nextNode": null
+  },
+  "notifyInfo": null
+}

@@ -1,0 +1,19 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000024",
+  "data": [
+    {
+      "businessTypeId": 104,
+      "name": "法考",
+      "code": "fakao"
+    },
+    {
+      "businessTypeId": 90,
+      "name": "法硕",
+      "code": "fashuo"
+    }
+  ],
+  "notifyInfo": null
+}

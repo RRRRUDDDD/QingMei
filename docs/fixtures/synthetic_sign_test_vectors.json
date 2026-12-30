@@ -1,0 +1,69 @@
+{
+  "algorithm": "HMAC-SHA256(canonical_string_utf8, base64_decode(sKey)) -> base64",
+  "vectors": [
+    {
+      "name": "get_empty_query_empty_body",
+      "method": "GET",
+      "apiPath": "/api/office/userLogin/isGrey",
+      "rawQuery": "",
+      "bodyUtf8": "",
+      "aId": "zhuma-web-app-01",
+      "sId": "a1b2c3d4e5f64789a0b1c2d3e4f56789",
+      "sKeyBase64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+      "xTs": "1767088800000",
+      "xSn": "0123456789ab4def89ab0123456789ab",
+      "expectedBodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedCanonicalQuery": "",
+      "expectedCanonicalString": "GET\n/api/office/userLogin/isGrey\n\nzhuma-web-app-01\na1b2c3d4e5f64789a0b1c2d3e4f56789\n1767088800000\n0123456789ab4def89ab0123456789ab\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedAcceptS": "/nVBsCcX+qpKs7V1VifTyir+aJzSm+eUam+e5WcXN2U="
+    },
+    {
+      "name": "get_unsorted_duplicate_utf8_special_query",
+      "method": "GET",
+      "apiPath": "/api/question/bank/selectQuestionByLike",
+      "rawQuery": "?z=1&a=hello%20world!&a=alpha~beta*(1)'&q=%E5%88%91%E6%B3%95",
+      "bodyUtf8": "",
+      "aId": "zhuma-web-app-01",
+      "sId": "a1b2c3d4e5f64789a0b1c2d3e4f56789",
+      "sKeyBase64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+      "xTs": "1767088801234",
+      "xSn": "fedcba98765443219876fedcba987654",
+      "expectedBodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedCanonicalQuery": "a=alpha%7Ebeta*%281%29%27&a=hello+world%21&q=%E5%88%91%E6%B3%95&z=1",
+      "expectedCanonicalString": "GET\n/api/question/bank/selectQuestionByLike\na=alpha%7Ebeta*%281%29%27&a=hello+world%21&q=%E5%88%91%E6%B3%95&z=1\nzhuma-web-app-01\na1b2c3d4e5f64789a0b1c2d3e4f56789\n1767088801234\nfedcba98765443219876fedcba987654\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expectedAcceptS": "KmlmDotbYgVLTdfIl6mGzjsEK6thj+EC8X938hr50iA="
+    },
+    {
+      "name": "post_json_body_no_query",
+      "method": "POST",
+      "apiPath": "/api/office/businessType/selectBusinessV2",
+      "rawQuery": "",
+      "bodyUtf8": "{\"businessTypeId\":\"104\"}",
+      "aId": "zhuma-web-app-01",
+      "sId": "a1b2c3d4e5f64789a0b1c2d3e4f56789",
+      "sKeyBase64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+      "xTs": "1767088802500",
+      "xSn": "11223344556647778899aabbccddeeff",
+      "expectedBodySha256Hex": "e285bb83ed7c551b91775f720e296515eadafb142942bd1775c277dd8bcc3b68",
+      "expectedCanonicalQuery": "",
+      "expectedCanonicalString": "POST\n/api/office/businessType/selectBusinessV2\n\nzhuma-web-app-01\na1b2c3d4e5f64789a0b1c2d3e4f56789\n1767088802500\n11223344556647778899aabbccddeeff\ne285bb83ed7c551b91775f720e296515eadafb142942bd1775c277dd8bcc3b68",
+      "expectedAcceptS": "YwfQH6vxzFsUS+irp6TfURQUPadcB0dWv98YLENz8Qw="
+    },
+    {
+      "name": "post_empty_json_object_with_query",
+      "method": "POST",
+      "apiPath": "/api/office/emall/product/getLessonsInfoV3",
+      "rawQuery": "?source=pc&lessonId=12345",
+      "bodyUtf8": "{}",
+      "aId": "zhuma-web-app-01",
+      "sId": "a1b2c3d4e5f64789a0b1c2d3e4f56789",
+      "sKeyBase64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+      "xTs": "1767088803999",
+      "xSn": "abcdef01234546789abcde0123456789",
+      "expectedBodySha256Hex": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "expectedCanonicalQuery": "lessonId=12345&source=pc",
+      "expectedCanonicalString": "POST\n/api/office/emall/product/getLessonsInfoV3\nlessonId=12345&source=pc\nzhuma-web-app-01\na1b2c3d4e5f64789a0b1c2d3e4f56789\n1767088803999\nabcdef01234546789abcde0123456789\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "expectedAcceptS": "TgPykb0U47Q/W1eg3BUC4zQNLlEZGvApGo77QlfSHlc="
+    }
+  ]
+}

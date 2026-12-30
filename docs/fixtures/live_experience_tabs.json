@@ -1,0 +1,179 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000001",
+  "data": [
+    {
+      "frontEndSort": 1,
+      "deletedFlag": 0,
+      "csort": 1,
+      "updateAt": null,
+      "id": 1,
+      "categoryName": "主客一体",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 2,
+      "deletedFlag": 0,
+      "csort": 2,
+      "updateAt": null,
+      "id": 2,
+      "categoryName": "主观二战",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 3,
+      "deletedFlag": 0,
+      "csort": 3,
+      "updateAt": null,
+      "id": 20,
+      "categoryName": "本周上新",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 4,
+      "deletedFlag": 0,
+      "csort": 4,
+      "updateAt": null,
+      "id": 3,
+      "categoryName": "在职",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 5,
+      "deletedFlag": 0,
+      "csort": 5,
+      "updateAt": null,
+      "id": 4,
+      "categoryName": "在校",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 6,
+      "deletedFlag": 0,
+      "csort": 6,
+      "updateAt": null,
+      "id": 5,
+      "categoryName": "0基础",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 7,
+      "deletedFlag": 0,
+      "csort": 7,
+      "updateAt": null,
+      "id": 14,
+      "categoryName": "非法学",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 8,
+      "deletedFlag": 0,
+      "csort": 8,
+      "updateAt": null,
+      "id": 6,
+      "categoryName": "法学生",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 9,
+      "deletedFlag": 0,
+      "csort": 9,
+      "updateAt": null,
+      "id": 7,
+      "categoryName": "一战",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 10,
+      "deletedFlag": 0,
+      "csort": 10,
+      "updateAt": null,
+      "id": 8,
+      "categoryName": "二战及以上",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 11,
+      "deletedFlag": 0,
+      "csort": 11,
+      "updateAt": null,
+      "id": 9,
+      "categoryName": "技术流名师",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 12,
+      "deletedFlag": 0,
+      "csort": 12,
+      "updateAt": null,
+      "id": 10,
+      "categoryName": "年龄30+",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 13,
+      "deletedFlag": 0,
+      "csort": 13,
+      "updateAt": null,
+      "id": 11,
+      "categoryName": "大龄考生",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 14,
+      "deletedFlag": 0,
+      "csort": 14,
+      "updateAt": null,
+      "id": 12,
+      "categoryName": "宝妈",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 15,
+      "deletedFlag": 0,
+      "csort": 15,
+      "updateAt": null,
+      "id": 13,
+      "categoryName": "兼顾法硕",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 16,
+      "deletedFlag": 0,
+      "csort": 16,
+      "updateAt": null,
+      "id": 15,
+      "categoryName": "经验分享",
+      "createAt": null,
+      "businessTypeId": 104
+    },
+    {
+      "frontEndSort": 17,
+      "deletedFlag": 0,
+      "csort": 17,
+      "updateAt": null,
+      "id": 17,
+      "categoryName": "备考误区",
+      "createAt": null,
+      "businessTypeId": 104
+    }
+  ],
+  "notifyInfo": null
+}

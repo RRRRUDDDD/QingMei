@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zhuma-shared",
+    "crates/zhuma-core",
+    "crates/zhuma-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.95"
+
+[workspace.dependencies]
+zhuma-shared = { path = "crates/zhuma-shared" }
+zhuma-core = { path = "crates/zhuma-core" }
+
+# Serialization & time (wasm32 + native compatible)
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }
+
+# Async & HTTP (rustls-tls only, never OpenSSL)
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+async-trait = "0.1"
+
+# Crypto & Signing
+sha2 = "0.10"
+hmac = "0.12"
+md-5 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+uuid = { version = "1.16", features = ["v4"] }
+
+# Storage (bundled SQLite + FTS5)
+rusqlite = { version = "0.34", features = ["bundled"] }
+
+# Errors, Logging & CLI
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.5", features = ["derive"] }
+qrcode = "0.14"
+dirs = "6.0"

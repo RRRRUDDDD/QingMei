@@ -1,0 +1,80 @@
+{
+  "status": 0,
+  "code": 200,
+  "msg": "成功",
+  "traceId": "00000000-0000-4000-8000-000000000025",
+  "data": {
+    "id": "1876543210987654321",
+    "catalogId": 1500,
+    "catalogName": "法理学",
+    "businessTypeId": 104,
+    "answerStatus": 0,
+    "answerType": "0",
+    "skip": 0,
+    "countdown": 1800,
+    "questionsIds": [
+      {
+        "id": "1876543210987654001",
+        "kind": "01"
+      },
+      {
+        "id": "1876543210987654002",
+        "kind": "05"
+      }
+    ],
+    "questions": [
+      {
+        "id": "1876543210987654001",
+        "businessTypeId": 104,
+        "kind": "01",
+        "question": "<p>关于法的本质，下列说法正确的是：</p>",
+        "options": [
+          {
+            "option": "A",
+            "content": "<p>法是统治阶级意志的体现</p>"
+          },
+          {
+            "option": "B",
+            "content": "<p>法不受物质生活条件制约</p>"
+          },
+          {
+            "option": "C",
+            "content": "<p>法仅调整道德关系</p>"
+          },
+          {
+            "option": "D",
+            "content": "<p>法不具有国家强制性</p>"
+          }
+        ],
+        "answer": "A",
+        "analysis": "<p>【解析】法是统治阶级意志的体现，归根结底受社会物质生活条件决定。</p>",
+        "accuracy": 86.5,
+        "fallibility": "B",
+        "collectStatus": "0",
+        "noteValue": "",
+        "qcloudFileId": "387702300000000001",
+        "userOptions": "",
+        "resultType": null
+      },
+      {
+        "id": "1876543210987654002",
+        "businessTypeId": 104,
+        "kind": "05",
+        "question": "<p>【案情】甲与乙签订房屋买卖合同……</p>",
+        "collectStatus": "0",
+        "noteValue": "",
+        "subList": [
+          {
+            "id": "1876543210987654010",
+            "question": "<p>1. 甲乙之间的房屋买卖合同是否有效？请说明理由。</p>",
+            "answer": "<p>有效。依法成立的合同，自成立时生效。</p>",
+            "analysis": "<p>【解析】依据《民法典》第五百零二条……</p>",
+            "userAnswer": "",
+            "qcloudFileId": null
+          }
+        ]
+      }
+    ]
+  },
+  "notifyInfo": null
+}
