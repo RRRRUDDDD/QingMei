@@ -249,6 +249,27 @@ impl QingMeiDatabase {
         })
     }
 
+    /// Returns `(statute_version, distinct_law_count, total_article_count)` from local SQLite.
+    pub fn statute_summary(&self) -> QingMeiResult<(Option<String>, u32, u32)> {
+        self.with_conn(|conn| {
+            let version: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM schema_meta WHERE key = 'statute_version'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let total_laws: u32 = conn.query_row(
+                "SELECT COUNT(DISTINCT law_id) FROM statutes",
+                [],
+                |r| r.get(0),
+            )?;
+            let total_articles: u32 =
+                conn.query_row("SELECT COUNT(*) FROM statutes", [], |r| r.get(0))?;
+            Ok((version, total_laws, total_articles))
+        })
+    }
+
     /// Records a downloaded PDF/handout ware in `cached_wares`.
     pub fn upsert_cached_ware(
         &self,
@@ -424,6 +445,7 @@ impl QingMeiDatabase {
                             chapter_title: row.get(3)?,
                             article_no: row.get(4)?,
                             snippet_html: build_highlighted_snippet(&content, &[]),
+                            content_html: highlight_terms_html(&content, &[]).replace('\n', "<br/>"),
                             matched_terms: Vec::new(),
                             rank: 0.0,
                         })
@@ -466,6 +488,7 @@ impl QingMeiDatabase {
                 let rank: f64 = row.get(6)?;
 
                 let snippet_html = build_highlighted_snippet(&content, &terms);
+                let content_html = highlight_terms_html(&content, &terms).replace('\n', "<br/>");
                 let matched_terms: Vec<String> = terms
                     .iter()
                     .filter(|term| {
@@ -486,6 +509,7 @@ impl QingMeiDatabase {
                     chapter_title,
                     article_no,
                     snippet_html,
+                    content_html,
                     matched_terms,
                     rank,
                 })

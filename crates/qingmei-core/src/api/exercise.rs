@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use qingmei_shared::{
     AiSubjectivePoint, AiSubjectiveScoreRequest, AiSubjectiveScoreResult, BusinessType,
@@ -178,18 +181,7 @@ impl<'a> ExerciseApi<'a> {
             .filter(|s| !s.is_empty())
             .unwrap_or(&request.paper_id);
 
-        let mut q_obj = json!({
-            "id": request.item.question_id,
-            "userOptions": request.item.answer,
-            "elapsedTime": request.item.elapsed_ms,
-            "isMarked": request.item.is_marked,
-        });
-        if let Some(ref sub_id) = request.item.sub_question_id {
-            q_obj["subList"] = json!([{
-                "id": sub_id,
-                "userAnswer": request.item.answer,
-            }]);
-        }
+        let q_obj = build_answer_v2_question_item(&request.item);
 
         let body = json!({
             "id": answer_id,
@@ -198,6 +190,8 @@ impl<'a> ExerciseApi<'a> {
             "answerType": "0",
             "skip": 0,
             "aiSemanticScore": false,
+            "isKnowledgePointsRepeat": true,
+            "question": q_obj.clone(),
             "questions": [q_obj],
             "practiseEntry": "qingmei_client",
         });
@@ -262,37 +256,29 @@ impl<'a> ExerciseApi<'a> {
             .filter(|s| !s.is_empty())
             .unwrap_or(&request.paper_id);
 
-        let questions: Vec<Value> = request
-            .answers
-            .iter()
-            .map(|a| {
-                let mut obj = json!({
-                    "id": a.question_id,
-                    "userOptions": a.answer,
-                    "elapsedTime": a.elapsed_ms,
-                    "isMarked": a.is_marked,
-                });
-                if let Some(ref sub_id) = a.sub_question_id {
-                    obj["subList"] = json!([{
-                        "id": sub_id,
-                        "userAnswer": a.answer,
-                    }]);
-                }
-                obj
-            })
-            .collect();
+        let questions = build_answer_v2_questions(&request.answers);
 
-        let body = json!({
+        let mut body = json!({
             "id": answer_id,
             "catalogId": json_id_value(&request.paper_id),
             "answerStatus": "1",
             "answerType": "0",
             "skip": request.answers.len(),
             "elapsedTime": request.elapsed_secs,
+            "executeAiScore": 1,
             "aiSemanticScore": true,
+            "isKnowledgePointsRepeat": true,
             "questions": questions,
             "practiseEntry": "qingmei_client",
         });
+        if let Some(first_q) = body
+            .get("questions")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.last())
+            .cloned()
+        {
+            body["question"] = first_q;
+        }
 
         let raw =
             post_main_opt::<Value>(self.client, "/api/question/answer/record/answerV2", &body)
@@ -363,66 +349,171 @@ impl<'a> ExerciseApi<'a> {
             .await
     }
 
-    /// Requests AI grading status / rubric analysis for a subjective written response
-    /// (`POST /api/office/question/answer/aiSemanticScoreStatus` & keyword analyze).
+    /// Requests AI grading status / rubric analysis for a subjective written response.
+    ///
+    /// On Zhuma's live backend, AI subjective grading runs asynchronously after submitting the
+    /// written answer via `answerV2` (`executeAiScore: 1, aiSemanticScore: true, answerStatus: "1"`):
+    /// 1. Submit/save the subjective answer when a paper/record context is provided.
+    /// 2. Poll `POST /api/office/question/answer/aiSemanticScoreStatus` (`1`=SCORING, `2`=COMPLETED, `3`=FAILED).
+    /// 3. Fetch the scored rubric points and scores from `POST /api/question/answer/answerResule`.
     pub async fn ai_score_subjective(
         &self,
         request: &AiSubjectiveScoreRequest,
     ) -> QingMeiResult<AiSubjectiveScoreResult> {
         let uid = current_user_id(self.client).unwrap_or_default();
-        let body = json!({
-            "answerId": request.question_id,
+        let mut answer_id = request
+            .record_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| request.paper_id.as_deref().filter(|s| !s.trim().is_empty()))
+            .unwrap_or(&request.question_id)
+            .to_owned();
+
+        // Step 1: When called from an active exercise session (paper/record ID present), submit
+        // the subjective answer to `answerV2` with `executeAiScore: 1` so the backend runs grading.
+        let has_session_context = request
+            .record_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || request
+                .paper_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+
+        if has_session_context {
+            let catalog_id = request
+                .paper_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&answer_id);
+            let sub_id = request
+                .sub_question_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&request.question_id);
+            let q_obj = json!({
+                "id": request.question_id,
+                "questionId": request.question_id,
+                "kind": "05",
+                "userAnswer": request.user_answer,
+                "subList": [{
+                    "id": sub_id,
+                    "subId": sub_id,
+                    "userAnswer": request.user_answer,
+                }],
+            });
+            let submit_body = json!({
+                "id": answer_id,
+                "catalogId": json_id_value(catalog_id),
+                "answerStatus": "1",
+                "answerType": "0",
+                "skip": 0,
+                "executeAiScore": 1,
+                "aiSemanticScore": true,
+                "isKnowledgePointsRepeat": true,
+                "question": q_obj.clone(),
+                "questions": [q_obj],
+                "practiseEntry": "qingmei_client",
+            });
+            if let Ok(Some(submit_raw)) = post_main_opt::<Value>(
+                self.client,
+                "/api/question/answer/record/answerV2",
+                &submit_body,
+            )
+            .await
+            {
+                if let Some(new_id) = val_str(&submit_raw, &["answerId", "id"]) {
+                    if !new_id.trim().is_empty() {
+                        answer_id = new_id;
+                    }
+                }
+            }
+        }
+
+        // Step 2: Poll `aiSemanticScoreStatus` (1 = SCORING, 2 = COMPLETED, 3 = FAILED).
+        let status_body = json!({
+            "answerId": answer_id,
             "questionId": request.question_id,
             "subQuestionId": request.sub_question_id,
             "userId": uid,
             "userAnswer": request.user_answer,
         });
 
-        let raw: Value = self
-            .client
-            .post_main("/api/office/question/answer/aiSemanticScoreStatus", &body)
-            .await?;
+        let mut last_status_raw = Value::Null;
+        let mut retried_once = false;
+        let mut final_status_code: Option<u64> = None;
 
-        let earned_score = val_f32(&raw, &["earnedScore", "score", "userScore"]).unwrap_or(0.0);
-        let max_score = val_f32(&raw, &["maxScore", "totalScore", "fullScore"]).unwrap_or(0.0);
-        let overall_comment = val_str(
-            &raw,
-            &[
-                "overallComment",
-                "suggestionAnalysis",
-                "comment",
-                "status",
-                "msg",
-            ],
+        for attempt in 0..10 {
+            let raw: Value = self
+                .client
+                .post_main("/api/office/question/answer/aiSemanticScoreStatus", &status_body)
+                .await?;
+
+            // Direct grading payload (e.g. unit test / immediate response with score/points).
+            if has_direct_ai_score_payload(&raw) {
+                return Ok(parse_direct_ai_score_result(&request.question_id, &raw));
+            }
+
+            let status_code = val_u64(&raw, &["status"]);
+            last_status_raw = raw;
+            final_status_code = status_code;
+
+            match status_code {
+                Some(2) => break, // COMPLETED
+                Some(1) => {
+                    // SCORING — wait briefly and poll again
+                    if attempt < 9 {
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                    }
+                }
+                Some(3) if !retried_once => {
+                    // FAILED — trigger retry once
+                    retried_once = true;
+                    let _ = self.ai_score_retry(&answer_id).await;
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                }
+                _ => break,
+            }
+        }
+
+        // Step 3: Fetch full scored report from `answerResule` and extract rubric points & scores.
+        if let Ok(Some(result_raw)) = post_main_opt::<Value>(
+            self.client,
+            "/api/question/answer/answerResule",
+            &json!({
+                "id": answer_id,
+                "isKnowledgePointsRepeat": true,
+            }),
         )
-        .unwrap_or_default();
+        .await
+        {
+            if let Some(parsed) = parse_ai_score_from_answer_result(
+                &result_raw,
+                &request.question_id,
+                request.sub_question_id.as_deref(),
+            ) {
+                return Ok(parsed);
+            }
+        }
 
-        let points = raw
-            .get("points")
-            .or_else(|| raw.get("keywords"))
-            .or_else(|| raw.get("rubricPoints"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .map(|p| AiSubjectivePoint {
-                        point: val_str(p, &["point", "keyword", "name", "title"])
-                            .unwrap_or_default(),
-                        hit: val_bool(p, &["hit", "isHit", "matched"]).unwrap_or(false),
-                        earned_score: val_f32(p, &["earnedScore", "score"]).unwrap_or(0.0),
-                        max_score: val_f32(p, &["maxScore", "fullScore"]).unwrap_or(0.0),
-                        feedback: val_str(p, &["feedback", "suggestionAnalysis", "analysis"]),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(AiSubjectiveScoreResult {
-            question_id: request.question_id.clone(),
-            earned_score,
-            max_score,
-            overall_comment,
-            points,
-        })
+        // Fallback if backend returned status without detailed rubric points
+        let mut fallback = parse_direct_ai_score_result(&request.question_id, &last_status_raw);
+        if fallback.overall_comment.is_empty() {
+            fallback.overall_comment = match final_status_code {
+                Some(1) => "AI 正在后台进行语义批改，请稍后再次点击刷新批改结果。".to_owned(),
+                Some(2) => {
+                    if fallback.points.is_empty() && fallback.max_score <= 0.0 {
+                        "AI 批改已完成，但当前试卷暂未返回采分点评分明细（可先点击右下角交卷生成完整报告）。"
+                            .to_owned()
+                    } else {
+                        "AI 语义批改已完成。".to_owned()
+                    }
+                }
+                Some(3) => "AI 语义批改服务暂时不可用，请稍后重试。".to_owned(),
+                _ => "暂未获取到 AI 批改明细，请先确认作答后重试。".to_owned(),
+            };
+        }
+        Ok(fallback)
     }
 
     /// Triggers retry of AI subjective grading (`POST /api/office/question/answer/aiSemanticScoreRetry`).
@@ -491,7 +582,11 @@ pub(crate) fn parse_exercise_paper(
 pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
     let id = val_str(q, &["id", "questionId"]).unwrap_or_default();
     let kind = parse_question_kind(val_str(q, &["kind", "questionType"]).as_deref());
-    let stem_html = val_str(q, &["question", "stem", "content", "searchValue"]).unwrap_or_default();
+    let stem_html = val_str(
+        q,
+        &["questionWithHtml", "question", "stem", "content", "searchValue"],
+    )
+    .unwrap_or_default();
     let material_html = val_str(q, &["material", "materialHtml", "caseContent"]);
 
     let options: Vec<QuestionOption> = q
@@ -499,10 +594,21 @@ pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|o| QuestionOption {
-                    key: val_str(o, &["option", "key", "label"]).unwrap_or_default(),
-                    content_html: val_str(o, &["content", "contentHtml", "text"])
+                .enumerate()
+                .map(|(idx, o)| {
+                    let fallback_key = ((b'A' + (idx as u8).min(25)) as char).to_string();
+                    let key = val_str(o, &["id", "option", "key", "label", "optionKey", "code"])
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(fallback_key);
+                    QuestionOption {
+                        key,
+                        content_html: val_str(
+                            o,
+                            &["text", "content", "contentHtml", "optionContent"],
+                        )
                         .unwrap_or_default(),
+                    }
                 })
                 .collect()
         })
@@ -510,20 +616,38 @@ pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
 
     let sub_questions: Vec<SubQuestionItem> = q
         .get("subList")
+        .or_else(|| q.get("subListDtoList"))
         .or_else(|| q.get("subQuestions"))
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .enumerate()
-                .map(|(idx, s)| SubQuestionItem {
-                    id: val_str(s, &["id", "subQuestionId"]).unwrap_or_default(),
-                    index: (idx + 1) as u32,
-                    prompt_html: val_str(s, &["question", "promptHtml", "content"])
+                .map(|(idx, s)| {
+                    let reference_answer_html =
+                        val_str(s, &["answer", "referenceAnswerHtml", "referenceAnswer"])
+                            .or_else(|| join_keyword_texts(s.get("answerKeyWords")));
+                    SubQuestionItem {
+                        id: val_str(s, &["subId", "id", "subQuestionId"])
+                            .unwrap_or_else(|| format!("sub-{}", idx + 1)),
+                        index: (idx + 1) as u32,
+                        prompt_html: val_str(
+                            s,
+                            &[
+                                "subQuestion",
+                                "questionWithHtml",
+                                "question",
+                                "promptHtml",
+                                "content",
+                                "title",
+                            ],
+                        )
                         .unwrap_or_default(),
-                    reference_answer_html: val_str(s, &["answer", "referenceAnswerHtml"]),
-                    analysis_html: val_str(s, &["analysis", "analysisHtml"]),
-                    max_score: val_f32(s, &["maxScore", "score"]),
-                    user_answer: val_str(s, &["userAnswer", "userOptions"]),
+                        reference_answer_html,
+                        analysis_html: val_str(s, &["subAnalysis", "analysis", "analysisHtml"]),
+                        max_score: val_f32(s, &["subScore", "maxScore", "score"])
+                            .filter(|&v| v > 0.0),
+                        user_answer: val_str(s, &["userAnswer", "subAnswer", "userOptions"]),
+                    }
                 })
                 .collect()
         })
@@ -550,12 +674,31 @@ pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
             .and_then(|arr| arr.iter().find_map(|s| val_str(s, &["qcloudFileId"])))
     });
 
-    let result_type = val_str(q, &["resultType", "isRight"]);
-    let is_correct = match result_type.as_deref() {
-        Some("1" | "true" | "right") => Some(true),
-        Some("0" | "2" | "false" | "wrong") => Some(false),
-        _ => val_bool(q, &["isCorrect"]),
+    let user_answer = val_option_letters(q, &["userOptions", "userAnswer"]);
+    let correct_answer = val_option_letters(q, &["answer", "answerArr", "correctAnswer"]);
+
+    // In Zhuma API, `resultType` uses: 0 / "00" = unanswered, 1 / "01" = correct, 2 / "02" = wrong.
+    let is_correct = match val_str(q, &["resultType"]).as_deref() {
+        Some("1" | "01" | "true" | "right") => Some(true),
+        Some("2" | "02" | "wrong") => Some(false),
+        Some("0" | "00") => None,
+        _ => match val_str(q, &["isRight"]).as_deref() {
+            Some("1" | "true" | "right") => Some(true),
+            Some("0" | "false" | "wrong") if user_answer.is_some() => Some(false),
+            _ => val_bool(q, &["isCorrect"]),
+        },
     };
+
+    let global_accuracy = val_f32(q, &["accuracy", "globalAccuracy"])
+        .or_else(|| {
+            q.get("globalAnswerData")
+                .and_then(|g| val_f32(g, &["accuracy"]))
+        })
+        .map(|v| if v > 0.0 && v <= 1.0 { v * 100.0 } else { v });
+    let most_wrong_option = val_str(q, &["fallibility", "mostWrongOption"]).or_else(|| {
+        q.get("globalAnswerData")
+            .and_then(|g| val_str(g, &["fallibility"]))
+    });
 
     QuestionItem {
         id,
@@ -565,21 +708,352 @@ pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
         material_html,
         options,
         sub_questions,
-        correct_answer: val_str(q, &["answer", "correctAnswer"]),
+        correct_answer,
         analysis_html: val_str(q, &["analysis", "analysisHtml"]),
         knowledge_points,
         year: val_str(q, &["year", "examYear"]),
         source_name: val_str(q, &["source", "sourceName", "paperName"]),
-        global_accuracy: val_f32(q, &["accuracy", "globalAccuracy"]),
-        most_wrong_option: val_str(q, &["fallibility", "mostWrongOption"]),
+        global_accuracy,
+        most_wrong_option,
         is_favorited: val_bool(q, &["collectStatus", "isFavorited"]).unwrap_or(false),
         note_content: val_str(q, &["noteValue", "noteContent", "notesValue"]),
         has_video_analysis: video_id.is_some(),
         video_id,
-        user_answer: val_str(q, &["userOptions", "userAnswer"]),
+        user_answer,
         is_correct,
-        is_marked: val_bool(q, &["isMarked", "markStatus"]).unwrap_or(false),
+        is_marked: val_bool(q, &["isMarked", "markStatus", "tab"]).unwrap_or(false),
     }
+}
+
+fn val_option_letters(obj: &Value, keys: &[&str]) -> Option<String> {
+    for &k in keys {
+        match obj.get(k) {
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+            Some(Value::Array(arr)) => {
+                let joined: String = arr
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::String(s) => {
+                            let t = s.trim();
+                            if t.is_empty() {
+                                None
+                            } else {
+                                Some(t.to_owned())
+                            }
+                        }
+                        Value::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                if !joined.is_empty() {
+                    return Some(joined);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn join_keyword_texts(val: Option<&Value>) -> Option<String> {
+    let arr = val.and_then(Value::as_array)?;
+    let joined: String = arr
+        .iter()
+        .filter_map(|item| val_str(item, &["text", "content", "keyword"]))
+        .collect();
+    if joined.trim().is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+fn option_letters_json(answer: &str) -> Value {
+    let trimmed = answer.trim();
+    if trimmed.is_empty() {
+        return json!([]);
+    }
+    let letters: Vec<String> = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .collect();
+    if !letters.is_empty() && letters.len() == trimmed.replace([',', ' '], "").len() {
+        json!(letters)
+    } else {
+        json!([trimmed])
+    }
+}
+
+fn build_answer_v2_question_item(a: &qingmei_shared::AnswerItemPayload) -> Value {
+    let elapsed_secs = (a.elapsed_ms.max(0) + 999) / 1000;
+    if let Some(ref sub_id) = a.sub_question_id {
+        json!({
+            "id": a.question_id,
+            "questionId": a.question_id,
+            "kind": "05",
+            "elapsedTime": elapsed_secs,
+            "isMarked": a.is_marked,
+            "tab": i32::from(a.is_marked),
+            "subList": [{
+                "id": sub_id,
+                "subId": sub_id,
+                "userAnswer": a.answer,
+                "elapsedTime": elapsed_secs,
+            }],
+        })
+    } else {
+        json!({
+            "id": a.question_id,
+            "questionId": a.question_id,
+            "userOptions": option_letters_json(&a.answer),
+            "elapsedTime": elapsed_secs,
+            "isMarked": a.is_marked,
+            "tab": i32::from(a.is_marked),
+        })
+    }
+}
+
+fn build_answer_v2_questions(answers: &[qingmei_shared::AnswerItemPayload]) -> Vec<Value> {
+    let mut order: Vec<String> = Vec::new();
+    let mut grouped: BTreeMap<String, Vec<&qingmei_shared::AnswerItemPayload>> = BTreeMap::new();
+    for a in answers {
+        if !grouped.contains_key(&a.question_id) {
+            order.push(a.question_id.clone());
+        }
+        grouped.entry(a.question_id.clone()).or_default().push(a);
+    }
+
+    order
+        .into_iter()
+        .filter_map(|qid| {
+            let group = grouped.remove(&qid)?;
+            let first = *group.first()?;
+            if group.iter().any(|a| a.sub_question_id.is_some()) {
+                let elapsed_secs = (first.elapsed_ms.max(0) + 999) / 1000;
+                let sub_list: Vec<Value> = group
+                    .iter()
+                    .map(|a| {
+                        let sid = a.sub_question_id.as_deref().unwrap_or(&a.question_id);
+                        json!({
+                            "id": sid,
+                            "subId": sid,
+                            "userAnswer": a.answer,
+                            "elapsedTime": (a.elapsed_ms.max(0) + 999) / 1000,
+                        })
+                    })
+                    .collect();
+                Some(json!({
+                    "id": qid,
+                    "questionId": qid,
+                    "kind": "05",
+                    "elapsedTime": elapsed_secs,
+                    "isMarked": first.is_marked,
+                    "tab": i32::from(first.is_marked),
+                    "subList": sub_list,
+                }))
+            } else {
+                Some(build_answer_v2_question_item(first))
+            }
+        })
+        .collect()
+}
+
+fn has_direct_ai_score_payload(raw: &Value) -> bool {
+    raw.get("earnedScore").is_some()
+        || raw.get("userScore").is_some()
+        || raw.get("maxScore").is_some()
+        || raw.get("points").and_then(Value::as_array).is_some()
+        || raw.get("keywords").and_then(Value::as_array).is_some()
+        || raw.get("rubricPoints").and_then(Value::as_array).is_some()
+        || val_str(raw, &["overallComment", "suggestionAnalysis", "comment"]).is_some()
+}
+
+fn parse_direct_ai_score_result(question_id: &str, raw: &Value) -> AiSubjectiveScoreResult {
+    let earned_score = val_f32(raw, &["earnedScore", "score", "userScore"]).unwrap_or(0.0);
+    let max_score = val_f32(raw, &["maxScore", "totalScore", "fullScore"]).unwrap_or(0.0);
+    let overall_comment =
+        val_str(raw, &["overallComment", "suggestionAnalysis", "comment", "msg"])
+            .unwrap_or_default();
+
+    let points = raw
+        .get("points")
+        .or_else(|| raw.get("keywords"))
+        .or_else(|| raw.get("rubricPoints"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|p| AiSubjectivePoint {
+                    point: val_str(p, &["point", "keyword", "text", "name", "title"])
+                        .unwrap_or_default(),
+                    hit: val_bool(p, &["hit", "isHit", "matched"]).unwrap_or(false),
+                    earned_score: val_f32(p, &["earnedScore", "userScore", "score"]).unwrap_or(0.0),
+                    max_score: val_f32(p, &["maxScore", "fullScore", "score"]).unwrap_or(0.0),
+                    feedback: val_str(p, &["feedback", "suggestionAnalysis", "analysis"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    AiSubjectiveScoreResult {
+        question_id: question_id.to_owned(),
+        earned_score,
+        max_score,
+        overall_comment,
+        points,
+    }
+}
+
+fn parse_ai_score_from_answer_result(
+    raw: &Value,
+    question_id: &str,
+    sub_question_id: Option<&str>,
+) -> Option<AiSubjectiveScoreResult> {
+    let candidate_lists: [Option<&Vec<Value>>; 5] = [
+        raw.get("questions").and_then(Value::as_array),
+        raw.get("answerResult")
+            .and_then(|ar| ar.get("questions"))
+            .and_then(Value::as_array),
+        raw.get("subjectivity")
+            .and_then(|s| s.get("questions"))
+            .and_then(Value::as_array),
+        raw.get("testPaper")
+            .and_then(|tp| tp.get("questions"))
+            .and_then(Value::as_array),
+        raw.as_array(),
+    ];
+
+    let target_q = candidate_lists
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|q| {
+            val_str(q, &["id", "questionId"]).as_deref() == Some(question_id)
+        })
+        .or_else(|| {
+            candidate_lists
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|q| {
+                    q.get("subList").and_then(Value::as_array).is_some()
+                        || q.get("subListDtoList").and_then(Value::as_array).is_some()
+                })
+        })?;
+
+    let subs = target_q
+        .get("subList")
+        .or_else(|| target_q.get("subListDtoList"))
+        .and_then(Value::as_array);
+
+    let target_sub = subs
+        .and_then(|arr| {
+            if let Some(sid) = sub_question_id.filter(|s| !s.trim().is_empty()) {
+                arr.iter()
+                    .find(|s| val_str(s, &["subId", "id", "subQuestionId"]).as_deref() == Some(sid))
+                    .or_else(|| arr.first())
+            } else {
+                arr.first()
+            }
+        })
+        .unwrap_or(target_q);
+
+    let user_kws = target_sub
+        .get("userAnswerKeyWords")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut points = Vec::new();
+    if let Some(sub_kws) = target_sub.get("subKeyWordList").and_then(Value::as_array) {
+        for kw in sub_kws {
+            if val_str(kw, &["isSubKeyWord"]).as_deref() == Some("0") {
+                continue;
+            }
+            let kw_id = val_str(kw, &["id"]);
+            let text = val_str(kw, &["text", "keyword", "point", "name"]).unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            let kw_max = val_f32(kw, &["score", "maxScore"]).unwrap_or(0.0);
+
+            let matched = user_kws.iter().find(|uk| {
+                val_str(uk, &["isSubKeyWord"]).as_deref() != Some("0")
+                    && ((kw_id.is_some() && val_str(uk, &["id"]) == kw_id)
+                        || val_str(uk, &["text"]).as_deref() == Some(text.as_str()))
+            });
+
+            let kw_earned = matched
+                .and_then(|uk| val_f32(uk, &["userScore", "earnedScore"]))
+                .or_else(|| val_f32(kw, &["userScore", "earnedScore"]))
+                .unwrap_or(0.0);
+            let hit = kw_earned > 0.0 || val_bool(kw, &["hit", "isHit"]).unwrap_or(false);
+            let feedback = matched
+                .and_then(|uk| val_str(uk, &["suggestionAnalysis", "feedback"]))
+                .or_else(|| val_str(kw, &["suggestionAnalysis", "feedback"]))
+                .or_else(|| {
+                    if kw_max > 0.0 && kw_earned >= kw_max {
+                        Some("完整命中采分点".to_owned())
+                    } else if kw_earned > 0.0 {
+                        Some("部分命中采分点".to_owned())
+                    } else {
+                        Some("未命中该采分点".to_owned())
+                    }
+                });
+
+            points.push(AiSubjectivePoint {
+                point: text,
+                hit,
+                earned_score: kw_earned,
+                max_score: kw_max,
+                feedback,
+            });
+        }
+    }
+
+    let sum_earned: f32 = points.iter().map(|p| p.earned_score).sum();
+    let sum_max: f32 = points.iter().map(|p| p.max_score).sum();
+    let earned_score = val_f32(target_sub, &["userSubScore", "userScore", "earnedScore"])
+        .unwrap_or(sum_earned);
+    let max_score = val_f32(target_sub, &["subScore", "maxScore", "score"])
+        .filter(|&v| v > 0.0)
+        .unwrap_or(sum_max);
+
+    if points.is_empty() && max_score <= 0.0 && earned_score <= 0.0 {
+        return None;
+    }
+
+    let hit_count = points.iter().filter(|p| p.hit).count();
+    let overall_comment = val_str(
+        target_sub,
+        &["suggestionAnalysis", "overallComment", "aiComment", "comment"],
+    )
+    .unwrap_or_else(|| {
+        if !points.is_empty() {
+            format!(
+                "AI 语义批改完成：共命中 {} / {} 个核心采分点，综合得分 {:.1} / {:.1} 分。",
+                hit_count,
+                points.len(),
+                earned_score,
+                max_score
+            )
+        } else {
+            format!("AI 语义批改完成：得分 {:.1} / {:.1} 分。", earned_score, max_score)
+        }
+    });
+
+    Some(AiSubjectiveScoreResult {
+        question_id: question_id.to_owned(),
+        earned_score,
+        max_score,
+        overall_comment,
+        points,
+    })
 }
 
 fn parse_practice_report(

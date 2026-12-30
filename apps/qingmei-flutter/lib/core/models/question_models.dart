@@ -819,16 +819,22 @@ class AiSubjectiveScoreRequest {
     required this.questionId,
     this.subQuestionId,
     required this.userAnswer,
+    this.paperId,
+    this.recordId,
   });
 
   final String questionId;
   final String? subQuestionId;
   final String userAnswer;
+  final String? paperId;
+  final String? recordId;
 
   Map<String, dynamic> toJson() => {
         'questionId': questionId,
         'subQuestionId': subQuestionId,
         'userAnswer': userAnswer,
+        if (paperId != null && paperId!.isNotEmpty) 'paperId': paperId,
+        if (recordId != null && recordId!.isNotEmpty) 'recordId': recordId,
       };
 }
 

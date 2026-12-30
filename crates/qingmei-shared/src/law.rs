@@ -57,6 +57,7 @@ pub struct LawSearchHit {
     pub chapter_title: Option<String>,
     pub article_no: String,
     pub snippet_html: String,
+    pub content_html: String,
     pub matched_terms: Vec<String>,
     pub rank: f64,
 }

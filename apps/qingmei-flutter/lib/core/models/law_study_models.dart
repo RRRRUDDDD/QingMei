@@ -52,6 +52,7 @@ class LawSearchHit {
     this.chapterTitle,
     required this.articleNo,
     required this.snippetHtml,
+    this.contentHtml = '',
     this.matchedTerms = const [],
     this.rank = 0,
   });
@@ -62,6 +63,7 @@ class LawSearchHit {
   final String? chapterTitle;
   final String articleNo;
   final String snippetHtml;
+  final String contentHtml;
   final List<String> matchedTerms;
   final double rank;
 
@@ -72,6 +74,7 @@ class LawSearchHit {
         chapterTitle: json['chapterTitle'] as String?,
         articleNo: json['articleNo']?.toString() ?? '',
         snippetHtml: json['snippetHtml']?.toString() ?? '',
+        contentHtml: json['contentHtml']?.toString() ?? '',
         matchedTerms: (json['matchedTerms'] as List<dynamic>? ?? const [])
             .map((e) => e.toString())
             .toList(),

@@ -21,9 +21,9 @@ class LawsRecitePage extends ConsumerStatefulWidget {
 
 class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     with SingleTickerProviderStateMixin {
-  int _activeSegment = 0; // 0: 电子法条（离线FTS5）, 1: 985背诵卡片
+  int _activeSegment = 0; // 0: 电子法条, 1: 985 背诵
 
-  // Offline Laws FTS5 state
+  // Offline laws search state
   final _searchCtrl = TextEditingController();
   LawVersionInfo? _lawVersion;
   bool _checkingVersion = false;
@@ -34,6 +34,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
   Timer? _debounce;
 
   // 985 Recite cards state
+  BusinessType? _loadedBiz;
   bool _loadingRecite = true;
   Object? _reciteError;
   ReciteGraspStats? _reciteStats;
@@ -110,7 +111,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       });
       showQingMeiSnackBar(
         context,
-        '离线法条库同步完成：${info.totalLaws} 部法律 / ${info.totalArticles} 条法条',
+        '法条库已更新：${info.totalLaws} 部法律，${info.totalArticles} 条',
       );
       if (_searchCtrl.text.trim().isNotEmpty) {
         _searchStatutes(_searchCtrl.text);
@@ -120,7 +121,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       setState(() => _syncingStatutes = false);
       showQingMeiSnackBar(
         context,
-        e is ApiErrorDto ? e.message : '同步法条库失败：$e',
+        e is ApiErrorDto ? e.message : '同步失败：$e',
         isError: true,
       );
     }
@@ -172,6 +173,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       });
     }
     try {
+      _loadedBiz = ref.read(activeBusinessTypeProvider);
       final api = ref.read(qingMeiApiProvider);
       final results = await Future.wait([
         api.lawReciteStats(),
@@ -261,7 +263,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       if (status != null) {
         showQingMeiSnackBar(
           context,
-          status == ReciteGraspStatus.grasped ? '已标记为掌握' : '已加入未掌握复习队列',
+          status == ReciteGraspStatus.grasped ? '已掌握' : '已标为未掌握',
         );
         if (_cardIndex < _filteredCards.length - 1) {
           _goToCard(_cardIndex + 1);
@@ -269,7 +271,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       } else if (isImportant != null) {
         showQingMeiSnackBar(
           context,
-          isImportant ? '已标为重点记忆卡' : '已取消重点标记',
+          isImportant ? '已标为重点' : '已取消重点',
         );
       }
     } catch (e) {
@@ -277,7 +279,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       setState(() => _updatingCard = false);
       showQingMeiSnackBar(
         context,
-        e is ApiErrorDto ? e.message : '更新卡片状态失败：$e',
+        e is ApiErrorDto ? e.message : '操作失败：$e',
         isError: true,
       );
     }
@@ -308,6 +310,10 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
 
   @override
   Widget build(BuildContext context) {
+    final biz = ref.watch(activeBusinessTypeProvider);
+    if (_loadedBiz != null && _loadedBiz != biz && !_loadingRecite) {
+      Future.microtask(_loadReciteDeck);
+    }
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
     final pad = isPhone ? 14.0 : 24.0;
@@ -323,8 +329,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             QingMeiPageHeader(
-              title: '电子法条与 985 背诵',
-              subtitle: '本地 SQLite FTS5 毫秒检索 · 3D 翻卡高效背诵记忆',
+              title: '法条与背诵',
               icon: Icons.gavel_rounded,
               actions: [
                 if (_activeSegment == 0)
@@ -337,13 +342,13 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.sync_rounded, size: 17),
-                    label: Text(_syncingStatutes ? '同步离线库...' : '同步法条库'),
+                    label: Text(_syncingStatutes ? '同步中...' : '同步法条'),
                   )
                 else
                   OutlinedButton.icon(
                     onPressed: _loadReciteDeck,
                     icon: const Icon(Icons.refresh_rounded, size: 17),
-                    label: const Text('刷新卡组'),
+                    label: const Text('刷新'),
                   ),
               ],
             ),
@@ -354,12 +359,12 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                 ButtonSegment(
                   value: 0,
                   icon: Icon(Icons.manage_search_rounded, size: 17),
-                  label: Text('电子法条（离线 FTS5）'),
+                  label: Text('电子法条'),
                 ),
                 ButtonSegment(
                   value: 1,
                   icon: Icon(Icons.style_rounded, size: 17),
-                  label: Text('985 背诵卡片'),
+                  label: Text('985 背诵'),
                 ),
               ],
               selected: {_activeSegment},
@@ -373,7 +378,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
             const SizedBox(height: 16),
             Expanded(
               child: _activeSegment == 0
-                  ? _buildLawsFts5Pane(cs, ext, isPhone)
+                  ? _buildLawsSearchPane(cs, ext, isPhone)
                   : _buildReciteDeckPane(cs, ext, isPhone),
             ),
           ],
@@ -382,7 +387,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     );
   }
 
-  Widget _buildLawsFts5Pane(
+  Widget _buildLawsSearchPane(
     ColorScheme cs,
     QingMeiColors ext,
     bool isPhone,
@@ -398,7 +403,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // NotebookLM centered search bar + version info
+        // Centered search bar + version info
         Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
@@ -411,7 +416,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                   TextField(
                     controller: _searchCtrl,
                     decoration: InputDecoration(
-                      hintText: '空格分隔多关键词极速检索（如：民法典 抵押权 优先受偿）',
+                      hintText: '输入关键词，空格分隔（如：民法典 抵押权）',
                       prefixIcon: Icon(Icons.search_rounded, color: cs.primary),
                       suffixIcon: _searchCtrl.text.isNotEmpty
                           ? IconButton(
@@ -440,11 +445,11 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                       ),
                       Text(
                         _checkingVersion
-                            ? '正在检测离线法条版本...'
+                            ? '检查版本中...'
                             : _lawVersion != null &&
                                     _lawVersion!.totalArticles > 0
-                                ? '版本 ${_lawVersion!.version.isEmpty ? "本地已就绪" : _lawVersion!.version} · ${_lawVersion!.totalLaws} 部法律 · ${_lawVersion!.totalArticles} 条'
-                                : '本地法条库尚未同步，点击右上角「同步法条库」下载离线索引',
+                                ? '${_lawVersion!.version.isEmpty ? "已同步" : "版本 ${_lawVersion!.version}"} · ${_lawVersion!.totalLaws} 部法律 · ${_lawVersion!.totalArticles} 条'
+                                : '尚未同步法条库，点击右上角「同步法条」下载',
                         style: Theme.of(context)
                             .textTheme
                             .bodySmall
@@ -479,7 +484,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
         const SizedBox(height: 14),
         Expanded(
           child: _searchingLaws
-              ? const QingMeiLoadingView(message: 'FTS5 离线检索中...')
+              ? const QingMeiLoadingView(message: '搜索中...')
               : _lawSearchError != null
                   ? QingMeiErrorView(
                       error: _lawSearchError!,
@@ -489,11 +494,11 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                       ? QingMeiEmptyView(
                           icon: Icons.gavel_rounded,
                           title: _searchCtrl.text.trim().isEmpty
-                              ? '输入关键词开始离线查法条'
-                              : '未找到匹配的法条',
+                              ? '输入关键词搜索法条'
+                              : '未找到相关法条',
                           subtitle: _searchCtrl.text.trim().isEmpty
-                              ? '支持法典名称与条款内容组合搜索，无网络也可毫秒响应'
-                              : '请检查关键词拼写，或点击「同步法条库」更新最新法典',
+                              ? null
+                              : '可更换关键词或同步最新法条',
                         )
                       : Center(
                           child: ConstrainedBox(
@@ -510,29 +515,38 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                                   onTap: () => showAdaptiveDialogOrSheet<void>(
                                     context: context,
                                     title: '${hit.lawTitle} · ${hit.articleNo}',
-                                    builder: (_) => Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (hit.chapterTitle != null &&
-                                            hit.chapterTitle!.isNotEmpty) ...[
-                                          Text(
-                                            hit.chapterTitle!,
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .labelLarge
-                                                ?.copyWith(
-                                                  color: cs.onSurfaceVariant,
-                                                ),
-                                          ),
-                                          const SizedBox(height: 10),
-                                        ],
-                                        RichHtmlView(
-                                          html: hit.snippetHtml,
-                                          fontSize: 15.5,
+                                    builder: (_) => ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxHeight: 540,
+                                      ),
+                                      child: SingleChildScrollView(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (hit.chapterTitle != null &&
+                                                hit.chapterTitle!.isNotEmpty) ...[
+                                              Text(
+                                                hit.chapterTitle!,
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .labelLarge
+                                                    ?.copyWith(
+                                                      color: cs.onSurfaceVariant,
+                                                    ),
+                                              ),
+                                              const SizedBox(height: 10),
+                                            ],
+                                            RichHtmlView(
+                                              html: hit.contentHtml.isNotEmpty
+                                                  ? hit.contentHtml
+                                                  : hit.snippetHtml,
+                                              fontSize: 15.5,
+                                            ),
+                                          ],
                                         ),
-                                      ],
+                                      ),
                                     ),
                                   ),
                                   child: Column(
@@ -609,7 +623,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     bool isPhone,
   ) {
     if (_loadingRecite) {
-      return const QingMeiLoadingView(message: '正在加载 985 背诵卡片...');
+      return const QingMeiLoadingView(message: '加载中...');
     }
     if (_reciteError != null) {
       return QingMeiErrorView(error: _reciteError!, onRetry: _loadReciteDeck);
@@ -726,8 +740,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
               if (currentCard == null)
                 const QingMeiEmptyView(
                   icon: Icons.style_outlined,
-                  title: '当前筛选下没有背诵卡片',
-                  subtitle: '切换筛选条件或刷新卡组即可继续背诵',
+                  title: '暂无背诵卡片',
                 )
               else ...[
                 // 3D Y-axis flip card with swipe gesture
@@ -791,7 +804,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                     FilledButton.tonalIcon(
                       onPressed: _toggleFlip,
                       icon: const Icon(Icons.flip_rounded, size: 18),
-                      label: const Text('翻转卡片'),
+                      label: const Text('翻面'),
                     ),
                     OutlinedButton.icon(
                       onPressed: _cardIndex < cards.length - 1
@@ -851,7 +864,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  '提示：点击卡片或按空格键翻转，左右滑动或方向键 ←/→ 切换卡片',
+                  '空格翻面 · ←/→ 切卡',
                   textAlign: TextAlign.center,
                   style: Theme.of(context)
                       .textTheme
@@ -950,7 +963,7 @@ class _ReciteCardFace extends StatelessWidget {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  isBack ? '背面 · 核心法条与解析' : '正面 · 考点提问',
+                  isBack ? '背面' : '正面',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -1000,7 +1013,7 @@ class _ReciteCardFace extends StatelessWidget {
               RichHtmlView(html: card.frontHtml, fontSize: 15.5)
             else
               Text(
-                '先尝试在脑中复述核心构成要件与例外情形，再点击翻面核对答案。',
+                '点击翻面查看答案',
                 style: Theme.of(context)
                     .textTheme
                     .bodyMedium
@@ -1011,7 +1024,7 @@ class _ReciteCardFace extends StatelessWidget {
               RichHtmlView(html: card.backHtml, fontSize: 15)
             else
               Text(
-                '暂无背面详细内容',
+                '暂无内容',
                 style: Theme.of(context)
                     .textTheme
                     .bodyMedium
@@ -1038,7 +1051,7 @@ class _ReciteCardFace extends StatelessWidget {
               Icon(Icons.touch_app_rounded, size: 15, color: cs.onSurfaceVariant),
               const SizedBox(width: 6),
               Text(
-                isBack ? '点击翻回正面' : '点击翻转查看答案',
+                isBack ? '点击翻回正面' : '点击翻面',
                 style: Theme.of(context)
                     .textTheme
                     .labelSmall

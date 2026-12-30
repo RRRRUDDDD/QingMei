@@ -856,10 +856,13 @@ pub fn CbtExercisePage() -> impl IntoView {
                             }
                             ai_scoring.set(true);
                             let key_store = sk_ai.clone();
+                            let cur_paper = paper.get_untracked();
                             let req = AiSubjectiveScoreRequest {
                                 question_id: qid_ai.clone(),
                                 sub_question_id: sub_ai.clone(),
                                 user_answer: text,
+                                paper_id: cur_paper.as_ref().map(|p| p.paper_id.clone()),
+                                record_id: cur_paper.and_then(|p| p.record_id),
                             };
                             spawn_local(async move {
                                 match ipc::exercise_ai_score(req).await {

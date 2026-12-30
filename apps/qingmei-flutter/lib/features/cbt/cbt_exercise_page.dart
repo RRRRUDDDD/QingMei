@@ -264,14 +264,27 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
     }
   }
 
+  Set<String> _parseOptionLetters(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const {};
+    return raw
+        .toUpperCase()
+        .split('')
+        .where((c) => RegExp(r'[A-Z]').hasMatch(c))
+        .toSet();
+  }
+
+  String _resolvedOptionKey(QuestionOption opt, int index) {
+    final trimmed = opt.key.trim().toUpperCase();
+    if (trimmed.isNotEmpty) return trimmed;
+    return String.fromCharCode(65 + index.clamp(0, 25));
+  }
+
   void _selectOption(QuestionItem q, String optionKey) {
     final normalized = optionKey.trim().toUpperCase();
+    if (normalized.isEmpty) return;
     String nextAnswer;
     if (q.kind.isMulti) {
-      final current = (_answers[q.id] ?? '')
-          .split('')
-          .where((c) => RegExp(r'[A-Z]').hasMatch(c))
-          .toSet();
+      final current = _parseOptionLetters(_answers[q.id]).toSet();
       if (!current.remove(normalized)) {
         current.add(normalized);
       }
@@ -307,7 +320,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
     try {
       await ref.read(qingMeiApiProvider).pbToggleFavorite(q.id, next);
       if (mounted) {
-        showQingMeiSnackBar(context, next ? '已加入收藏夹' : '已取消收藏');
+        showQingMeiSnackBar(context, next ? '已收藏' : '已取消收藏');
       }
     } catch (e) {
       if (!mounted) return;
@@ -320,7 +333,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       });
       showQingMeiSnackBar(
         context,
-        e is ApiErrorDto ? e.message : '收藏操作失败：$e',
+        e is ApiErrorDto ? e.message : '收藏失败：$e',
         isError: true,
       );
     }
@@ -345,7 +358,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   maxLines: 6,
                   minLines: 4,
                   decoration: const InputDecoration(
-                    hintText: '记录易错陷阱、核心法条或解题口诀...',
+                    hintText: '写下解题思路或笔记...',
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -383,7 +396,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                                 if (mounted) {
                                   showQingMeiSnackBar(
                                     context,
-                                    e is ApiErrorDto ? e.message : '保存笔记失败：$e',
+                                    e is ApiErrorDto ? e.message : '保存失败：$e',
                                     isError: true,
                                   );
                                 }
@@ -398,7 +411,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                                 color: Colors.white,
                               ),
                             )
-                          : const Text('保存笔记'),
+                          : const Text('保存'),
                     ),
                   ],
                 ),
@@ -415,7 +428,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
     final videoId = q.videoId ?? q.id;
     await showAdaptiveDialogOrSheet<void>(
       context: context,
-      title: '名师视频解析',
+      title: '视频解析',
       builder: (ctx) {
         return FutureBuilder<TeacherVideoSignInfo>(
           future: ref.read(qingMeiApiProvider).pbTeacherVideoSign(
@@ -429,7 +442,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               );
             }
             if (snap.hasError) {
-              return Text('获取视频解析签名失败：${snap.error}');
+              return Text('获取视频失败：${snap.error}');
             }
             final info = snap.data!;
             return Column(
@@ -437,7 +450,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  info.title?.isNotEmpty == true ? info.title! : '本题名师精讲解析',
+                  info.title?.isNotEmpty == true ? info.title! : '视频解析',
                   style: Theme.of(ctx)
                       .textTheme
                       .titleMedium
@@ -445,9 +458,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 ),
                 const SizedBox(height: 8),
                 if (info.durationSecs != null)
-                  Text('视频时长：${formatDurationSecs(info.durationSecs!)}'),
-                if (info.fileId.isNotEmpty)
-                  Text('腾讯云 FileID：${info.fileId}'),
+                  Text('时长：${formatDurationSecs(info.durationSecs!)}'),
                 const SizedBox(height: 14),
                 if (info.videoUrl != null && info.videoUrl!.isNotEmpty)
                   FilledButton.icon(
@@ -458,10 +469,10 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                       }
                     },
                     icon: const Icon(Icons.play_circle_outline_rounded),
-                    label: const Text('打开视频解析'),
+                    label: const Text('播放视频'),
                   )
                 else
-                  const Text('已获取视频签名凭证，暂未返回直接播放地址。'),
+                  const Text('暂无可播放的视频地址'),
               ],
             );
           },
@@ -474,7 +485,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
     final key = _subKey(q.id, subId ?? 'main');
     final answerText = _subAnswers[key]?.trim() ?? '';
     if (answerText.isEmpty) {
-      showQingMeiSnackBar(context, '请先填写作答内容再发起 AI 批改', isError: true);
+      showQingMeiSnackBar(context, '请先输入答案', isError: true);
       return;
     }
 
@@ -485,6 +496,8 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               questionId: q.id,
               subQuestionId: subId,
               userAnswer: answerText,
+              paperId: _paper?.paperId ?? widget.paperId,
+              recordId: _paper?.recordId ?? widget.recordId,
             ),
           );
       if (!mounted) return;
@@ -494,14 +507,14 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       });
       showQingMeiSnackBar(
         context,
-        'AI 语义批改完成：${result.earnedScore.toStringAsFixed(1)} / ${result.maxScore.toStringAsFixed(1)} 分',
+        '批改完成：${result.earnedScore.toStringAsFixed(1)} / ${result.maxScore.toStringAsFixed(1)} 分',
       );
     } catch (e) {
       if (!mounted) return;
       setState(() => _scoringKeys.remove(key));
       showQingMeiSnackBar(
         context,
-        e is ApiErrorDto ? e.message : 'AI 批改失败：$e',
+        e is ApiErrorDto ? e.message : '批改失败：$e',
         isError: true,
       );
     }
@@ -517,13 +530,13 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       builder: (ctx) {
         final answered = _countAnswered(paper);
         return Text(
-          '当前已作答 $answered / ${paper.questions.length} 题，用时 ${formatDurationSecs(_elapsedSecs)}。确认提交试卷并查看成绩报告吗？',
+          '已作答 $answered / ${paper.questions.length} 题，用时 ${formatDurationSecs(_elapsedSecs)}，确定交卷吗？',
         );
       },
       actionsBuilder: (ctx) => [
         TextButton(
           onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('继续检查'),
+          child: const Text('继续作答'),
         ),
         FilledButton(
           onPressed: () => Navigator.of(ctx).pop(true),
@@ -584,8 +597,8 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       showQingMeiSnackBar(
         context,
         e is ApiErrorDto
-            ? '当前网络异常，交卷请求已加入离线队列稍后自动同步（${e.message}）'
-            : '离线队列已保存您的作答草稿，恢复网络后将自动同步交卷',
+            ? '网络异常，答案已暂存，联网后自动提交（${e.message}）'
+            : '网络异常，答案已暂存，联网后自动提交',
       );
     }
   }
@@ -593,7 +606,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   Future<void> _showReportModal(PracticeReport report) async {
     await showAdaptiveDialogOrSheet<void>(
       context: context,
-      title: '交卷成绩报告',
+      title: '成绩报告',
       builder: (ctx) {
         final cs = Theme.of(ctx).colorScheme;
         final ext = ctx.qmColors;
@@ -622,7 +635,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   Text(
                     report.title.isNotEmpty
                         ? report.title
-                        : (widget.title ?? '本次模考成绩'),
+                        : (widget.title ?? '本次成绩'),
                     textAlign: TextAlign.center,
                     style: Theme.of(ctx).textTheme.bodyMedium,
                   ),
@@ -658,7 +671,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       actionsBuilder: (ctx) => [
         OutlinedButton(
           onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('留在本页看解析'),
+          child: const Text('查看解析'),
         ),
         FilledButton(
           onPressed: () {
@@ -728,7 +741,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   void _openThemeAndFontModal() {
     showAdaptiveDialogOrSheet<void>(
       context: context,
-      title: '机考配色与字号设置',
+      title: '配色与字号',
       builder: (ctx) {
         return Consumer(
           builder: (ctx, ref, _) {
@@ -738,7 +751,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '官方 5 套机考风格（独立于全局深浅模式）',
+                  '主题配色',
                   style: Theme.of(ctx)
                       .textTheme
                       .titleSmall
@@ -806,7 +819,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 Row(
                   children: [
                     Text(
-                      '题干字号缩放：${(prefs.fontScale * 100).round()}%',
+                      '字号：${(prefs.fontScale * 100).round()}%',
                       style: Theme.of(ctx)
                           .textTheme
                           .titleSmall
@@ -925,10 +938,14 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
         LogicalKeyboardKey.keyD: 'D',
       };
       final mapped = keyMap[key];
-      if (mapped != null &&
-          currentQ.options.any((o) => o.key.toUpperCase() == mapped)) {
-        _selectOption(currentQ, mapped);
-        return KeyEventResult.handled;
+      if (mapped != null) {
+        final hasOption = currentQ.options.asMap().entries.any(
+              (entry) => _resolvedOptionKey(entry.value, entry.key) == mapped,
+            );
+        if (hasOption) {
+          _selectOption(currentQ, mapped);
+          return KeyEventResult.handled;
+        }
       }
     }
     return KeyEventResult.ignored;
@@ -945,7 +962,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
 
     final examTitle = (_paper?.title.isNotEmpty == true)
         ? _paper!.title
-        : (widget.title?.isNotEmpty == true ? widget.title! : '沉浸式机考练习');
+        : (widget.title?.isNotEmpty == true ? widget.title! : '机考练习');
 
     return Focus(
       focusNode: _keyboardFocusNode,
@@ -964,7 +981,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    tooltip: '退出机考',
+                    tooltip: '退出',
                     onPressed: () => context.go('/question-bank'),
                     icon: const Icon(
                       Icons.arrow_back_rounded,
@@ -1013,7 +1030,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 const SyncBadge(compact: true),
                 const SizedBox(width: 6),
                 IconButton(
-                  tooltip: '离线法条速查',
+                  tooltip: '查法条',
                   onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
                   icon: const Icon(
                     Icons.gavel_rounded,
@@ -1022,7 +1039,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   ),
                 ),
                 IconButton(
-                  tooltip: '机考风格与字号',
+                  tooltip: '配色与字号',
                   onPressed: _openThemeAndFontModal,
                   icon: const Icon(
                     Icons.palette_outlined,
@@ -1036,20 +1053,20 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
             _buildCbtToolbar(palette, prefs, examTitle, isPhone),
             Expanded(
               child: _loading
-                  ? const QingMeiLoadingView(message: '正在加载机考试卷...')
+                  ? const QingMeiLoadingView(message: '加载试卷中...')
                   : _error != null
                       ? QingMeiErrorView(error: _error!, onRetry: _loadPaper)
                       : (_paper == null || _paper!.questions.isEmpty)
                           ? QingMeiEmptyView(
                               icon: Icons.quiz_outlined,
-                              title: '试卷暂无题目',
-                              subtitle: '请返回题库选择其他考点或真题试卷',
+                              title: '暂无题目',
                               action: FilledButton(
                                 onPressed: () => context.go('/question-bank'),
                                 child: const Text('返回题库'),
                               ),
                             )
                           : Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Expanded(
                                   child: _buildCurrentQuestionWorkspace(
@@ -1114,7 +1131,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                                         ),
                                         const SizedBox(height: 12),
                                         Text(
-                                          '快捷键：←/→ 切题 · A-D/1-4 选答案 · Space 标记',
+                                          '←/→ 切题 · A-D 选答案 · 空格 标记',
                                           style: TextStyle(
                                             fontSize: 11,
                                             color: palette.mutedText,
@@ -1241,13 +1258,13 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               ],
               if (showTopSafe)
                 IconButton(
-                  tooltip: '机考风格与字号',
+                  tooltip: '配色与字号',
                   onPressed: _openThemeAndFontModal,
                   icon: const Icon(Icons.palette_outlined, color: Colors.white),
                   visualDensity: VisualDensity.compact,
                 ),
               IconButton(
-                tooltip: '离线法条速查',
+                tooltip: '查法条',
                 onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
                 icon: Icon(
                   Icons.gavel_rounded,
@@ -1307,18 +1324,24 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
     required bool isPhone,
   }) {
     final selectedRaw = _answers[q.id] ?? '';
+    final selectedLetters = _parseOptionLetters(selectedRaw);
+    final correctLetters = _parseOptionLetters(q.correctAnswer);
     final isMarked = _markedIds.contains(q.id);
     final isFav = _favoritedIds.contains(q.id);
     final showAnalysis = _revealedAnalysis[q.id] == true || _report != null;
-    final baseFont = 15.5 * fontScale;
+    final baseFont = 16.5 * fontScale;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.all(isPhone ? 14 : 24),
-      child: Center(
+      padding: EdgeInsets.symmetric(
+        horizontal: isPhone ? 14 : 32,
+        vertical: isPhone ? 14 : 24,
+      ),
+      child: Align(
+        alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+          constraints: const BoxConstraints(maxWidth: 1080),
           child: Container(
-            padding: EdgeInsets.all(isPhone ? 16 : 24),
+            padding: EdgeInsets.all(isPhone ? 18 : 30),
             decoration: BoxDecoration(
               color: palette.paper,
               borderRadius: BorderRadius.circular(22),
@@ -1438,22 +1461,31 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   textColor: palette.text,
                 ),
                 const SizedBox(height: 20),
-                for (final opt in q.options) ...[
-                  _ObjectiveOptionTile(
-                    option: opt,
-                    selected: selectedRaw.contains(opt.key.toUpperCase()),
-                    isCorrectOption: showAnalysis &&
-                        (q.correctAnswer?.toUpperCase().contains(opt.key.toUpperCase()) ??
-                            false),
-                    isWrongSelected: showAnalysis &&
-                        selectedRaw.contains(opt.key.toUpperCase()) &&
-                        !(q.correctAnswer?.toUpperCase().contains(opt.key.toUpperCase()) ??
-                            false),
-                    palette: palette,
-                    fontSize: baseFont * 0.95,
-                    onTap: () => _selectOption(q, opt.key),
+                for (int i = 0; i < q.options.length; i++) ...[
+                  Builder(
+                    builder: (_) {
+                      final opt = q.options[i];
+                      final optKey = _resolvedOptionKey(opt, i);
+                      final isSelected =
+                          optKey.isNotEmpty && selectedLetters.contains(optKey);
+                      final isCorrectOption = showAnalysis &&
+                          optKey.isNotEmpty &&
+                          correctLetters.contains(optKey);
+                      final isWrongSelected =
+                          showAnalysis && isSelected && !isCorrectOption;
+                      return _ObjectiveOptionTile(
+                        displayKey: optKey,
+                        option: opt,
+                        selected: isSelected,
+                        isCorrectOption: isCorrectOption,
+                        isWrongSelected: isWrongSelected,
+                        palette: palette,
+                        fontSize: baseFont * 0.96,
+                        onTap: () => _selectOption(q, optKey),
+                      );
+                    },
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                 ],
                 if (showAnalysis) ...[
                   const SizedBox(height: 12),
@@ -1700,8 +1732,8 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
             unselectedLabelColor: palette.mutedText,
             indicatorColor: palette.accent,
             tabs: const [
-              Tab(text: '案情材料（可高亮）'),
-              Tab(text: '作答与 AI 批改'),
+              Tab(text: '案情材料'),
+              Tab(text: '作答'),
             ],
           ),
         ),
@@ -1749,9 +1781,9 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  '问题 ${sub.index > 0 ? sub.index : 1}${sub.maxScore != null ? "（${sub.maxScore!.toStringAsFixed(0)}分）" : ""}',
+                  '问题 ${sub.index > 0 ? sub.index : 1}${sub.maxScore != null && sub.maxScore! > 0 ? "（${sub.maxScore!.toStringAsFixed(0)}分）" : ""}',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w700,
                     color: palette.accent,
                   ),
@@ -1793,7 +1825,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
             decoration: InputDecoration(
               filled: true,
               fillColor: palette.background,
-              hintText: '请分点作答：结论 + 法律依据 + 结合案情分析...',
+              hintText: '输入作答内容...',
               hintStyle: TextStyle(color: palette.mutedText),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(14),
@@ -1814,6 +1846,24 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 style: TextStyle(fontSize: 12, color: palette.mutedText),
               ),
               const Spacer(),
+              if (sub.referenceAnswerHtml?.isNotEmpty == true ||
+                  sub.analysisHtml?.isNotEmpty == true) ...[
+                TextButton.icon(
+                  onPressed: () => setState(() {
+                    _revealedAnalysis[q.id] = !(_revealedAnalysis[q.id] == true);
+                  }),
+                  icon: Icon(
+                    _revealedAnalysis[q.id] == true
+                        ? Icons.visibility_off_outlined
+                        : Icons.lightbulb_outline_rounded,
+                    size: 16,
+                  ),
+                  label: Text(
+                    _revealedAnalysis[q.id] == true ? '隐藏解析' : '看解析',
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               FilledButton.tonalIcon(
                 onPressed: isScoring ? null : () => _requestAiGrading(q, subId),
                 icon: isScoring
@@ -1844,7 +1894,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                       Icon(Icons.verified_rounded, size: 18, color: palette.accent),
                       const SizedBox(width: 6),
                       Text(
-                        'AI 得分：${aiResult.earnedScore.toStringAsFixed(1)} / ${aiResult.maxScore.toStringAsFixed(1)}',
+                        '得分：${aiResult.earnedScore.toStringAsFixed(1)} / ${aiResult.maxScore.toStringAsFixed(1)}',
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
                           color: palette.accent,
@@ -2043,7 +2093,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '电子法条速查（离线 FTS5）',
+                      '查法条',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 15.5,
@@ -2064,7 +2114,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 controller: _statuteSearchCtrl,
                 style: TextStyle(color: palette.text),
                 decoration: InputDecoration(
-                  hintText: '输入多关键词，空格分隔（如：民法典 善意取得）',
+                  hintText: '输入法条关键词，空格分隔',
                   hintStyle: TextStyle(color: palette.mutedText, fontSize: 13),
                   prefixIcon: Icon(Icons.search_rounded, color: palette.accent),
                   suffixIcon: _statuteSearchCtrl.text.isNotEmpty
@@ -2092,7 +2142,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                       ? Padding(
                           padding: const EdgeInsets.all(20),
                           child: Text(
-                            '法条检索失败：$_statuteError',
+                            '搜索失败：$_statuteError',
                             style: TextStyle(color: palette.mutedText),
                           ),
                         )
@@ -2102,8 +2152,8 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                                 padding: const EdgeInsets.all(24),
                                 child: Text(
                                   _statuteSearchCtrl.text.trim().isEmpty
-                                      ? '支持空格多词组合极速检索本地离线法条库'
-                                      : '未命中相关法条，请尝试精简关键词或前往法条页同步离线库',
+                                      ? '输入关键词搜索法条'
+                                      : '未找到相关法条',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: palette.mutedText),
                                 ),
@@ -2116,42 +2166,92 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                                   const SizedBox(height: 10),
                               itemBuilder: (ctx, idx) {
                                 final hit = _statuteHits[idx];
-                                return Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: palette.background,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(color: palette.border),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '${hit.lawTitle} · ${hit.articleNo}',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 13.5,
-                                          color: palette.accent,
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: () => showAdaptiveDialogOrSheet<void>(
+                                    context: context,
+                                    title: '${hit.lawTitle} · ${hit.articleNo}',
+                                    builder: (_) => ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxHeight: 520,
+                                      ),
+                                      child: SingleChildScrollView(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (hit.chapterTitle != null &&
+                                                hit.chapterTitle!.isNotEmpty) ...[
+                                              Text(
+                                                hit.chapterTitle!,
+                                                style: TextStyle(
+                                                  fontSize: 12.5,
+                                                  color: palette.mutedText,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 10),
+                                            ],
+                                            RichHtmlView(
+                                              html: hit.contentHtml.isNotEmpty
+                                                  ? hit.contentHtml
+                                                  : hit.snippetHtml,
+                                              fontSize: 15 * fontScale,
+                                            ),
+                                          ],
                                         ),
                                       ),
-                                      if (hit.chapterTitle != null &&
-                                          hit.chapterTitle!.isNotEmpty) ...[
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          hit.chapterTitle!,
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            color: palette.mutedText,
+                                    ),
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: palette.background,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(color: palette.border),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                '${hit.lawTitle} · ${hit.articleNo}',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13.5,
+                                                  color: palette.accent,
+                                                ),
+                                              ),
+                                            ),
+                                            Icon(
+                                              Icons.open_in_full_rounded,
+                                              size: 14,
+                                              color: palette.mutedText,
+                                            ),
+                                          ],
+                                        ),
+                                        if (hit.chapterTitle != null &&
+                                            hit.chapterTitle!.isNotEmpty) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            hit.chapterTitle!,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: palette.mutedText,
+                                            ),
                                           ),
+                                        ],
+                                        const SizedBox(height: 6),
+                                        RichHtmlView(
+                                          html: hit.snippetHtml,
+                                          fontSize: 13.5 * fontScale,
+                                          textColor: palette.text,
                                         ),
                                       ],
-                                      const SizedBox(height: 6),
-                                      RichHtmlView(
-                                        html: hit.snippetHtml,
-                                        fontSize: 13.5 * fontScale,
-                                        textColor: palette.text,
-                                      ),
-                                    ],
+                                    ),
                                   ),
                                 );
                               },
@@ -2271,6 +2371,7 @@ class _CbtActionPill extends StatelessWidget {
 
 class _ObjectiveOptionTile extends StatelessWidget {
   const _ObjectiveOptionTile({
+    required this.displayKey,
     required this.option,
     required this.selected,
     required this.isCorrectOption,
@@ -2280,6 +2381,7 @@ class _ObjectiveOptionTile extends StatelessWidget {
     required this.onTap,
   });
 
+  final String displayKey;
   final QuestionOption option;
   final bool selected;
   final bool isCorrectOption;
@@ -2320,7 +2422,7 @@ class _ObjectiveOptionTile extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(16),
@@ -2330,8 +2432,8 @@ class _ObjectiveOptionTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Container(
-              width: 30,
-              height: 30,
+              width: 34,
+              height: 34,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: badgeBg,
@@ -2339,18 +2441,18 @@ class _ObjectiveOptionTile extends StatelessWidget {
                 border: Border.all(color: border),
               ),
               child: Text(
-                option.key,
+                displayKey,
                 style: TextStyle(
                   fontWeight: FontWeight.w800,
-                  fontSize: 13.5,
+                  fontSize: 14.5,
                   color: badgeFg,
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 14),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.only(top: 3),
+                padding: const EdgeInsets.only(top: 4),
                 child: RichHtmlView(
                   html: option.contentHtml,
                   fontSize: fontSize,

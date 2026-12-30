@@ -1,3 +1,4 @@
+use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use qingmei_shared::{
@@ -8,10 +9,11 @@ use qingmei_shared::{
 
 use crate::api::question_bank::QuestionBankApi;
 use crate::api::{
-    current_business_type, json_id_value, post_main_opt, post_main_unit, val_bool, val_str, val_u64,
+    current_business_type, current_user_id, is_authenticated, json_id_value, post_main_opt,
+    post_main_unit, val_bool, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
-use crate::error::QingMeiResult;
+use crate::error::{QingMeiError, QingMeiResult};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,101 +210,235 @@ impl<'a> LawsReciteApi<'a> {
             .collect())
     }
 
-    /// Lists 985 recite cards for a subject (`POST /api/question/v2/selectByCatalogId`, `kindId=4`, `code=4`).
+    /// Lists 985 recite cards (Fashuo `kindId=4`) or Fakao quick-memory cards (`kindId=3`).
+    ///
+    /// Zhuma's recite tree requires expanding child catalogs (`selectCatalogByParentIdUserV2` /
+    /// `selectCatalogByParentIdV2`) under the root `questionType.catalogId` rather than passing
+    /// the root catalog directly to `selectByCatalogId` (which fails with `"目录树不存在"`).
+    /// When the active exam is Fakao (or Fashuo's `kindId=4` tree has no published chapters),
+    /// this transparently loads Fakao's `shorthandQuestionList` (`kindId=3`) deck.
     pub async fn recite_cards(&self, subject_id: &str) -> QingMeiResult<Vec<ReciteCardItem>> {
-        let mut resolved_catalog_id = subject_id.trim().to_owned();
-        let mut resolved_qt_id: Option<String> = None;
+        let active_biz = current_business_type(self.client);
+        let requested_id = subject_id.trim();
 
-        if let Ok(types) = QuestionBankApi::new(self.client)
-            .question_types(BusinessType::Fashuo, 4, None)
-            .await
-        {
-            let matched = if resolved_catalog_id.is_empty() {
-                types.first()
-            } else {
-                types
-                    .iter()
-                    .find(|t| {
-                        t.subject_id.as_deref() == Some(resolved_catalog_id.as_str())
-                            || t.id == resolved_catalog_id
-                    })
-                    .or_else(|| types.first())
-            };
-            if let Some(t) = matched {
-                resolved_qt_id = Some(t.id.clone());
-                if resolved_catalog_id.is_empty() {
-                    resolved_catalog_id = t.subject_id.clone().unwrap_or_else(|| t.id.clone());
+        // 1. If Fashuo (or caller passed an explicit subject_id), try Fashuo 985 recite (`kindId=4`) first.
+        if active_biz == BusinessType::Fashuo || !requested_id.is_empty() {
+            match self.load_fashuo_recite_cards(requested_id).await {
+                Ok(cards) if !cards.is_empty() => return Ok(cards),
+                Ok(_) => {}
+                Err(QingMeiError::Api { message, .. })
+                    if message.contains("目录树不存在") || message.contains("暂无") => {}
+                Err(err) => {
+                    if !requested_id.is_empty() && active_biz == BusinessType::Fashuo {
+                        return Err(err);
+                    }
                 }
             }
         }
 
-        if resolved_catalog_id.is_empty() {
+        // 2. Load Fakao quick-memory / recite flashcards (`kindId=3` -> `shorthandQuestionList`).
+        match self.load_fakao_shorthand_recite_cards(requested_id).await {
+            Ok(cards) => Ok(cards),
+            Err(QingMeiError::Api { message, .. })
+                if message.contains("目录树不存在") || message.contains("暂无") =>
+            {
+                Ok(Vec::new())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn fetch_catalog_children(
+        &self,
+        parent_id: &str,
+        question_type_id: &str,
+        business_type: BusinessType,
+        kind_id: i32,
+    ) -> Vec<Value> {
+        let tmp = Utc::now().timestamp_millis().to_string();
+        if is_authenticated(self.client) {
+            let uid = current_user_id(self.client).unwrap_or_default();
+            if let Ok(list) = self
+                .client
+                .get_main::<Vec<Value>>(
+                    "/api/office/question/list/selectCatalogByParentIdUserV2",
+                    &[
+                        ("userId", uid),
+                        ("parentId", parent_id.to_owned()),
+                        ("questionTypeId", question_type_id.to_owned()),
+                        ("kindId", kind_id.to_string()),
+                        ("typeId", business_type.id().to_string()),
+                        ("tmp", tmp.clone()),
+                    ],
+                )
+                .await
+            {
+                if !list.is_empty() {
+                    return list;
+                }
+            }
+        }
+        self.client
+            .get_cdn::<Vec<Value>>(
+                "/api/office/question/list/selectCatalogByParentIdV2",
+                &[("parentId", parent_id.to_owned()), ("tmp", tmp)],
+            )
+            .await
+            .unwrap_or_default()
+    }
+
+    async fn load_fashuo_recite_cards(
+        &self,
+        requested_id: &str,
+    ) -> QingMeiResult<Vec<ReciteCardItem>> {
+        let types = QuestionBankApi::new(self.client)
+            .question_types(BusinessType::Fashuo, 4, None)
+            .await
+            .unwrap_or_default();
+
+        let matched = if requested_id.is_empty() {
+            types.first()
+        } else {
+            types
+                .iter()
+                .find(|t| {
+                    t.subject_id.as_deref() == Some(requested_id) || t.id == requested_id
+                })
+                .or_else(|| types.first())
+        };
+
+        let Some(root_type) = matched else {
             return Ok(Vec::new());
+        };
+        let qt_id = root_type.id.clone();
+        let root_catalog_id = root_type
+            .subject_id
+            .clone()
+            .unwrap_or_else(|| root_type.id.clone());
+
+        // Resolve a concrete child/chapter catalog ID under the root recite tree.
+        let mut target_catalog_id = if !requested_id.is_empty() && requested_id != root_catalog_id {
+            requested_id.to_owned()
+        } else {
+            String::new()
+        };
+        let mut resolved_subject_name = root_type.name.clone();
+
+        if target_catalog_id.is_empty() {
+            let level1 = self
+                .fetch_catalog_children(&root_catalog_id, &qt_id, BusinessType::Fashuo, 4)
+                .await;
+            if let Some(first_l1) = level1.first() {
+                if let Some(l1_id) = val_str(first_l1, &["id", "catalogId"]) {
+                    if let Some(name) = val_str(first_l1, &["content", "name", "title"]) {
+                        resolved_subject_name = name;
+                    }
+                    let level2 = self
+                        .fetch_catalog_children(&l1_id, &qt_id, BusinessType::Fashuo, 4)
+                        .await;
+                    target_catalog_id = level2
+                        .first()
+                        .and_then(|c| val_str(c, &["id", "catalogId"]))
+                        .unwrap_or(l1_id);
+                }
+            }
         }
 
-        let mut body = json!({
-            "catalogId": json_id_value(&resolved_catalog_id),
+        // If the caller explicitly passed a subject/catalog ID (e.g. unit tests) or we found a
+        // concrete leaf catalog, query `selectByCatalogId`; otherwise avoid querying an empty root.
+        if target_catalog_id.is_empty() {
+            if requested_id.is_empty() {
+                return Ok(Vec::new());
+            }
+            target_catalog_id = requested_id.to_owned();
+        }
+
+        let body = json!({
+            "catalogId": json_id_value(&target_catalog_id),
+            "questionTypeId": json_id_value(&qt_id),
             "businessTypeId": BusinessType::Fashuo.id(),
             "kindId": 4,
             "code": 4,
             "isKnowledgePointsRepeat": true,
         });
-        if let Some(ref qt) = resolved_qt_id {
-            body["questionTypeId"] = json_id_value(qt);
-        }
 
         let raw: Value = self
             .client
             .post_main("/api/question/v2/selectByCatalogId", &body)
             .await?;
 
-        let subject_name = val_str(&raw, &["catalogName", "subjectName"]).unwrap_or_default();
-        let arr = raw
-            .get("questions")
-            .and_then(Value::as_array)
-            .or_else(|| raw.get("cards").and_then(Value::as_array))
-            .or_else(|| raw.as_array())
-            .cloned()
+        Ok(parse_recite_cards_response(
+            &raw,
+            &target_catalog_id,
+            &resolved_subject_name,
+        ))
+    }
+
+    async fn load_fakao_shorthand_recite_cards(
+        &self,
+        requested_id: &str,
+    ) -> QingMeiResult<Vec<ReciteCardItem>> {
+        let types = QuestionBankApi::new(self.client)
+            .question_types(BusinessType::Fakao, 3, None)
+            .await
             .unwrap_or_default();
+        let Some(root_type) = types.first() else {
+            return Ok(Vec::new());
+        };
+        let qt_id = root_type.id.clone();
+        let root_catalog_id = root_type
+            .subject_id
+            .clone()
+            .unwrap_or_else(|| root_type.id.clone());
 
-        Ok(arr
-            .iter()
-            .enumerate()
-            .map(|(idx, c)| {
-                let grasp_status = match val_u64(c, &["graspType", "graspStatus"]) {
-                    Some(1) => ReciteGraspStatus::Grasped,
-                    Some(0) => ReciteGraspStatus::NotGrasped,
-                    _ => ReciteGraspStatus::Unlearned,
-                };
-                let key_points = c
-                    .get("keyPoints")
-                    .or_else(|| c.get("keywords"))
-                    .and_then(Value::as_array)
-                    .map(|kps| {
-                        kps.iter()
-                            .filter_map(|k| k.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+        let level1 = self
+            .fetch_catalog_children(&root_catalog_id, &qt_id, BusinessType::Fakao, 3)
+            .await;
+        let chosen_subject = if !requested_id.is_empty() {
+            level1
+                .iter()
+                .find(|n| val_str(n, &["id", "catalogId"]).as_deref() == Some(requested_id))
+                .or_else(|| level1.first())
+        } else {
+            level1.first()
+        };
 
-                ReciteCardItem {
-                    id: val_str(c, &["id", "questionId", "cardId"]).unwrap_or_default(),
-                    subject_id: resolved_catalog_id.clone(),
-                    subject_name: val_str(c, &["subjectName"])
-                        .unwrap_or_else(|| subject_name.clone()),
-                    chapter_name: val_str(c, &["chapterName", "catalogName"]),
-                    title: val_str(c, &["title", "name", "questionNo"])
-                        .unwrap_or_else(|| format!("卡片 {}", idx + 1)),
-                    front_html: val_str(c, &["question", "frontHtml", "stem"]).unwrap_or_default(),
-                    back_html: val_str(c, &["answer", "analysis", "backHtml"]).unwrap_or_default(),
-                    key_points,
-                    grasp_status,
-                    is_important: val_bool(c, &["isImportant", "isEmphasis", "emphasis"])
-                        .unwrap_or(false),
-                    order_index: (idx + 1) as u32,
+        let mut target_catalog_id = requested_id.to_owned();
+        let mut subject_name = root_type.name.clone();
+        if let Some(subj) = chosen_subject {
+            if let Some(sid) = val_str(subj, &["id", "catalogId"]) {
+                if let Some(name) = val_str(subj, &["content", "name", "title"]) {
+                    subject_name = name;
                 }
-            })
-            .collect())
+                let level2 = self
+                    .fetch_catalog_children(&sid, &qt_id, BusinessType::Fakao, 3)
+                    .await;
+                target_catalog_id = level2
+                    .first()
+                    .and_then(|c| val_str(c, &["id", "catalogId"]))
+                    .unwrap_or(sid);
+            }
+        }
+        if target_catalog_id.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let body = json!({
+            "catalogId": json_id_value(&target_catalog_id),
+            "questionTypeId": json_id_value(&qt_id),
+            "businessTypeId": BusinessType::Fakao.id(),
+            "kindId": 3,
+        });
+        let raw: Value = self
+            .client
+            .post_main("/api/question/bank/shorthandQuestionList", &body)
+            .await?;
+
+        Ok(parse_recite_cards_response(
+            &raw,
+            &target_catalog_id,
+            &subject_name,
+        ))
     }
 
     /// Updates mastery status or importance flag on a recite card (`POST /api/student/grasp/save`).
@@ -400,6 +536,87 @@ impl<'a> LawsReciteApi<'a> {
             })
             .collect())
     }
+}
+
+fn parse_recite_cards_response(
+    raw: &Value,
+    catalog_id: &str,
+    default_subject_name: &str,
+) -> Vec<ReciteCardItem> {
+    let subject_name = val_str(raw, &["catalogName", "subjectName"])
+        .unwrap_or_else(|| default_subject_name.to_owned());
+    let arr = raw
+        .get("questions")
+        .and_then(Value::as_array)
+        .or_else(|| raw.get("cards").and_then(Value::as_array))
+        .or_else(|| raw.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    arr.iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            let grasp_status = match val_u64(c, &["graspType", "graspStatus"]) {
+                Some(1) => ReciteGraspStatus::Grasped,
+                Some(0) => ReciteGraspStatus::NotGrasped,
+                _ => match val_u64(c, &["resultType"]) {
+                    Some(1) => ReciteGraspStatus::Grasped,
+                    Some(2) => ReciteGraspStatus::NotGrasped,
+                    _ => ReciteGraspStatus::Unlearned,
+                },
+            };
+            let key_points = c
+                .get("keyPoints")
+                .or_else(|| c.get("keywords"))
+                .or_else(|| c.get("keyWords"))
+                .or_else(|| c.get("subKeyWordList"))
+                .and_then(Value::as_array)
+                .map(|kps| {
+                    kps.iter()
+                        .filter_map(|k| match k {
+                            Value::String(s) => Some(s.clone()),
+                            Value::Object(_) => val_str(k, &["text", "keyword", "name", "title"]),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let front_html = val_str(
+                c,
+                &["questionWithHtml", "question", "frontHtml", "stem", "title"],
+            )
+            .unwrap_or_default();
+            let back_html = val_str(
+                c,
+                &["answer", "analysis", "backHtml", "reciteAnswer", "content"],
+            )
+            .or_else(|| {
+                c.get("subList")
+                    .and_then(Value::as_array)
+                    .and_then(|subs| subs.first())
+                    .and_then(|s| val_str(s, &["answer", "analysis"]))
+            })
+            .unwrap_or_default();
+
+            ReciteCardItem {
+                id: val_str(c, &["id", "questionId", "cardId"]).unwrap_or_default(),
+                subject_id: catalog_id.to_owned(),
+                subject_name: val_str(c, &["subjectName", "parentName"])
+                    .unwrap_or_else(|| subject_name.clone()),
+                chapter_name: val_str(c, &["chapterName", "catalogName"]),
+                title: val_str(c, &["title", "name", "questionNo", "snText"])
+                    .unwrap_or_else(|| format!("卡片 {}", idx + 1)),
+                front_html,
+                back_html,
+                key_points,
+                grasp_status,
+                is_important: val_bool(c, &["isImportant", "isEmphasis", "emphasis"])
+                    .unwrap_or(false),
+                order_index: (idx + 1) as u32,
+            }
+        })
+        .collect()
 }
 
 fn convert_law_tree_node(raw: &RawLawTreeNode, category: Option<String>) -> LawTreeNode {

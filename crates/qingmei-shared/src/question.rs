@@ -379,6 +379,8 @@ pub struct AiSubjectiveScoreRequest {
     pub question_id: String,
     pub sub_question_id: Option<String>,
     pub user_answer: String,
+    pub paper_id: Option<String>,
+    pub record_id: Option<String>,
 }
 
 /// Single scoring rubric point returned by AI subjective grader.

@@ -102,7 +102,7 @@ class _HighlightableCaseTextState extends State<HighlightableCaseText> {
             ),
             const SizedBox(width: 6),
             Text(
-              '点击任意句子可高亮标注（已标注 ${_highlighted.length} 处）',
+              '点击句子高亮标注（${_highlighted.length}）',
               style: TextStyle(
                 fontSize: 12,
                 color: widget.mutedColor ?? widget.textColor.withValues(alpha: 0.65),
@@ -113,7 +113,7 @@ class _HighlightableCaseTextState extends State<HighlightableCaseText> {
               TextButton.icon(
                 onPressed: () => setState(_highlighted.clear),
                 icon: const Icon(Icons.layers_clear_rounded, size: 15),
-                label: const Text('清除标注'),
+                label: const Text('清除'),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
