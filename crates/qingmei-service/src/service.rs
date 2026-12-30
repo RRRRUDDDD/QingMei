@@ -1,0 +1,2460 @@
+//! Framework-agnostic `QingMeiService` exposing all 86 business methods and a unified JSON-RPC
+//! dispatcher (`dispatch_json`) plus periodic background offline draft synchronization.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use qingmei_core::client::ApiHost;
+use qingmei_core::{QingMeiError, QingMeiResult};
+use qingmei_shared::{
+    AfterClassExerciseItem, AiSubjectiveScoreRequest, AiSubjectiveScoreResult, AiVideoSummary,
+    ApiErrorDto, AuthSessionInfo, BusinessType, CacheStats, CatalogMode, CatalogNode,
+    ClearRecordRequest, ClientPreferences, CourseChapterNode, CourseDurationRankBoard,
+    CourseFilterTab, CourseLessonNode, CourseNoteItem, CoursePackageDetail, CourseSummary,
+    DiagnosticAnswerInput, DiagnosticQuestion, ExercisePaper, ExperienceCategoryTab,
+    ExperiencePostDetail, ExperiencePostSummary, ExportQuestionsRequest, ExportQuestionsResult,
+    HotTagItem, LawSearchHit, LawSearchQuery, LawVersionInfo, LessonPlayInfo, LessonWareItem,
+    NavbarExpressInfo, NewsCategory, NewsDetail, NewsSummary, NoticeItem, OfflineDraftItem,
+    OpenCourseQuery, PageResult, PastExamYearGroup, PersonalBankGroupMode, PersonalBankGroupNode,
+    PersonalBankSection, PersonalBankStats, PracticeHistoryItem, PracticeHistoryTab,
+    PracticeReport, PracticeSettings, QaAskRequest, QaItem, QaSubjectFilter, QaTab, QaUnreadStatus,
+    QrCodePayload, QrLoginPollResult, QuestionBankLobby, QuestionItem, QuestionNote,
+    QuestionSearchItem, QuestionSearchRequest, QuizFilterParams, QuizItem, QuizSkuOption,
+    RankPeriod, ReciteCardItem, ReciteGraspStats, SaveAnswerRequest, SaveCourseNoteRequest,
+    SaveQuestionNoteRequest, ScheduleDayCard, ScheduleViewMode, SelectedCaseCatalogItem,
+    SelectedCaseMode, SmartVolumeCatalogItem, SmartVolumeFilterOptions, SmartVolumeRequest,
+    SmsLoginResult, StudyPlanSummary, SubmitPracticeRequest, SyncQueueSummary, TaskCalendarDay,
+    TeacherVideoSignInfo, TeacherVideoSignRequest, TodayTaskItem, UpdateReciteCardStatusRequest,
+    WatchHistoryItem, WrongRemovalRule,
+};
+use reqwest::Method;
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::secure_store::atomic_write_restricted;
+use crate::state::AppState;
+
+const SYNC_INITIAL_DELAY_SECS: u64 = 5;
+const SYNC_POLL_INTERVAL_SECS: u64 = 30;
+
+/// Canonical list of all 86 RPC / IPC methods exposed by [`QingMeiService`].
+pub const SUPPORTED_METHODS: [&str; 86] = [
+    // 1. Auth & Session (9)
+    "auth_status",
+    "auth_fetch_qr",
+    "auth_poll_qr",
+    "auth_send_sms",
+    "auth_login_sms",
+    "auth_logout",
+    "session_get_business_types",
+    "session_switch_business_type",
+    "session_navbar_express",
+    // 2. Question Bank (9)
+    "qb_lobby",
+    "qb_catalog_tree",
+    "qb_past_exams",
+    "qb_selected_cases",
+    "qb_smart_volume_filters",
+    "qb_smart_volumes",
+    "qb_generate_smart_volume",
+    "qb_search_questions",
+    "qb_clear_records",
+    // 3. Exercise & Offline Sync (8)
+    "exercise_get_paper",
+    "exercise_save_answer",
+    "exercise_submit_paper",
+    "exercise_get_report",
+    "exercise_ai_score",
+    "sync_get_summary",
+    "sync_list_pending",
+    "sync_flush_now",
+    // 4. Personal Bank & Export (9)
+    "pb_stats",
+    "pb_list_by_knowledge",
+    "pb_detail_by_knowledge",
+    "pb_set_wrong_removal_rule",
+    "pb_toggle_favorite",
+    "pb_save_note",
+    "pb_practice_history",
+    "pb_teacher_video_sign",
+    "pb_export_notes_or_wrong",
+    // 5. Electronic Laws & Recite Cards (6)
+    "law_check_version",
+    "law_sync_statutes",
+    "law_search_offline",
+    "law_recite_stats",
+    "law_recite_cards",
+    "law_mark_recite_card",
+    // 6. Courses & Playback (14)
+    "course_my_list",
+    "course_open_list",
+    "course_package_detail",
+    "course_main_videos",
+    "course_sub_videos",
+    "course_lesson_play_info",
+    "course_lesson_wares",
+    "course_cache_ware_pdf",
+    "course_ai_summary",
+    "course_after_class_exercises",
+    "course_get_note",
+    "course_save_note",
+    "course_list_notes",
+    "course_play_rank",
+    // 7. Study Center (16)
+    "study_today_tasks",
+    "study_task_calendar",
+    "study_schedule_week",
+    "study_schedule_month",
+    "study_schedule_cards",
+    "study_watch_history",
+    "study_get_diagnostics",
+    "study_diagnostic_questions",
+    "study_submit_diagnostics",
+    "study_qa_list",
+    "study_qa_collect_list",
+    "study_qa_unread",
+    "study_qa_subjects",
+    "study_qa_ask",
+    "study_notices_list",
+    "study_notices_mark_all_read",
+    // 8. Learning Effect Quiz, Experience Posts & News (11)
+    "quiz_list",
+    "quiz_sku_list",
+    "exp_category_tabs",
+    "exp_list",
+    "exp_detail",
+    "exp_like",
+    "news_categories",
+    "news_list",
+    "news_detail",
+    "news_hot",
+    "news_hot_tags",
+    // 9. Local Preferences & Offline Cache (4)
+    "prefs_get",
+    "prefs_save",
+    "cache_get_stats",
+    "cache_clear",
+];
+
+/// High-level framework-agnostic business service for QingMei.
+pub struct QingMeiService {
+    state: Arc<AppState>,
+}
+
+impl QingMeiService {
+    /// Initializes persistent storage, HTTP client, SQLite database, and offline sync engine.
+    pub fn initialize(app_data_dir: PathBuf) -> QingMeiResult<Self> {
+        let state = AppState::initialize(app_data_dir)?;
+        Ok(Self {
+            state: Arc::new(state),
+        })
+    }
+
+    pub fn from_state(state: Arc<AppState>) -> Self {
+        Self { state }
+    }
+
+    pub fn state(&self) -> &Arc<AppState> {
+        &self.state
+    }
+
+    /// Pops the oldest queued sync-status event, if any.
+    pub fn take_sync_event(&self) -> Option<SyncQueueSummary> {
+        self.state.take_sync_event()
+    }
+
+    /// Spawns the periodic background offline draft sync loop onto the current Tokio runtime.
+    pub fn spawn_background_sync(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let service = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(SYNC_INITIAL_DELAY_SECS)).await;
+
+            let mut last_emitted: Option<SyncQueueSummary> = None;
+            let mut interval = tokio::time::interval(Duration::from_secs(SYNC_POLL_INTERVAL_SECS));
+
+            loop {
+                interval.tick().await;
+
+                let auto_sync_enabled = service
+                    .state
+                    .db
+                    .get_preferences()
+                    .map(|p| p.auto_sync_enabled)
+                    .unwrap_or(true);
+
+                let current_summary = match service.state.sync_engine.summary() {
+                    Ok(s) => s,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to read offline sync summary");
+                        continue;
+                    }
+                };
+
+                let updated_summary = if auto_sync_enabled
+                    && (current_summary.pending_count > 0 || current_summary.failed_count > 0)
+                {
+                    match service.state.sync_engine.flush_pending().await {
+                        Ok(summary) => summary,
+                        Err(err) => {
+                            tracing::debug!(error = %err, "background sync flush deferred");
+                            service
+                                .state
+                                .sync_engine
+                                .summary()
+                                .unwrap_or(current_summary)
+                        }
+                    }
+                } else {
+                    current_summary
+                };
+
+                if last_emitted.as_ref() != Some(&updated_summary) {
+                    service.state.push_sync_event(updated_summary.clone());
+                    last_emitted = Some(updated_summary);
+                }
+            }
+        })
+    }
+
+    // =========================================================================
+    // 1. Auth & Session (9)
+    // =========================================================================
+
+    pub async fn auth_status(&self) -> Result<AuthSessionInfo, ApiErrorDto> {
+        let maybe_creds = self
+            .state
+            .client
+            .session_store()
+            .load()
+            .map_err(ApiErrorDto::from)?;
+
+        let Some(creds) = maybe_creds.filter(|c| !c.mtoken.is_empty()) else {
+            let default_biz = self
+                .state
+                .db
+                .get_preferences()
+                .map(|p| p.default_business_type)
+                .unwrap_or_default();
+            return Ok(AuthSessionInfo {
+                is_authenticated: false,
+                business_type: default_biz,
+                device_id: Some(self.state.client.device_id()),
+                ..AuthSessionInfo::default()
+            });
+        };
+
+        match self.state.client.check_session().await {
+            Ok(info) => Ok(info),
+            Err(QingMeiError::SessionExpired(_)) => Ok(AuthSessionInfo {
+                is_authenticated: false,
+                business_type: creds.business_type,
+                device_id: Some(self.state.client.device_id()),
+                ..AuthSessionInfo::default()
+            }),
+            Err(QingMeiError::Network(_)) => Ok(creds.to_public_info()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub fn auth_fetch_qr(&self) -> QrCodePayload {
+        self.state.client.fetch_qr()
+    }
+
+    pub async fn auth_poll_qr(&self, qr_key: &str) -> Result<QrLoginPollResult, ApiErrorDto> {
+        self.state
+            .client
+            .poll_qr_login(qr_key)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn auth_send_sms(
+        &self,
+        mobile: &str,
+        captcha_verify_param: Option<&str>,
+    ) -> Result<SmsLoginResult, ApiErrorDto> {
+        self.state
+            .client
+            .send_sms(mobile, captcha_verify_param)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn auth_login_sms(
+        &self,
+        mobile: &str,
+        sms_code: &str,
+    ) -> Result<SmsLoginResult, ApiErrorDto> {
+        self.state
+            .client
+            .login_sms(mobile, sms_code)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn auth_logout(&self) -> Result<(), ApiErrorDto> {
+        self.state.client.logout().await.map_err(Into::into)
+    }
+
+    pub async fn session_get_business_types(&self) -> Result<Vec<BusinessType>, ApiErrorDto> {
+        let active = match self.state.client.session().current_business_type().await {
+            Ok(biz) => biz,
+            Err(_) => self
+                .state
+                .client
+                .session_store()
+                .load()
+                .ok()
+                .flatten()
+                .map(|c| c.business_type)
+                .or_else(|| {
+                    self.state
+                        .db
+                        .get_preferences()
+                        .ok()
+                        .map(|p| p.default_business_type)
+                })
+                .unwrap_or(BusinessType::Fakao),
+        };
+
+        let ordered = match active {
+            BusinessType::Fakao => vec![BusinessType::Fakao, BusinessType::Fashuo],
+            BusinessType::Fashuo => vec![BusinessType::Fashuo, BusinessType::Fakao],
+        };
+        Ok(ordered)
+    }
+
+    pub async fn session_switch_business_type(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<(), ApiErrorDto> {
+        if let Ok(mut prefs) = self.state.db.get_preferences() {
+            prefs.default_business_type = business_type;
+            let _ = self.state.db.save_preferences(&prefs);
+        }
+
+        let has_session = self
+            .state
+            .client
+            .session_store()
+            .load()
+            .ok()
+            .flatten()
+            .is_some_and(|c| !c.mtoken.is_empty());
+
+        if has_session {
+            self.state
+                .client
+                .session()
+                .switch_business_type(business_type)
+                .await
+                .map_err(ApiErrorDto::from)?;
+        }
+
+        Ok(())
+    }
+
+    pub async fn session_navbar_express(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<NavbarExpressInfo, ApiErrorDto> {
+        self.state
+            .client
+            .session()
+            .navbar_express(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    // =========================================================================
+    // 2. Question Bank (9)
+    // =========================================================================
+
+    pub async fn qb_lobby(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<QuestionBankLobby, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .lobby(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_catalog_tree(
+        &self,
+        business_type: BusinessType,
+        subject_id: &str,
+        parent_id: Option<&str>,
+        mode: CatalogMode,
+    ) -> Result<Vec<CatalogNode>, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .catalog_tree(business_type, subject_id, parent_id, mode)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_past_exams(
+        &self,
+        business_type: BusinessType,
+        is_subjective: bool,
+    ) -> Result<Vec<PastExamYearGroup>, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .past_exams(business_type, is_subjective)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_selected_cases(
+        &self,
+        mode: SelectedCaseMode,
+        parent_id: Option<&str>,
+    ) -> Result<Vec<SelectedCaseCatalogItem>, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .selected_cases(mode, parent_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_smart_volume_filters(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<SmartVolumeFilterOptions, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .smart_volume_filters(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_smart_volumes(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<Vec<SmartVolumeCatalogItem>, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .smart_volumes(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_generate_smart_volume(
+        &self,
+        request: &SmartVolumeRequest,
+    ) -> Result<SmartVolumeCatalogItem, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .generate_smart_volume(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_search_questions(
+        &self,
+        request: &QuestionSearchRequest,
+    ) -> Result<PageResult<QuestionSearchItem>, ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .search_questions(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn qb_clear_records(&self, request: &ClearRecordRequest) -> Result<(), ApiErrorDto> {
+        self.state
+            .client
+            .question_bank()
+            .clear_records(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    // =========================================================================
+    // 3. Exercise & Offline Sync (8)
+    // =========================================================================
+
+    pub async fn exercise_get_paper(
+        &self,
+        business_type: BusinessType,
+        paper_or_catalog_id: &str,
+        settings: &PracticeSettings,
+    ) -> Result<ExercisePaper, ApiErrorDto> {
+        let cache_key = format!("{}:{}", business_type.id(), paper_or_catalog_id);
+        match self
+            .state
+            .client
+            .exercise()
+            .load_paper(business_type, paper_or_catalog_id, settings)
+            .await
+        {
+            Ok(paper) => {
+                if let Ok(json) = serde_json::to_string(&paper) {
+                    let _ = self
+                        .state
+                        .db
+                        .put_cached_json("question", &cache_key, &json);
+                }
+                Ok(paper)
+            }
+            Err(QingMeiError::Network(net_err)) => {
+                if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &cache_key) {
+                    if let Ok(paper) = serde_json::from_str::<ExercisePaper>(&cached) {
+                        return Ok(paper);
+                    }
+                }
+                Err(QingMeiError::Network(net_err).into())
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub async fn exercise_save_answer(
+        &self,
+        request: &SaveAnswerRequest,
+    ) -> Result<SyncQueueSummary, ApiErrorDto> {
+        let summary = self
+            .state
+            .sync_engine
+            .save_answer_with_fallback(request)
+            .await
+            .map_err(ApiErrorDto::from)?;
+        self.state.push_sync_event(summary.clone());
+        Ok(summary)
+    }
+
+    pub async fn exercise_submit_paper(
+        &self,
+        request: &SubmitPracticeRequest,
+    ) -> Result<PracticeReport, ApiErrorDto> {
+        let maybe_report = self
+            .state
+            .sync_engine
+            .submit_paper_with_fallback(request)
+            .await
+            .map_err(ApiErrorDto::from)?;
+
+        if let Ok(summary) = self.state.sync_engine.summary() {
+            self.state.push_sync_event(summary);
+        }
+
+        match maybe_report {
+            Some(report) => Ok(report),
+            None => Err(ApiErrorDto {
+                code: "OFFLINE_QUEUED".into(),
+                message: "当前处于离线状态，交卷请求已安全暂存本地队列，联网后将自动回放提交。"
+                    .into(),
+                ..ApiErrorDto::default()
+            }),
+        }
+    }
+
+    pub async fn exercise_get_report(&self, record_id: &str) -> Result<PracticeReport, ApiErrorDto> {
+        self.state
+            .client
+            .exercise()
+            .practice_report(record_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn exercise_ai_score(
+        &self,
+        request: &AiSubjectiveScoreRequest,
+    ) -> Result<AiSubjectiveScoreResult, ApiErrorDto> {
+        self.state
+            .client
+            .exercise()
+            .ai_score_subjective(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub fn sync_get_summary(&self) -> Result<SyncQueueSummary, ApiErrorDto> {
+        self.state.sync_engine.summary().map_err(Into::into)
+    }
+
+    pub fn sync_list_pending(&self) -> Result<Vec<OfflineDraftItem>, ApiErrorDto> {
+        self.state.sync_engine.list_pending().map_err(Into::into)
+    }
+
+    pub async fn sync_flush_now(&self) -> Result<SyncQueueSummary, ApiErrorDto> {
+        let summary = self
+            .state
+            .sync_engine
+            .flush_pending_now()
+            .await
+            .map_err(ApiErrorDto::from)?;
+        self.state.push_sync_event(summary.clone());
+        Ok(summary)
+    }
+
+    // =========================================================================
+    // 4. Personal Bank & Export (9)
+    // =========================================================================
+
+    pub async fn pb_stats(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<PersonalBankStats, ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .stats(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_list_by_knowledge(
+        &self,
+        business_type: BusinessType,
+        section: PersonalBankSection,
+        mode: PersonalBankGroupMode,
+    ) -> Result<Vec<PersonalBankGroupNode>, ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .section_groups(business_type, section, mode)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_detail_by_knowledge(
+        &self,
+        business_type: BusinessType,
+        section: PersonalBankSection,
+        group_id: &str,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<QuestionItem>, ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .section_group_questions(business_type, section, group_id, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_set_wrong_removal_rule(
+        &self,
+        business_type: BusinessType,
+        rule: WrongRemovalRule,
+    ) -> Result<(), ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .set_wrong_removal_rule(business_type, rule)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_toggle_favorite(
+        &self,
+        question_id: &str,
+        favorited: bool,
+    ) -> Result<(), ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .set_favorite(question_id, favorited)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_save_note(
+        &self,
+        request: &SaveQuestionNoteRequest,
+    ) -> Result<QuestionNote, ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .save_note(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_practice_history(
+        &self,
+        business_type: BusinessType,
+        tab: PracticeHistoryTab,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<PracticeHistoryItem>, ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .practice_history(business_type, tab, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_teacher_video_sign(
+        &self,
+        request: &TeacherVideoSignRequest,
+    ) -> Result<TeacherVideoSignInfo, ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .sign_teacher_video(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn pb_export_notes_or_wrong(
+        &self,
+        request: &ExportQuestionsRequest,
+    ) -> Result<ExportQuestionsResult, ApiErrorDto> {
+        self.state
+            .client
+            .personal_bank()
+            .export_questions(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    // =========================================================================
+    // 5. Electronic Laws & Recite Cards (6)
+    // =========================================================================
+
+    pub async fn law_check_version(&self) -> Result<LawVersionInfo, ApiErrorDto> {
+        self.state
+            .client
+            .laws_recite()
+            .law_version()
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn law_sync_statutes(&self) -> Result<LawVersionInfo, ApiErrorDto> {
+        let version_info = self
+            .state
+            .client
+            .laws_recite()
+            .law_version()
+            .await
+            .map_err(ApiErrorDto::from)?;
+
+        let (tree, articles) = self
+            .state
+            .client
+            .laws_recite()
+            .fetch_laws_bundle()
+            .await
+            .map_err(ApiErrorDto::from)?;
+
+        let inserted = self
+            .state
+            .db
+            .replace_statutes(&version_info.version, &articles)
+            .map_err(ApiErrorDto::from)?;
+
+        Ok(LawVersionInfo {
+            version: version_info.version,
+            updated_at: version_info
+                .updated_at
+                .or_else(|| Some(chrono::Utc::now().to_rfc3339())),
+            total_laws: tree.len() as u32,
+            total_articles: inserted as u32,
+        })
+    }
+
+    pub fn law_search_offline(&self, query: &LawSearchQuery) -> Result<Vec<LawSearchHit>, ApiErrorDto> {
+        self.state.db.search_statutes(query).map_err(Into::into)
+    }
+
+    pub async fn law_recite_stats(&self) -> Result<ReciteGraspStats, ApiErrorDto> {
+        self.state
+            .client
+            .laws_recite()
+            .recite_stats()
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn law_recite_cards(
+        &self,
+        subject_id: Option<&str>,
+    ) -> Result<Vec<ReciteCardItem>, ApiErrorDto> {
+        self.state
+            .client
+            .laws_recite()
+            .recite_cards(subject_id.unwrap_or(""))
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn law_mark_recite_card(
+        &self,
+        request: &UpdateReciteCardStatusRequest,
+    ) -> Result<(), ApiErrorDto> {
+        self.state
+            .client
+            .laws_recite()
+            .update_recite_card(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    // =========================================================================
+    // 6. Courses & Playback (14)
+    // =========================================================================
+
+    pub async fn course_my_list(
+        &self,
+        business_type: BusinessType,
+        tab: CourseFilterTab,
+        product_type_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<CourseSummary>, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .my_courses(business_type, tab, product_type_id, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_open_list(
+        &self,
+        query: &OpenCourseQuery,
+    ) -> Result<PageResult<CourseSummary>, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .open_courses(query)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_package_detail(
+        &self,
+        package_id: &str,
+    ) -> Result<CoursePackageDetail, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .package_detail(package_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_main_videos(
+        &self,
+        package_id: &str,
+        parent_id: Option<&str>,
+    ) -> Result<Vec<CourseChapterNode>, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .video_tree(package_id, parent_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_sub_videos(
+        &self,
+        package_id: &str,
+        lesson_id: &str,
+    ) -> Result<Vec<CourseLessonNode>, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .sub_videos(package_id, lesson_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_lesson_play_info(
+        &self,
+        lesson_id: &str,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
+        is_sub_video: bool,
+    ) -> Result<LessonPlayInfo, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .lesson_play_info_full(lesson_id, product_id, sku_id, is_sub_video)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_lesson_wares(
+        &self,
+        lesson_id: &str,
+    ) -> Result<Vec<LessonWareItem>, ApiErrorDto> {
+        let mut wares = self
+            .state
+            .client
+            .courses()
+            .lesson_wares(lesson_id)
+            .await
+            .map_err(ApiErrorDto::from)?;
+
+        for ware in &mut wares {
+            let local_path = ware_cache_path(&self.state, ware);
+            if local_path.exists() {
+                ware.local_cached_path = Some(local_path.to_string_lossy().into_owned());
+            }
+        }
+
+        Ok(wares)
+    }
+
+    pub async fn course_cache_ware_pdf(
+        &self,
+        mut ware: LessonWareItem,
+    ) -> Result<LessonWareItem, ApiErrorDto> {
+        let url = ware.file_url.trim();
+        if !url.starts_with("https://") {
+            return Err(
+                QingMeiError::InvalidInput("ware file_url must use https:// scheme".into()).into(),
+            );
+        }
+
+        let dest = ware_cache_path(&self.state, &ware);
+        if !dest.exists() {
+            let resp = self
+                .state
+                .http_download
+                .get(url)
+                .timeout(Duration::from_secs(60))
+                .send()
+                .await
+                .map_err(QingMeiError::from)?;
+            if !resp.status().is_success() {
+                return Err(QingMeiError::Api {
+                    status: i32::from(resp.status().as_u16()),
+                    code: Some(resp.status().as_u16().to_string()),
+                    message: format!("failed to download handout ware: HTTP {}", resp.status()),
+                    trace_id: None,
+                }
+                .into());
+            }
+            let bytes = resp.bytes().await.map_err(QingMeiError::from)?;
+            atomic_write_restricted(&dest, &bytes).map_err(ApiErrorDto::from)?;
+            ware.file_size_bytes = Some(bytes.len() as u64);
+        } else if let Ok(meta) = std::fs::metadata(&dest) {
+            ware.file_size_bytes = Some(meta.len());
+        }
+
+        let local_str = dest.to_string_lossy().into_owned();
+        ware.local_cached_path = Some(local_str.clone());
+
+        if let Ok(conn) = rusqlite::Connection::open(&self.state.db_path) {
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            let now = chrono::Utc::now().timestamp_millis();
+            let _ = conn.execute(
+                r#"
+                INSERT OR REPLACE INTO cached_wares
+                    (ware_id, lesson_id, title, file_url, local_path, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "#,
+                rusqlite::params![
+                    ware.id,
+                    ware.lesson_id,
+                    ware.title,
+                    ware.file_url,
+                    local_str,
+                    now
+                ],
+            );
+        }
+
+        Ok(ware)
+    }
+
+    pub async fn course_ai_summary(&self, file_id: &str) -> Result<AiVideoSummary, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .ai_video_summary(file_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_after_class_exercises(
+        &self,
+        lesson_id: &str,
+    ) -> Result<Vec<AfterClassExerciseItem>, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .after_class_exercises(lesson_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_get_note(
+        &self,
+        course_id: &str,
+        lesson_id: &str,
+        spec_id: Option<&str>,
+    ) -> Result<Option<CourseNoteItem>, ApiErrorDto> {
+        let page = self
+            .state
+            .client
+            .courses()
+            .course_notes(Some(course_id), Some(lesson_id), 1, 10)
+            .await
+            .map_err(ApiErrorDto::from)?;
+
+        let matched = if let Some(target_spec) = spec_id {
+            page.records
+                .iter()
+                .find(|n| n.spec_id.as_deref() == Some(target_spec))
+                .cloned()
+                .or_else(|| page.records.into_iter().next())
+        } else {
+            page.records.into_iter().next()
+        };
+
+        Ok(matched)
+    }
+
+    pub async fn course_save_note(
+        &self,
+        request: &SaveCourseNoteRequest,
+    ) -> Result<CourseNoteItem, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .save_course_note(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_list_notes(
+        &self,
+        course_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<CourseNoteItem>, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .course_notes(course_id, None, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn course_play_rank(
+        &self,
+        course_id: &str,
+        spec_id: Option<&str>,
+        period: RankPeriod,
+    ) -> Result<CourseDurationRankBoard, ApiErrorDto> {
+        self.state
+            .client
+            .courses()
+            .duration_rank_for_course(course_id, spec_id, period)
+            .await
+            .map_err(Into::into)
+    }
+
+    // =========================================================================
+    // 7. Study Center (16)
+    // =========================================================================
+
+    pub async fn study_today_tasks(
+        &self,
+        date: Option<&str>,
+    ) -> Result<Vec<TodayTaskItem>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .today_tasks(date)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_task_calendar(
+        &self,
+        year_month: &str,
+    ) -> Result<Vec<TaskCalendarDay>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .task_calendar(year_month)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_schedule_week(
+        &self,
+        anchor_date: &str,
+    ) -> Result<Vec<ScheduleDayCard>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .schedule(ScheduleViewMode::Week, anchor_date)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_schedule_month(
+        &self,
+        anchor_date: &str,
+    ) -> Result<Vec<ScheduleDayCard>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .schedule(ScheduleViewMode::Month, anchor_date)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_schedule_cards(&self, date: &str) -> Result<ScheduleDayCard, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .schedule_day_card(date)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_watch_history(
+        &self,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<WatchHistoryItem>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .watch_history(page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_get_diagnostics(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<StudyPlanSummary, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .study_plan(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_diagnostic_questions(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<Vec<DiagnosticQuestion>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .diagnostic_questions(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_submit_diagnostics(
+        &self,
+        business_type: BusinessType,
+        answers: &[DiagnosticAnswerInput],
+    ) -> Result<StudyPlanSummary, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .submit_diagnostics(business_type, answers)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_qa_list(
+        &self,
+        tab: QaTab,
+        subject_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<QaItem>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .qa_list(tab, subject_id, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_qa_collect_list(
+        &self,
+        _business_type: BusinessType,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<QaItem>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .qa_list(QaTab::Collected, None, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_qa_unread(&self) -> Result<QaUnreadStatus, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .qa_unread_status()
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_qa_subjects(&self) -> Result<Vec<QaSubjectFilter>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .qa_subjects()
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_qa_ask(&self, request: &QaAskRequest) -> Result<QaItem, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .qa_ask(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_notices_list(
+        &self,
+        group_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<NoticeItem>, ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .notices(group_id, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn study_notices_mark_all_read(&self) -> Result<(), ApiErrorDto> {
+        self.state
+            .client
+            .study_center()
+            .mark_all_notices_read()
+            .await
+            .map_err(Into::into)
+    }
+
+    // =========================================================================
+    // 8. Learning Effect Quiz, Experience Posts & News (11)
+    // =========================================================================
+
+    pub async fn quiz_list(
+        &self,
+        params: &QuizFilterParams,
+    ) -> Result<PageResult<QuizItem>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .quizzes(params)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn quiz_sku_list(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<Vec<QuizSkuOption>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .quiz_skus(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn exp_category_tabs(&self) -> Result<Vec<ExperienceCategoryTab>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .experience_categories()
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn exp_list(
+        &self,
+        category_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<ExperiencePostSummary>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .experience_posts(category_id, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn exp_detail(&self, post_id: &str) -> Result<ExperiencePostDetail, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .experience_post_detail(post_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn exp_like(&self, post_id: &str, liked: bool) -> Result<(), ApiErrorDto> {
+        let user_id = self
+            .state
+            .client
+            .session_store()
+            .load()
+            .map_err(ApiErrorDto::from)?
+            .and_then(|c| c.user_id)
+            .unwrap_or_default();
+
+        let update_type = if liked { 1 } else { 3 };
+        let id_val = post_id
+            .parse::<i64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| Value::from(post_id));
+        let body = json!({
+            "id": id_val,
+            "updateType": update_type,
+            "userId": user_id,
+        });
+
+        let envelope = self
+            .state
+            .client
+            .request_envelope::<Value>(
+                ApiHost::Main,
+                Method::POST,
+                "/api/experience/sharing/update",
+                &[],
+                Some(&body),
+                &[],
+            )
+            .await
+            .map_err(ApiErrorDto::from)?;
+
+        if envelope.is_session_expired() {
+            return Err(QingMeiError::SessionExpired(
+                envelope
+                    .msg
+                    .unwrap_or_else(|| "session expired while liking experience post".into()),
+            )
+            .into());
+        }
+
+        if !envelope.is_ok() {
+            return Err(QingMeiError::Api {
+                status: envelope.status,
+                code: envelope.code_string(),
+                message: envelope
+                    .msg
+                    .unwrap_or_else(|| "failed to update experience post like state".into()),
+                trace_id: envelope.trace_id,
+            }
+            .into());
+        }
+
+        Ok(())
+    }
+
+    pub async fn news_categories(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<Vec<NewsCategory>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .news_categories(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn news_list(
+        &self,
+        business_type: BusinessType,
+        category_id: Option<&str>,
+        tag: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> Result<PageResult<NewsSummary>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .news_list(business_type, category_id, tag, page_num, page_size)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn news_detail(&self, news_id: &str) -> Result<NewsDetail, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .news_detail(news_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn news_hot(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<Vec<NewsSummary>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .hot_news(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn news_hot_tags(
+        &self,
+        business_type: BusinessType,
+    ) -> Result<Vec<HotTagItem>, ApiErrorDto> {
+        self.state
+            .client
+            .quiz_news()
+            .hot_tags(business_type)
+            .await
+            .map_err(Into::into)
+    }
+
+    // =========================================================================
+    // 9. Local Preferences & Offline Cache (4)
+    // =========================================================================
+
+    pub fn prefs_get(&self) -> Result<ClientPreferences, ApiErrorDto> {
+        self.state.db.get_preferences().map_err(Into::into)
+    }
+
+    pub fn prefs_save(&self, prefs: &ClientPreferences) -> Result<(), ApiErrorDto> {
+        self.state.db.save_preferences(prefs).map_err(Into::into)
+    }
+
+    pub fn cache_get_stats(&self) -> Result<CacheStats, ApiErrorDto> {
+        compute_cache_stats(&self.state).map_err(Into::into)
+    }
+
+    pub fn cache_clear(&self) -> Result<CacheStats, ApiErrorDto> {
+        clear_local_cache(&self.state).map_err(Into::into)
+    }
+
+    // =========================================================================
+    // Unified JSON-RPC Dispatcher (all 86 methods)
+    // =========================================================================
+
+    pub async fn dispatch_json(&self, method: &str, params_json: &str) -> Result<Value, ApiErrorDto> {
+        let trimmed = params_json.trim();
+        let params: Value = if trimmed.is_empty() || trimmed == "null" {
+            json!({})
+        } else {
+            serde_json::from_str(trimmed).map_err(|e| ApiErrorDto {
+                code: "INVALID_PARAMS".into(),
+                message: format!("invalid params JSON for `{method}`: {e}"),
+                ..ApiErrorDto::default()
+            })?
+        };
+
+        macro_rules! ok_json {
+            ($expr:expr) => {
+                serde_json::to_value($expr).map_err(|e| ApiErrorDto {
+                    code: "SERIALIZATION_ERROR".into(),
+                    message: e.to_string(),
+                    ..ApiErrorDto::default()
+                })
+            };
+        }
+
+        match method {
+            // 1. Auth & Session (9)
+            "auth_status" => ok_json!(self.auth_status().await?),
+            "auth_fetch_qr" => ok_json!(self.auth_fetch_qr()),
+            "auth_poll_qr" => {
+                #[derive(Deserialize)]
+                struct P {
+                    qr_key: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.auth_poll_qr(&p.qr_key).await?)
+            }
+            "auth_send_sms" => {
+                #[derive(Deserialize)]
+                struct P {
+                    mobile: String,
+                    #[serde(default)]
+                    captcha_verify_param: Option<String>,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.auth_send_sms(&p.mobile, p.captcha_verify_param.as_deref())
+                        .await?
+                )
+            }
+            "auth_login_sms" => {
+                #[derive(Deserialize)]
+                struct P {
+                    mobile: String,
+                    sms_code: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.auth_login_sms(&p.mobile, &p.sms_code).await?)
+            }
+            "auth_logout" => {
+                self.auth_logout().await?;
+                Ok(Value::Null)
+            }
+            "session_get_business_types" => ok_json!(self.session_get_business_types().await?),
+            "session_switch_business_type" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                self.session_switch_business_type(p.business_type).await?;
+                Ok(Value::Null)
+            }
+            "session_navbar_express" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.session_navbar_express(p.business_type).await?)
+            }
+
+            // 2. Question Bank (9)
+            "qb_lobby" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.qb_lobby(p.business_type).await?)
+            }
+            "qb_catalog_tree" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    subject_id: String,
+                    #[serde(default)]
+                    parent_id: Option<String>,
+                    #[serde(default)]
+                    mode: CatalogMode,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.qb_catalog_tree(
+                        p.business_type,
+                        &p.subject_id,
+                        p.parent_id.as_deref(),
+                        p.mode
+                    )
+                    .await?
+                )
+            }
+            "qb_past_exams" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    #[serde(default)]
+                    is_subjective: bool,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.qb_past_exams(p.business_type, p.is_subjective).await?)
+            }
+            "qb_selected_cases" => {
+                #[derive(Deserialize)]
+                struct P {
+                    #[serde(default)]
+                    mode: SelectedCaseMode,
+                    #[serde(default)]
+                    parent_id: Option<String>,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.qb_selected_cases(p.mode, p.parent_id.as_deref())
+                        .await?
+                )
+            }
+            "qb_smart_volume_filters" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.qb_smart_volume_filters(p.business_type).await?)
+            }
+            "qb_smart_volumes" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.qb_smart_volumes(p.business_type).await?)
+            }
+            "qb_generate_smart_volume" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: SmartVolumeRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.qb_generate_smart_volume(&p.request).await?)
+            }
+            "qb_search_questions" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: QuestionSearchRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.qb_search_questions(&p.request).await?)
+            }
+            "qb_clear_records" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: ClearRecordRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                self.qb_clear_records(&p.request).await?;
+                Ok(Value::Null)
+            }
+
+            // 3. Exercise & Offline Sync (8)
+            "exercise_get_paper" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    paper_or_catalog_id: String,
+                    #[serde(default)]
+                    settings: PracticeSettings,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.exercise_get_paper(p.business_type, &p.paper_or_catalog_id, &p.settings)
+                        .await?
+                )
+            }
+            "exercise_save_answer" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: SaveAnswerRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.exercise_save_answer(&p.request).await?)
+            }
+            "exercise_submit_paper" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: SubmitPracticeRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.exercise_submit_paper(&p.request).await?)
+            }
+            "exercise_get_report" => {
+                #[derive(Deserialize)]
+                struct P {
+                    record_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.exercise_get_report(&p.record_id).await?)
+            }
+            "exercise_ai_score" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: AiSubjectiveScoreRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.exercise_ai_score(&p.request).await?)
+            }
+            "sync_get_summary" => ok_json!(self.sync_get_summary()?),
+            "sync_list_pending" => ok_json!(self.sync_list_pending()?),
+            "sync_flush_now" => ok_json!(self.sync_flush_now().await?),
+
+            // 4. Personal Bank & Export (9)
+            "pb_stats" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.pb_stats(p.business_type).await?)
+            }
+            "pb_list_by_knowledge" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    section: PersonalBankSection,
+                    mode: PersonalBankGroupMode,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.pb_list_by_knowledge(p.business_type, p.section, p.mode)
+                        .await?
+                )
+            }
+            "pb_detail_by_knowledge" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    section: PersonalBankSection,
+                    group_id: String,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.pb_detail_by_knowledge(
+                        p.business_type,
+                        p.section,
+                        &p.group_id,
+                        p.page_num,
+                        p.page_size
+                    )
+                    .await?
+                )
+            }
+            "pb_set_wrong_removal_rule" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    rule: WrongRemovalRule,
+                }
+                let p: P = parse_params(method, params)?;
+                self.pb_set_wrong_removal_rule(p.business_type, p.rule)
+                    .await?;
+                Ok(Value::Null)
+            }
+            "pb_toggle_favorite" => {
+                #[derive(Deserialize)]
+                struct P {
+                    question_id: String,
+                    favorited: bool,
+                }
+                let p: P = parse_params(method, params)?;
+                self.pb_toggle_favorite(&p.question_id, p.favorited).await?;
+                Ok(Value::Null)
+            }
+            "pb_save_note" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: SaveQuestionNoteRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.pb_save_note(&p.request).await?)
+            }
+            "pb_practice_history" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    tab: PracticeHistoryTab,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.pb_practice_history(p.business_type, p.tab, p.page_num, p.page_size)
+                        .await?
+                )
+            }
+            "pb_teacher_video_sign" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: TeacherVideoSignRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.pb_teacher_video_sign(&p.request).await?)
+            }
+            "pb_export_notes_or_wrong" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: ExportQuestionsRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.pb_export_notes_or_wrong(&p.request).await?)
+            }
+
+            // 5. Electronic Laws & Recite Cards (6)
+            "law_check_version" => ok_json!(self.law_check_version().await?),
+            "law_sync_statutes" => ok_json!(self.law_sync_statutes().await?),
+            "law_search_offline" => {
+                #[derive(Deserialize)]
+                struct P {
+                    query: LawSearchQuery,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.law_search_offline(&p.query)?)
+            }
+            "law_recite_stats" => ok_json!(self.law_recite_stats().await?),
+            "law_recite_cards" => {
+                #[derive(Deserialize)]
+                struct P {
+                    #[serde(default)]
+                    subject_id: Option<String>,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.law_recite_cards(p.subject_id.as_deref()).await?)
+            }
+            "law_mark_recite_card" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: UpdateReciteCardStatusRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                self.law_mark_recite_card(&p.request).await?;
+                Ok(Value::Null)
+            }
+
+            // 6. Courses & Playback (14)
+            "course_my_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    #[serde(default)]
+                    tab: CourseFilterTab,
+                    #[serde(default)]
+                    product_type_id: Option<String>,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.course_my_list(
+                        p.business_type,
+                        p.tab,
+                        p.product_type_id.as_deref(),
+                        p.page_num,
+                        p.page_size
+                    )
+                    .await?
+                )
+            }
+            "course_open_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    query: OpenCourseQuery,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_open_list(&p.query).await?)
+            }
+            "course_package_detail" => {
+                #[derive(Deserialize)]
+                struct P {
+                    package_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_package_detail(&p.package_id).await?)
+            }
+            "course_main_videos" => {
+                #[derive(Deserialize)]
+                struct P {
+                    package_id: String,
+                    #[serde(default)]
+                    parent_id: Option<String>,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.course_main_videos(&p.package_id, p.parent_id.as_deref())
+                        .await?
+                )
+            }
+            "course_sub_videos" => {
+                #[derive(Deserialize)]
+                struct P {
+                    package_id: String,
+                    lesson_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_sub_videos(&p.package_id, &p.lesson_id).await?)
+            }
+            "course_lesson_play_info" => {
+                #[derive(Deserialize)]
+                struct P {
+                    lesson_id: String,
+                    #[serde(default)]
+                    product_id: Option<String>,
+                    #[serde(default)]
+                    sku_id: Option<String>,
+                    #[serde(default)]
+                    is_sub_video: bool,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.course_lesson_play_info(
+                        &p.lesson_id,
+                        p.product_id.as_deref(),
+                        p.sku_id.as_deref(),
+                        p.is_sub_video
+                    )
+                    .await?
+                )
+            }
+            "course_lesson_wares" => {
+                #[derive(Deserialize)]
+                struct P {
+                    lesson_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_lesson_wares(&p.lesson_id).await?)
+            }
+            "course_cache_ware_pdf" => {
+                #[derive(Deserialize)]
+                struct P {
+                    ware: LessonWareItem,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_cache_ware_pdf(p.ware).await?)
+            }
+            "course_ai_summary" => {
+                #[derive(Deserialize)]
+                struct P {
+                    file_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_ai_summary(&p.file_id).await?)
+            }
+            "course_after_class_exercises" => {
+                #[derive(Deserialize)]
+                struct P {
+                    lesson_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_after_class_exercises(&p.lesson_id).await?)
+            }
+            "course_get_note" => {
+                #[derive(Deserialize)]
+                struct P {
+                    course_id: String,
+                    lesson_id: String,
+                    #[serde(default)]
+                    spec_id: Option<String>,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.course_get_note(&p.course_id, &p.lesson_id, p.spec_id.as_deref())
+                        .await?
+                )
+            }
+            "course_save_note" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: SaveCourseNoteRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.course_save_note(&p.request).await?)
+            }
+            "course_list_notes" => {
+                #[derive(Deserialize)]
+                struct P {
+                    #[serde(default)]
+                    course_id: Option<String>,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.course_list_notes(p.course_id.as_deref(), p.page_num, p.page_size)
+                        .await?
+                )
+            }
+            "course_play_rank" => {
+                #[derive(Deserialize)]
+                struct P {
+                    course_id: String,
+                    #[serde(default)]
+                    spec_id: Option<String>,
+                    #[serde(default)]
+                    period: RankPeriod,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.course_play_rank(&p.course_id, p.spec_id.as_deref(), p.period)
+                        .await?
+                )
+            }
+
+            // 7. Study Center (16)
+            "study_today_tasks" => {
+                #[derive(Deserialize)]
+                struct P {
+                    #[serde(default)]
+                    date: Option<String>,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_today_tasks(p.date.as_deref()).await?)
+            }
+            "study_task_calendar" => {
+                #[derive(Deserialize)]
+                struct P {
+                    year_month: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_task_calendar(&p.year_month).await?)
+            }
+            "study_schedule_week" => {
+                #[derive(Deserialize)]
+                struct P {
+                    anchor_date: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_schedule_week(&p.anchor_date).await?)
+            }
+            "study_schedule_month" => {
+                #[derive(Deserialize)]
+                struct P {
+                    anchor_date: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_schedule_month(&p.anchor_date).await?)
+            }
+            "study_schedule_cards" => {
+                #[derive(Deserialize)]
+                struct P {
+                    date: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_schedule_cards(&p.date).await?)
+            }
+            "study_watch_history" => {
+                #[derive(Deserialize)]
+                struct P {
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_watch_history(p.page_num, p.page_size).await?)
+            }
+            "study_get_diagnostics" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_get_diagnostics(p.business_type).await?)
+            }
+            "study_diagnostic_questions" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_diagnostic_questions(p.business_type).await?)
+            }
+            "study_submit_diagnostics" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    answers: Vec<DiagnosticAnswerInput>,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.study_submit_diagnostics(p.business_type, &p.answers)
+                        .await?
+                )
+            }
+            "study_qa_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    #[serde(default)]
+                    tab: QaTab,
+                    #[serde(default)]
+                    subject_id: Option<String>,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.study_qa_list(p.tab, p.subject_id.as_deref(), p.page_num, p.page_size)
+                        .await?
+                )
+            }
+            "study_qa_collect_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.study_qa_collect_list(p.business_type, p.page_num, p.page_size)
+                        .await?
+                )
+            }
+            "study_qa_unread" => ok_json!(self.study_qa_unread().await?),
+            "study_qa_subjects" => ok_json!(self.study_qa_subjects().await?),
+            "study_qa_ask" => {
+                #[derive(Deserialize)]
+                struct P {
+                    request: QaAskRequest,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.study_qa_ask(&p.request).await?)
+            }
+            "study_notices_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    #[serde(default)]
+                    group_id: Option<String>,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.study_notices_list(p.group_id.as_deref(), p.page_num, p.page_size)
+                        .await?
+                )
+            }
+            "study_notices_mark_all_read" => {
+                self.study_notices_mark_all_read().await?;
+                Ok(Value::Null)
+            }
+
+            // 8. Learning Effect Quiz, Experience Posts & News (11)
+            "quiz_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    params: QuizFilterParams,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.quiz_list(&p.params).await?)
+            }
+            "quiz_sku_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.quiz_sku_list(p.business_type).await?)
+            }
+            "exp_category_tabs" => ok_json!(self.exp_category_tabs().await?),
+            "exp_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    #[serde(default)]
+                    category_id: Option<String>,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.exp_list(p.category_id.as_deref(), p.page_num, p.page_size)
+                        .await?
+                )
+            }
+            "exp_detail" => {
+                #[derive(Deserialize)]
+                struct P {
+                    post_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.exp_detail(&p.post_id).await?)
+            }
+            "exp_like" => {
+                #[derive(Deserialize)]
+                struct P {
+                    post_id: String,
+                    liked: bool,
+                }
+                let p: P = parse_params(method, params)?;
+                self.exp_like(&p.post_id, p.liked).await?;
+                Ok(Value::Null)
+            }
+            "news_categories" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.news_categories(p.business_type).await?)
+            }
+            "news_list" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                    #[serde(default)]
+                    category_id: Option<String>,
+                    #[serde(default)]
+                    tag: Option<String>,
+                    page_num: u32,
+                    page_size: u32,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(
+                    self.news_list(
+                        p.business_type,
+                        p.category_id.as_deref(),
+                        p.tag.as_deref(),
+                        p.page_num,
+                        p.page_size
+                    )
+                    .await?
+                )
+            }
+            "news_detail" => {
+                #[derive(Deserialize)]
+                struct P {
+                    news_id: String,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.news_detail(&p.news_id).await?)
+            }
+            "news_hot" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.news_hot(p.business_type).await?)
+            }
+            "news_hot_tags" => {
+                #[derive(Deserialize)]
+                struct P {
+                    business_type: BusinessType,
+                }
+                let p: P = parse_params(method, params)?;
+                ok_json!(self.news_hot_tags(p.business_type).await?)
+            }
+
+            // 9. Local Preferences & Offline Cache (4)
+            "prefs_get" => ok_json!(self.prefs_get()?),
+            "prefs_save" => {
+                #[derive(Deserialize)]
+                struct P {
+                    prefs: ClientPreferences,
+                }
+                let p: P = parse_params(method, params)?;
+                self.prefs_save(&p.prefs)?;
+                Ok(Value::Null)
+            }
+            "cache_get_stats" => ok_json!(self.cache_get_stats()?),
+            "cache_clear" => ok_json!(self.cache_clear()?),
+
+            unknown => Err(ApiErrorDto {
+                code: "UNKNOWN_METHOD".into(),
+                message: format!("unknown QingMeiService RPC method `{unknown}`"),
+                ..ApiErrorDto::default()
+            }),
+        }
+    }
+}
+
+fn parse_params<T: DeserializeOwned>(method: &str, value: Value) -> Result<T, ApiErrorDto> {
+    serde_json::from_value(value).map_err(|e| ApiErrorDto {
+        code: "INVALID_PARAMS".into(),
+        message: format!("invalid parameters for `{method}`: {e}"),
+        ..ApiErrorDto::default()
+    })
+}
+
+fn sanitize_filename_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "ware".to_owned()
+    } else {
+        trimmed.chars().take(96).collect()
+    }
+}
+
+fn infer_ware_extension(ware: &LessonWareItem) -> &'static str {
+    let candidate = ware
+        .file_type
+        .as_deref()
+        .unwrap_or_else(|| ware.file_url.split('?').next().unwrap_or(""));
+    let lower = candidate.to_ascii_lowercase();
+    if lower.ends_with("docx") {
+        "docx"
+    } else if lower.ends_with("doc") {
+        "doc"
+    } else if lower.ends_with("pptx") {
+        "pptx"
+    } else if lower.ends_with("ppt") {
+        "ppt"
+    } else if lower.ends_with("png") {
+        "png"
+    } else if lower.ends_with("jpg") || lower.ends_with("jpeg") {
+        "jpg"
+    } else {
+        "pdf"
+    }
+}
+
+fn ware_cache_path(state: &AppState, ware: &LessonWareItem) -> PathBuf {
+    let safe_id = sanitize_filename_component(&ware.id);
+    let ext = infer_ware_extension(ware);
+    state.wares_dir().join(format!("{safe_id}.{ext}"))
+}
+
+fn wares_disk_bytes(state: &AppState) -> u64 {
+    let dir = state.wares_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+pub fn compute_cache_stats(state: &AppState) -> QingMeiResult<CacheStats> {
+    let mut stats = state.db.cache_stats()?;
+    stats.db_size_bytes = stats.db_size_bytes.saturating_add(wares_disk_bytes(state));
+    Ok(stats)
+}
+
+pub fn clear_local_cache(state: &AppState) -> QingMeiResult<CacheStats> {
+    let wares_dir = state.wares_dir();
+    if wares_dir.exists() {
+        let _ = std::fs::remove_dir_all(&wares_dir);
+    }
+
+    state.db.clear_cache()?;
+    compute_cache_stats(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qingmei_core::QingMeiDatabase;
+    use qingmei_shared::{AnswerItemPayload, CbtTheme, UiThemeMode};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn supported_methods_contains_86_unique_names() {
+        let unique: BTreeSet<&str> = SUPPORTED_METHODS.into_iter().collect();
+        assert_eq!(unique.len(), 86);
+    }
+
+    #[tokio::test]
+    async fn legacy_zhuma_db_migrates_automatically_to_qingmei_db() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy_path = dir.path().join("zhuma.db");
+        {
+            let old_db = QingMeiDatabase::open(&legacy_path).expect("create legacy db");
+            let mut prefs = ClientPreferences::default();
+            prefs.cbt_theme = CbtTheme::Theme3;
+            prefs.default_business_type = BusinessType::Fashuo;
+            old_db.save_preferences(&prefs).expect("save legacy prefs");
+        }
+
+        let service = QingMeiService::initialize(dir.path().to_path_buf()).expect("init service");
+        assert!(dir.path().join("qingmei.db").exists());
+
+        let loaded = service.prefs_get().expect("load migrated prefs");
+        assert_eq!(loaded.cbt_theme, CbtTheme::Theme3);
+        assert_eq!(loaded.default_business_type, BusinessType::Fashuo);
+        assert_eq!(loaded.ui_theme_mode, UiThemeMode::System);
+        assert!(!loaded.sidebar_collapsed);
+    }
+
+    #[tokio::test]
+    async fn dispatch_json_handles_local_prefs_theme_mode_and_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = QingMeiService::initialize(dir.path().to_path_buf()).expect("init service");
+
+        let default_prefs: ClientPreferences = serde_json::from_value(
+            service
+                .dispatch_json("prefs_get", "{}")
+                .await
+                .expect("prefs_get"),
+        )
+        .expect("decode prefs");
+        assert_eq!(default_prefs.ui_theme_mode, UiThemeMode::System);
+
+        let mut updated = default_prefs;
+        updated.ui_theme_mode = UiThemeMode::Dark;
+        updated.sidebar_collapsed = true;
+        updated.cbt_theme = CbtTheme::Theme2;
+
+        service
+            .dispatch_json(
+                "prefs_save",
+                &serde_json::to_string(&json!({ "prefs": updated })).unwrap(),
+            )
+            .await
+            .expect("prefs_save");
+
+        let reloaded: ClientPreferences = serde_json::from_value(
+            service
+                .dispatch_json("prefs_get", "{}")
+                .await
+                .expect("prefs_get again"),
+        )
+        .expect("decode reloaded prefs");
+        assert_eq!(reloaded, updated);
+
+        // Verify QR generation and sync summary work offline through dispatch_json
+        let qr: QrCodePayload = serde_json::from_value(
+            service
+                .dispatch_json("auth_fetch_qr", "{}")
+                .await
+                .expect("auth_fetch_qr"),
+        )
+        .expect("decode qr");
+        assert!(qr.qr_content.contains("zhumavip.com"));
+
+        // Enqueue offline draft and ensure cache_clear preserves it
+        service
+            .state()
+            .sync_engine
+            .enqueue_answer_draft(&SaveAnswerRequest {
+                paper_id: "p1".into(),
+                record_id: None,
+                item: AnswerItemPayload {
+                    question_id: "q1".into(),
+                    sub_question_id: None,
+                    answer: "B".into(),
+                    elapsed_ms: 800,
+                    is_marked: false,
+                },
+            })
+            .expect("enqueue");
+
+        let _cleared = service
+            .dispatch_json("cache_clear", "{}")
+            .await
+            .expect("cache_clear");
+
+        let summary: SyncQueueSummary = serde_json::from_value(
+            service
+                .dispatch_json("sync_get_summary", "{}")
+                .await
+                .expect("sync_get_summary"),
+        )
+        .expect("decode summary");
+        assert_eq!(summary.pending_count, 1);
+
+        // Unknown method yields structured ApiErrorDto
+        let err = service
+            .dispatch_json("no_such_method", "{}")
+            .await
+            .expect_err("unknown method should fail");
+        assert_eq!(err.code, "UNKNOWN_METHOD");
+    }
+}

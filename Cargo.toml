@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/qingmei-shared",
     "crates/qingmei-core",
+    "crates/qingmei-service",
+    "crates/qingmei-ffi",
     "crates/qingmei-cli",
     "apps/qingmei-app/ui",
     "apps/qingmei-app/src-tauri",
@@ -17,6 +19,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 qingmei-shared = { path = "crates/qingmei-shared" }
 qingmei-core = { path = "crates/qingmei-core" }
+qingmei-service = { path = "crates/qingmei-service" }
 
 # Serialization & time (wasm32 + native compatible)
 serde = { version = "1.0", features = ["derive"] }
