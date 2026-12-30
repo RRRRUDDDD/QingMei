@@ -1,0 +1,40 @@
+[workspace]
+
+[package]
+name = "zhuma-app"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.95"
+description = "Zhuma pure-Rust cross-platform client (Windows + Android) Tauri v2 host"
+
+[lib]
+name = "zhuma_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+zhuma-shared = { path = "../../../crates/zhuma-shared" }
+zhuma-core = { path = "../../../crates/zhuma-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+aes-gcm = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+] }
+
+[dev-dependencies]
+tempfile = "3"
