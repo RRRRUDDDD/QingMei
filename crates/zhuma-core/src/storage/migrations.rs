@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS statutes (
     sort_order INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE INDEX IF NOT EXISTS idx_statutes_law_id_order
+    ON statutes (law_id, sort_order);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS statutes_fts USING fts5(
     article_id UNINDEXED,
     law_title,
@@ -64,6 +67,7 @@ CREATE TABLE IF NOT EXISTS offline_answer_drafts (
     sync_state TEXT NOT NULL DEFAULT 'pending',
     retry_count INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
+    next_retry_at INTEGER NOT NULL DEFAULT 0,
     UNIQUE(paper_id, question_id, is_final_submit)
 );
 
@@ -75,8 +79,25 @@ CREATE INDEX IF NOT EXISTS idx_offline_drafts_state_updated
 pub fn run_migrations(conn: &Connection) -> ZhumaResult<()> {
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA_V1)?;
+
+    // Idempotent V2 migration: add `next_retry_at` to existing V1 databases if absent.
+    let has_next_retry_at = {
+        let mut stmt = conn.prepare("PRAGMA table_info(offline_answer_drafts)")?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .collect::<Vec<_>>();
+        cols.iter().any(|c| c == "next_retry_at")
+    };
+    if !has_next_retry_at {
+        conn.execute(
+            "ALTER TABLE offline_answer_drafts ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+
     conn.execute(
-        "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '1')",
+        "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '2')",
         [],
     )?;
     Ok(())
