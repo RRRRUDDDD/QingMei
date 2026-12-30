@@ -402,9 +402,9 @@ impl QingMeiClient {
 
         let cooldown_until = *self.sgn_cooldown_until_ms.lock().await;
         if now_ms < cooldown_until {
+            let wait_secs = ((cooldown_until - now_ms) / 1000).max(1);
             return Err(QingMeiError::Sign(format!(
-                "signing session issue rate-limited; retry after {} ms",
-                cooldown_until - now_ms
+                "请求过于频繁，请 {wait_secs} 秒后重试"
             )));
         }
 
@@ -433,7 +433,7 @@ impl QingMeiClient {
             *self.sgn_cooldown_until_ms.lock().await =
                 Utc::now().timestamp_millis() + retry_secs * 1000;
             return Err(QingMeiError::Sign(format!(
-                "signing session issue returned 429 (cooldown {retry_secs}s)"
+                "请求过于频繁，请 {retry_secs} 秒后重试"
             )));
         }
 
@@ -441,7 +441,7 @@ impl QingMeiClient {
         if envelope.is_session_expired() {
             let _ = self.store.clear();
             return Err(QingMeiError::SessionExpired(envelope.msg.unwrap_or_else(
-                || "session expired while issuing signing key".into(),
+                || "登录已过期，请重新登录".into(),
             )));
         }
         if !envelope.is_ok() {
@@ -450,14 +450,14 @@ impl QingMeiClient {
                 code: envelope.code_string(),
                 message: envelope
                     .msg
-                    .unwrap_or_else(|| "failed to issue signing session".into()),
+                    .unwrap_or_else(|| "请求鉴权失败，请重试".into()),
                 trace_id: envelope.trace_id,
             });
         }
 
         let session = envelope
             .data
-            .ok_or_else(|| QingMeiError::Sign("empty data in /api/x/sgn/issue response".into()))?
+            .ok_or_else(|| QingMeiError::Sign("请求鉴权失败，请重试".into()))?
             .with_local_timing(Utc::now().timestamp_millis());
 
         let mut guard = self.signing_cache.lock().await;
@@ -596,7 +596,7 @@ impl QingMeiClient {
                         status: i32::from(http_status.as_u16()),
                         code: Some(http_status.as_u16().to_string()),
                         message: format!(
-                            "服务端返回异常 HTTP 状态 {}，请稍后重试",
+                            "服务暂时异常（HTTP {}），请稍后重试",
                             http_status.as_u16()
                         ),
                         trace_id: None,
@@ -612,9 +612,7 @@ impl QingMeiClient {
             return Ok(envelope);
         }
 
-        Err(QingMeiError::Sign(
-            "request signing retry budget exhausted".into(),
-        ))
+        Err(QingMeiError::Sign("请求签名失败，请重试".into()))
     }
 
     /// Sends a request and unwraps `ApiEnvelope<T>::data`, enforcing session & error mapping.
@@ -637,7 +635,7 @@ impl QingMeiClient {
             return Err(QingMeiError::SessionExpired(
                 envelope
                     .msg
-                    .unwrap_or_else(|| "session expired; please sign in again".into()),
+                    .unwrap_or_else(|| "登录已过期，请重新登录".into()),
             ));
         }
 
@@ -645,7 +643,7 @@ impl QingMeiClient {
             return Err(QingMeiError::Api {
                 status: envelope.status,
                 code: envelope.code_string(),
-                message: envelope.msg.unwrap_or_else(|| "unknown api error".into()),
+                message: envelope.msg.unwrap_or_else(|| "请求失败，请稍后重试".into()),
                 trace_id: envelope.trace_id,
             });
         }
@@ -656,7 +654,7 @@ impl QingMeiClient {
         envelope.data.ok_or_else(|| QingMeiError::Api {
             status,
             code,
-            message: "api returned success envelope with null data".into(),
+            message: "服务返回数据为空，请稍后重试".into(),
             trace_id,
         })
     }

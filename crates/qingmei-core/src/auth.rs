@@ -37,7 +37,7 @@ pub fn normalize_cn_mobile(raw: &str) -> QingMeiResult<String> {
         || !phone.bytes().all(|b| b.is_ascii_digit())
     {
         return Err(QingMeiError::InvalidInput(
-            "请输入有效的 11 位中国大陆手机号".into(),
+            "请输入 11 位手机号".into(),
         ));
     }
     Ok(phone.to_owned())
@@ -108,7 +108,7 @@ impl QingMeiClient {
     pub async fn poll_qr_login(&self, qr_key: &str) -> QingMeiResult<QrLoginPollResult> {
         let trimmed = qr_key.trim();
         if trimmed.is_empty() {
-            return Err(QingMeiError::InvalidInput("qr_key cannot be empty".into()));
+            return Err(QingMeiError::InvalidInput("登录二维码无效".into()));
         }
 
         let body = json!({
@@ -185,7 +185,7 @@ impl QingMeiClient {
             code: raw_code,
             message: envelope
                 .msg
-                .unwrap_or_else(|| "QR login poll failed".into()),
+                .unwrap_or_else(|| "扫码状态查询失败，请重试".into()),
             trace_id: envelope.trace_id,
         })
     }
@@ -210,7 +210,7 @@ impl QingMeiClient {
             None => {
                 return Err(QingMeiError::RiskControlRequired(Box::new(
                     RiskControlChallenge {
-                        message: "发送短信验证码前请先完成官方阿里云 Captcha 2.0 安全校验".into(),
+                        message: "请先完成安全验证".into(),
                         captcha_region: ALIYUN_CAPTCHA_REGION.into(),
                         captcha_scene_id: ALIYUN_CAPTCHA_SCENE_ID.into(),
                         captcha_prefix: ALIYUN_CAPTCHA_PREFIX.into(),
@@ -250,7 +250,7 @@ impl QingMeiClient {
         let msg = envelope
             .msg
             .clone()
-            .unwrap_or_else(|| "发送短信验证码失败，请稍后重试".into());
+            .unwrap_or_else(|| "验证码发送失败，请稍后重试".into());
         if is_captcha_risk_message(&msg) {
             return Ok(SmsLoginResult {
                 success: false,
@@ -283,7 +283,7 @@ impl QingMeiClient {
             .collect();
         if code.len() < 4 || code.len() > 8 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err(QingMeiError::InvalidInput(
-                "请输入有效的 4~6 位数字短信验证码".into(),
+                "请输入 4~6 位数字验证码".into(),
             ));
         }
 
@@ -329,7 +329,7 @@ impl QingMeiClient {
         Err(QingMeiError::Api {
             status: envelope.status,
             code: raw_code,
-            message: envelope.msg.unwrap_or_else(|| "SMS login failed".into()),
+            message: envelope.msg.unwrap_or_else(|| "登录失败，请重试".into()),
             trace_id: envelope.trace_id,
         })
     }
@@ -344,9 +344,9 @@ impl QingMeiClient {
         let mut creds = self
             .session_store()
             .load()?
-            .ok_or_else(|| QingMeiError::SessionExpired("no active session stored".into()))?;
+            .ok_or_else(|| QingMeiError::SessionExpired("登录已过期，请重新登录".into()))?;
         if creds.mtoken.is_empty() {
-            return Err(QingMeiError::SessionExpired("stored token is empty".into()));
+            return Err(QingMeiError::SessionExpired("登录已过期，请重新登录".into()));
         }
 
         let user: RawSimpleUserV2 = self

@@ -106,7 +106,7 @@ impl SyncEngine {
                 self.summary()
             }
             Err(QingMeiError::Network(err)) => {
-                let msg = err.to_string();
+                let msg = QingMeiError::Network(err).user_message();
                 self.db
                     .mark_draft_state(draft_id, SyncState::Pending, Some(&msg))?;
                 self.summary()
@@ -117,7 +117,7 @@ impl SyncEngine {
                 Err(QingMeiError::SessionExpired(msg))
             }
             Err(err) => {
-                let msg = err.to_string();
+                let msg = err.user_message();
                 let next_retry = Utc::now().timestamp_millis() + compute_backoff_ms(0);
                 self.db.mark_draft_state_with_backoff(
                     draft_id,
@@ -145,7 +145,7 @@ impl SyncEngine {
                 Ok(Some(report))
             }
             Err(QingMeiError::Network(err)) => {
-                let msg = err.to_string();
+                let msg = QingMeiError::Network(err).user_message();
                 self.db
                     .mark_draft_state(draft_id, SyncState::Pending, Some(&msg))?;
                 Ok(None)
@@ -156,7 +156,7 @@ impl SyncEngine {
                 Err(QingMeiError::SessionExpired(msg))
             }
             Err(err) => {
-                let msg = err.to_string();
+                let msg = err.user_message();
                 let next_retry = Utc::now().timestamp_millis() + compute_backoff_ms(0);
                 self.db.mark_draft_state_with_backoff(
                     draft_id,
@@ -241,7 +241,7 @@ impl SyncEngine {
                     return Err(QingMeiError::SessionExpired(msg));
                 }
                 Err(QingMeiError::Network(err)) => {
-                    let msg = err.to_string();
+                    let msg = QingMeiError::Network(err).user_message();
                     let next_retry =
                         Utc::now().timestamp_millis() + compute_backoff_ms(draft.retry_count);
                     self.db.mark_draft_state_with_backoff(
@@ -254,7 +254,7 @@ impl SyncEngine {
                     break;
                 }
                 Err(err) => {
-                    let msg = err.to_string();
+                    let msg = err.user_message();
                     let next_retry =
                         Utc::now().timestamp_millis() + compute_backoff_ms(draft.retry_count);
                     self.db.mark_draft_state_with_backoff(

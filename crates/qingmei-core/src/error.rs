@@ -57,12 +57,47 @@ impl From<std::io::Error> for QingMeiError {
     }
 }
 
+impl QingMeiError {
+    /// Returns a concise, user-facing error message suitable for UI presentation.
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::SessionExpired(msg) => {
+                if msg.trim().is_empty() {
+                    "登录已过期，请重新登录".into()
+                } else {
+                    msg.clone()
+                }
+            }
+            Self::RiskControlRequired(challenge) => challenge.message.clone(),
+            Self::Api { message, .. } => {
+                if message.trim().is_empty() {
+                    "请求失败，请稍后重试".into()
+                } else {
+                    message.clone()
+                }
+            }
+            Self::Network(e) => {
+                if e.is_timeout() {
+                    "网络请求超时，请稍后重试".into()
+                } else if e.is_connect() {
+                    "网络连接失败，请检查网络".into()
+                } else {
+                    "网络请求失败，请稍后重试".into()
+                }
+            }
+            Self::Sign(msg) | Self::Storage(msg) | Self::InvalidInput(msg) => msg.clone(),
+            Self::Serialization(_) => "数据解析失败，请稍后重试".into(),
+        }
+    }
+}
+
 impl From<QingMeiError> for qingmei_shared::ApiErrorDto {
     fn from(err: QingMeiError) -> Self {
+        let user_msg = err.user_message();
         match err {
-            QingMeiError::SessionExpired(message) => Self {
+            QingMeiError::SessionExpired(_) => Self {
                 code: "SESSION_EXPIRED".into(),
-                message,
+                message: user_msg,
                 session_expired: true,
                 ..Self::default()
             },
@@ -76,34 +111,34 @@ impl From<QingMeiError> for qingmei_shared::ApiErrorDto {
                 captcha_url: challenge.captcha_url,
                 ..Self::default()
             },
-            QingMeiError::Api { code, message, .. } => Self {
+            QingMeiError::Api { code, .. } => Self {
                 code: code.unwrap_or_else(|| "API_ERROR".into()),
-                message,
+                message: user_msg,
                 ..Self::default()
             },
-            QingMeiError::Network(e) => Self {
+            QingMeiError::Network(_) => Self {
                 code: "NETWORK_ERROR".into(),
-                message: e.to_string(),
+                message: user_msg,
                 ..Self::default()
             },
-            QingMeiError::Sign(message) => Self {
+            QingMeiError::Sign(_) => Self {
                 code: "SIGN_ERROR".into(),
-                message,
+                message: user_msg,
                 ..Self::default()
             },
-            QingMeiError::Storage(message) => Self {
+            QingMeiError::Storage(_) => Self {
                 code: "STORAGE_ERROR".into(),
-                message,
+                message: user_msg,
                 ..Self::default()
             },
-            QingMeiError::Serialization(e) => Self {
+            QingMeiError::Serialization(_) => Self {
                 code: "SERIALIZATION_ERROR".into(),
-                message: e.to_string(),
+                message: user_msg,
                 ..Self::default()
             },
-            QingMeiError::InvalidInput(message) => Self {
+            QingMeiError::InvalidInput(_) => Self {
                 code: "INVALID_INPUT".into(),
-                message,
+                message: user_msg,
                 ..Self::default()
             },
         }

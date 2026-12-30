@@ -382,7 +382,7 @@ impl<'a> PersonalBankApi<'a> {
     pub async fn save_note(&self, request: &SaveQuestionNoteRequest) -> QingMeiResult<QuestionNote> {
         if !request.is_valid_len() {
             return Err(QingMeiError::InvalidInput(format!(
-                "question note exceeds {} character limit",
+                "笔记不能超过 {} 字",
                 SaveQuestionNoteRequest::MAX_NOTE_CHARS
             )));
         }
@@ -590,7 +590,7 @@ pub fn render_questions_export(
     questions: &[QuestionItem],
 ) -> ExportQuestionsResult {
     let title = if request.title.trim().is_empty() {
-        "竹马错题与笔记导出"
+        "错题与笔记导出"
     } else {
         request.title.trim()
     };

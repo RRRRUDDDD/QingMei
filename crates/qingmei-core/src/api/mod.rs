@@ -67,7 +67,7 @@ async fn unwrap_envelope_opt<T>(
         return Err(QingMeiError::SessionExpired(
             envelope
                 .msg
-                .unwrap_or_else(|| "session expired; please sign in again".into()),
+                .unwrap_or_else(|| "登录已过期，请重新登录".into()),
         ));
     }
 
@@ -75,7 +75,7 @@ async fn unwrap_envelope_opt<T>(
         return Err(QingMeiError::Api {
             status: envelope.status,
             code: envelope.code_string(),
-            message: envelope.msg.unwrap_or_else(|| "unknown api error".into()),
+            message: envelope.msg.unwrap_or_else(|| "请求失败，请稍后重试".into()),
             trace_id: envelope.trace_id,
         });
     }
