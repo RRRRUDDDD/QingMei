@@ -1,0 +1,402 @@
+//! Learning Effect Tests page — 4 tabs (随堂测试 / 分科测试 / 模考 / 每日打卡),
+//! SKU/subject/status/completion filters, jump to `/exercise/:paper_id`, and
+//! check-in summary export (owned by Worker D).
+
+use std::collections::BTreeSet;
+
+use leptos::prelude::*;
+use leptos_router::components::A;
+use zhuma_shared::{PageResult, QuizCategory, QuizFilterParams, QuizItem, QuizSkuOption};
+
+use crate::ipc;
+use crate::pages::course::helpers::PaginationBar;
+use crate::state::AppContext;
+
+fn build_checkin_summary_markdown(biz_name: &str, items: &[QuizItem]) -> String {
+    let mut out = format!("# 竹马{biz_name} · 每日打卡学习汇总\n\n");
+    out.push_str(&format!("- 统计条目数：{}\n", items.len()));
+    let total_done: u32 = items.iter().map(|i| i.done_count).sum();
+    let total_q: u32 = items.iter().map(|i| i.question_count).sum();
+    out.push_str(&format!("- 累计完成题量：{total_done} / {total_q}\n\n"));
+    out.push_str("| 打卡任务 | 科目/班型 | 状态 | 完成进度 | 得分 |\n");
+    out.push_str("|---|---|---|---|---|\n");
+    for item in items {
+        let subj = item
+            .subject_name
+            .as_deref()
+            .or(item.sku_name.as_deref())
+            .unwrap_or("-");
+        let score_txt = match (item.score, item.max_score) {
+            (Some(s), Some(m)) => format!("{s:.1}/{m:.0}"),
+            (Some(s), None) => format!("{s:.1}"),
+            _ => "-".to_string(),
+        };
+        out.push_str(&format!(
+            "| {} | {} | {} | {}/{} | {} |\n",
+            item.title.replace('|', "｜"),
+            subj.replace('|', "｜"),
+            item.status,
+            item.done_count,
+            item.question_count,
+            score_txt
+        ));
+    }
+    out
+}
+
+#[component]
+pub fn QuizzesPage() -> impl IntoView {
+    let ctx = use_context::<AppContext>().unwrap_or_default();
+
+    let category = RwSignal::new(QuizCategory::Classroom);
+    let page = RwSignal::new(1_u32);
+
+    // Filter state
+    let sku_options = RwSignal::new(Vec::<QuizSkuOption>::new());
+    let sku_id = RwSignal::new(String::new());
+    let subject_id = RwSignal::new(String::new());
+    let status_filter = RwSignal::new(String::new());
+    let completion_filter = RwSignal::new(String::new());
+
+    let loading = RwSignal::new(true);
+    let error_msg = RwSignal::new(Option::<String>::None);
+    let data = RwSignal::new(PageResult::<QuizItem>::default());
+
+    // Check-in export preview modal
+    let export_preview = RwSignal::new(Option::<String>::None);
+
+    // Load SKU options when business_type changes
+    Effect::new(move |_| {
+        let biz = ctx.business_type.get();
+        sku_id.set(String::new());
+        subject_id.set(String::new());
+        leptos::task::spawn_local(async move {
+            if let Ok(skus) = ipc::quiz_sku_list(biz).await {
+                sku_options.set(skus);
+            }
+        });
+    });
+
+    // Load quiz list
+    Effect::new(move |_| {
+        let biz = ctx.business_type.get();
+        let cat = category.get();
+        let p = page.get();
+        let sku = sku_id.get();
+        let subj = subject_id.get();
+        let st = status_filter.get();
+        let comp = completion_filter.get();
+
+        loading.set(true);
+        error_msg.set(None);
+        let params = QuizFilterParams {
+            business_type: biz,
+            category: cat,
+            sku_id: (!sku.is_empty()).then_some(sku),
+            subject_id: (!subj.is_empty()).then_some(subj),
+            status: (!st.is_empty()).then_some(st),
+            completion: (!comp.is_empty()).then_some(comp),
+            page_num: p,
+            page_size: 12,
+        };
+        leptos::task::spawn_local(async move {
+            match ipc::quiz_list(params).await {
+                Ok(res) => data.set(res),
+                Err(e) => error_msg.set(Some(e.to_string())),
+            }
+            loading.set(false);
+        });
+    });
+
+    let subject_options = Memo::new(move |_| {
+        let mut set = BTreeSet::new();
+        for item in data.get().records {
+            if let Some(s) = item.subject_name.filter(|v| !v.trim().is_empty()) {
+                set.insert(s);
+            }
+        }
+        set.into_iter().collect::<Vec<_>>()
+    });
+
+    let has_exportable = Memo::new(move |_| {
+        category.get() == QuizCategory::DailyCheckin
+            || data.get().records.iter().any(|i| i.can_export_checkin)
+    });
+
+    let trigger_export = move |_| {
+        let biz_name = ctx.business_type.get_untracked().display_name();
+        let items = data.get_untracked().records;
+        let md = build_checkin_summary_markdown(biz_name, &items);
+        export_preview.set(Some(md));
+        ctx.notify("已生成打卡汇总 Markdown，可复制保存");
+    };
+
+    let has_more = Signal::derive(move || data.get().has_more);
+    let total = Signal::derive(move || data.get().total);
+
+    view! {
+        <section class="zhuma-course-shell">
+            <div class="zhuma-c-header">
+                <div class="zhuma-c-title-group">
+                    <h2 class="zhuma-c-title">"学习效果测试"</h2>
+                    <span class="zhuma-c-badge">
+                        {move || ctx.business_type.get().display_name()}
+                    </span>
+                </div>
+                {move || {
+                    has_exportable.get().then(|| view! {
+                        <button
+                            type="button"
+                            class="zhuma-c-btn-primary"
+                            on:click=trigger_export
+                        >
+                            "导出打卡汇总"
+                        </button>
+                    })
+                }}
+            </div>
+
+            // 4 category tabs
+            <div class="zhuma-c-tabs" role="tablist">
+                {[
+                    (QuizCategory::Classroom, "随堂测试"),
+                    (QuizCategory::Subject, "分科测试"),
+                    (QuizCategory::MockExam, "模考"),
+                    (QuizCategory::DailyCheckin, "每日打卡"),
+                ]
+                    .into_iter()
+                    .map(|(cat, label)| {
+                        view! {
+                            <button
+                                type="button"
+                                class=move || {
+                                    if category.get() == cat {
+                                        "zhuma-c-tab active"
+                                    } else {
+                                        "zhuma-c-tab"
+                                    }
+                                }
+                                on:click=move |_| {
+                                    category.set(cat);
+                                    page.set(1);
+                                }
+                            >
+                                {label}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+
+            // Filters: SKU, Subject, Status, Completion
+            <div class="zhuma-c-row" style="margin-bottom: 16px;">
+                <select
+                    class="zhuma-c-select"
+                    prop:value=move || sku_id.get()
+                    on:change=move |ev| {
+                        sku_id.set(event_target_value(&ev));
+                        page.set(1);
+                    }
+                >
+                    <option value="">"全部班型 / SKU"</option>
+                    {move || {
+                        sku_options
+                            .get()
+                            .into_iter()
+                            .map(|opt| view! { <option value=opt.sku_id>{opt.name}</option> })
+                            .collect_view()
+                    }}
+                </select>
+
+                <select
+                    class="zhuma-c-select"
+                    prop:value=move || subject_id.get()
+                    on:change=move |ev| {
+                        subject_id.set(event_target_value(&ev));
+                        page.set(1);
+                    }
+                >
+                    <option value="">"全部学科"</option>
+                    {move || {
+                        subject_options
+                            .get()
+                            .into_iter()
+                            .map(|s| {
+                                let val = s.clone();
+                                view! { <option value=val>{s}</option> }
+                            })
+                            .collect_view()
+                    }}
+                </select>
+
+                <select
+                    class="zhuma-c-select"
+                    prop:value=move || status_filter.get()
+                    on:change=move |ev| {
+                        status_filter.set(event_target_value(&ev));
+                        page.set(1);
+                    }
+                >
+                    <option value="">"全部状态"</option>
+                    <option value="upcoming">"未开始"</option>
+                    <option value="ongoing">"进行中"</option>
+                    <option value="ended">"已结束"</option>
+                </select>
+
+                <select
+                    class="zhuma-c-select"
+                    prop:value=move || completion_filter.get()
+                    on:change=move |ev| {
+                        completion_filter.set(event_target_value(&ev));
+                        page.set(1);
+                    }
+                >
+                    <option value="">"全部完成度"</option>
+                    <option value="done">"已完成"</option>
+                    <option value="undone">"未完成"</option>
+                </select>
+            </div>
+
+            {move || {
+                error_msg
+                    .get()
+                    .map(|err| view! { <div class="zhuma-c-error">{err}</div> })
+            }}
+
+            {move || {
+                if loading.get() {
+                    view! { <div class="zhuma-c-loading">"正在加载测试列表..."</div> }.into_any()
+                } else {
+                    let list = data.get().records;
+                    if list.is_empty() {
+                        view! { <div class="zhuma-c-empty">"当前筛选条件下暂无学习效果测试。"</div> }.into_any()
+                    } else {
+                        view! {
+                            <div class="zhuma-c-grid">
+                                {list
+                                    .into_iter()
+                                    .map(|item| {
+                                        let target_paper = item
+                                            .paper_id
+                                            .clone()
+                                            .filter(|p| !p.is_empty())
+                                            .unwrap_or_else(|| item.id.clone());
+                                        let href = format!("/exercise/{target_paper}");
+                                        let pct = if item.question_count > 0 {
+                                            (item.done_count as f32 / item.question_count as f32 * 100.0)
+                                                .clamp(0.0, 100.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        let item_for_export = item.clone();
+                                        view! {
+                                            <article class="zhuma-c-card zhuma-c-stack">
+                                                <div class="zhuma-c-between">
+                                                    <div class="zhuma-c-row">
+                                                        {item.subject_name.map(|s| view! {
+                                                            <span class="zhuma-c-badge">{s}</span>
+                                                        })}
+                                                        {item.sku_name.map(|sku| view! {
+                                                            <span class="zhuma-c-badge zhuma-c-badge-slate">{sku}</span>
+                                                        })}
+                                                    </div>
+                                                    <span class="zhuma-c-badge zhuma-c-badge-amber">{item.status}</span>
+                                                </div>
+
+                                                <h3 style="margin: 0; font-size: 15px; line-height: 1.4;">{item.title}</h3>
+
+                                                <div class="zhuma-c-between zhuma-course-meta">
+                                                    <span>{format!("完成 {}/{} 题", item.done_count, item.question_count)}</span>
+                                                    {match (item.score, item.max_score) {
+                                                        (Some(s), Some(m)) => Some(view! {
+                                                            <span class="zhuma-c-badge zhuma-c-badge-emerald">{format!("得分 {s:.1}/{m:.0}")}</span>
+                                                        }),
+                                                        (Some(s), None) => Some(view! {
+                                                            <span class="zhuma-c-badge zhuma-c-badge-emerald">{format!("得分 {s:.1}")}</span>
+                                                        }),
+                                                        _ => None,
+                                                    }}
+                                                </div>
+
+                                                <div class="zhuma-c-progress">
+                                                    <div class="zhuma-c-progress-fill" style=format!("width: {pct:.1}%;")></div>
+                                                </div>
+
+                                                {match (item.start_time, item.end_time) {
+                                                    (Some(s), Some(e)) => Some(view! {
+                                                        <div class="zhuma-course-meta">{format!("开放时间：{s} ~ {e}")}</div>
+                                                    }),
+                                                    (Some(s), None) => Some(view! {
+                                                        <div class="zhuma-course-meta">{format!("开始时间：{s}")}</div>
+                                                    }),
+                                                    _ => None,
+                                                }}
+
+                                                <div class="zhuma-c-between">
+                                                    <A href=href attr:class="zhuma-c-btn-primary">"进入答题"</A>
+                                                    {item.can_export_checkin.then(|| view! {
+                                                        <button
+                                                            type="button"
+                                                            class="zhuma-c-btn"
+                                                            on:click=move |_| {
+                                                                let biz = ctx.business_type.get_untracked().display_name();
+                                                                let md = build_checkin_summary_markdown(
+                                                                    biz,
+                                                                    std::slice::from_ref(&item_for_export),
+                                                                );
+                                                                export_preview.set(Some(md));
+                                                            }
+                                                        >
+                                                            "单条打卡导出"
+                                                        </button>
+                                                    })}
+                                                </div>
+                                            </article>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                }
+            }}
+
+            <PaginationBar page=page has_more=has_more total=total />
+
+            // Check-in export preview modal
+            {move || {
+                export_preview.get().map(|md| {
+                    view! {
+                        <div
+                            class="zhuma-modal-backdrop"
+                            on:click=move |_| export_preview.set(None)
+                        >
+                            <div class="zhuma-modal-card" on:click=move |ev| ev.stop_propagation()>
+                                <div class="zhuma-c-between" style="margin-bottom: 12px;">
+                                    <h3 style="margin: 0; font-size: 17px;">"每日打卡汇总（Markdown）"</h3>
+                                    <button
+                                        type="button"
+                                        class="zhuma-c-btn-ghost"
+                                        on:click=move |_| export_preview.set(None)
+                                    >
+                                        "关闭"
+                                    </button>
+                                </div>
+                                <textarea
+                                    class="zhuma-c-textarea"
+                                    rows="12"
+                                    readonly=true
+                                    prop:value=md
+                                ></textarea>
+                                <div class="zhuma-course-meta" style="margin-top: 8px;">
+                                    "可直接全选复制上方 Markdown 文本存档或打印复习。"
+                                </div>
+                            </div>
+                        </div>
+                    }
+                })
+            }}
+        </section>
+    }
+}
