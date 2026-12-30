@@ -559,8 +559,7 @@ impl QingMeiService {
             Some(report) => Ok(report),
             None => Err(ApiErrorDto {
                 code: "OFFLINE_QUEUED".into(),
-                message: "当前处于离线状态，交卷请求已安全暂存本地队列，联网后将自动回放提交。"
-                    .into(),
+                message: "当前离线，已暂存本地，联网后自动交卷".into(),
                 ..ApiErrorDto::default()
             }),
         }
@@ -734,12 +733,40 @@ impl QingMeiService {
     // =========================================================================
 
     pub async fn law_check_version(&self) -> Result<LawVersionInfo, ApiErrorDto> {
-        self.state
-            .client
-            .laws_recite()
-            .law_version()
-            .await
-            .map_err(Into::into)
+        let (local_ver, local_laws, local_articles) = self
+            .state
+            .db
+            .statute_summary()
+            .unwrap_or((None, 0, 0));
+
+        match self.state.client.laws_recite().law_version().await {
+            Ok(mut remote) => {
+                if remote.total_laws == 0 {
+                    remote.total_laws = local_laws;
+                }
+                if remote.total_articles == 0 {
+                    remote.total_articles = local_articles;
+                }
+                if remote.version.is_empty() {
+                    if let Some(v) = local_ver {
+                        remote.version = v;
+                    }
+                }
+                Ok(remote)
+            }
+            Err(err) => {
+                if local_articles > 0 {
+                    Ok(LawVersionInfo {
+                        version: local_ver.unwrap_or_default(),
+                        updated_at: None,
+                        total_laws: local_laws,
+                        total_articles: local_articles,
+                    })
+                } else {
+                    Err(err.into())
+                }
+            }
+        }
     }
 
     pub async fn law_sync_statutes(&self) -> Result<LawVersionInfo, ApiErrorDto> {
@@ -765,12 +792,18 @@ impl QingMeiService {
             .replace_statutes(&version_info.version, &articles)
             .map_err(ApiErrorDto::from)?;
 
+        let (_, distinct_laws, _) = self
+            .state
+            .db
+            .statute_summary()
+            .unwrap_or((None, tree.len() as u32, inserted as u32));
+
         Ok(LawVersionInfo {
             version: version_info.version,
             updated_at: version_info
                 .updated_at
                 .or_else(|| Some(chrono::Utc::now().to_rfc3339())),
-            total_laws: tree.len() as u32,
+            total_laws: distinct_laws.max(tree.len() as u32),
             total_articles: inserted as u32,
         })
     }
@@ -903,12 +936,14 @@ impl QingMeiService {
     pub async fn course_lesson_wares(
         &self,
         lesson_id: &str,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
     ) -> Result<Vec<LessonWareItem>, ApiErrorDto> {
         let mut wares = self
             .state
             .client
             .courses()
-            .lesson_wares(lesson_id)
+            .lesson_wares_for_course(lesson_id, product_id, sku_id)
             .await
             .map_err(ApiErrorDto::from)?;
 
@@ -926,12 +961,20 @@ impl QingMeiService {
         &self,
         mut ware: LessonWareItem,
     ) -> Result<LessonWareItem, ApiErrorDto> {
-        let url = ware.file_url.trim();
-        if !url.starts_with("https://") {
+        let resolved_url = self
+            .state
+            .client
+            .courses()
+            .resolve_ware_download_url(&ware)
+            .await
+            .map_err(ApiErrorDto::from)?;
+        let url = resolved_url.trim();
+        if !url.starts_with("https://") && !url.starts_with("http://") {
             return Err(
-                QingMeiError::InvalidInput("ware file_url must use https:// scheme".into()).into(),
+                QingMeiError::InvalidInput("讲义链接无效或缺少协议前缀".into()).into(),
             );
         }
+        ware.file_url = url.to_owned();
 
         let dest = ware_cache_path(&self.state, &ware);
         if !dest.exists() {
@@ -947,7 +990,7 @@ impl QingMeiService {
                 return Err(QingMeiError::Api {
                     status: i32::from(resp.status().as_u16()),
                     code: Some(resp.status().as_u16().to_string()),
-                    message: format!("failed to download handout ware: HTTP {}", resp.status()),
+                    message: format!("讲义下载失败（HTTP {}）", resp.status().as_u16()),
                     trace_id: None,
                 }
                 .into());
@@ -997,11 +1040,14 @@ impl QingMeiService {
     pub async fn course_after_class_exercises(
         &self,
         lesson_id: &str,
+        product_id: Option<&str>,
+        video_id: Option<&str>,
+        is_sub_video: bool,
     ) -> Result<Vec<AfterClassExerciseItem>, ApiErrorDto> {
         self.state
             .client
             .courses()
-            .after_class_exercises(lesson_id)
+            .after_class_exercises_full(lesson_id, product_id, video_id, is_sub_video)
             .await
             .map_err(Into::into)
     }
@@ -1016,7 +1062,7 @@ impl QingMeiService {
             .state
             .client
             .courses()
-            .course_notes(Some(course_id), Some(lesson_id), 1, 10)
+            .course_notes_with_spec(Some(course_id), Some(lesson_id), spec_id, 1, 10)
             .await
             .map_err(ApiErrorDto::from)?;
 
@@ -1362,7 +1408,7 @@ impl QingMeiService {
             return Err(QingMeiError::SessionExpired(
                 envelope
                     .msg
-                    .unwrap_or_else(|| "session expired while liking experience post".into()),
+                    .unwrap_or_else(|| "登录已过期，请重新登录".into()),
             )
             .into());
         }
@@ -1373,7 +1419,7 @@ impl QingMeiService {
                 code: envelope.code_string(),
                 message: envelope
                     .msg
-                    .unwrap_or_else(|| "failed to update experience post like state".into()),
+                    .unwrap_or_else(|| "点赞操作失败，请稍后重试".into()),
                 trace_id: envelope.trace_id,
             }
             .into());
@@ -1931,9 +1977,20 @@ impl QingMeiService {
                 #[derive(Deserialize)]
                 struct P {
                     lesson_id: String,
+                    #[serde(default)]
+                    product_id: Option<String>,
+                    #[serde(default)]
+                    sku_id: Option<String>,
                 }
                 let p: P = parse_params(method, params)?;
-                ok_json!(self.course_lesson_wares(&p.lesson_id).await?)
+                ok_json!(
+                    self.course_lesson_wares(
+                        &p.lesson_id,
+                        p.product_id.as_deref(),
+                        p.sku_id.as_deref()
+                    )
+                    .await?
+                )
             }
             "course_cache_ware_pdf" => {
                 #[derive(Deserialize)]
@@ -1955,9 +2012,23 @@ impl QingMeiService {
                 #[derive(Deserialize)]
                 struct P {
                     lesson_id: String,
+                    #[serde(default)]
+                    product_id: Option<String>,
+                    #[serde(default)]
+                    video_id: Option<String>,
+                    #[serde(default)]
+                    is_sub_video: bool,
                 }
                 let p: P = parse_params(method, params)?;
-                ok_json!(self.course_after_class_exercises(&p.lesson_id).await?)
+                ok_json!(
+                    self.course_after_class_exercises(
+                        &p.lesson_id,
+                        p.product_id.as_deref(),
+                        p.video_id.as_deref(),
+                        p.is_sub_video
+                    )
+                    .await?
+                )
             }
             "course_get_note" => {
                 #[derive(Deserialize)]

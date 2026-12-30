@@ -135,13 +135,21 @@ pub struct CoursePackageDetail {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WaterMarkDto {
+    #[serde(deserialize_with = "crate::flex::de_flex_bool")]
     pub water_self_mark: bool,
+    #[serde(deserialize_with = "crate::flex::de_flex_bool")]
     pub water_third_mark: bool,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub text: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub phone: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub user_id: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub color: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_f32")]
     pub opacity: Option<f32>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_u32")]
     pub font_size: Option<u32>,
 }
 
@@ -151,8 +159,11 @@ pub struct WaterMarkDto {
 pub struct TencentVodSign {
     #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub app_id: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub t: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub us: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub sign: String,
 }
 
@@ -165,32 +176,55 @@ pub struct TencentVodSign {
 pub struct LessonPlayInfo {
     #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub lesson_id: String,
-    #[serde(alias = "lessonName")]
+    #[serde(alias = "lessonName", deserialize_with = "crate::flex::de_flex_string")]
     pub title: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub app_id: Option<String>,
     #[serde(
         alias = "videoId",
         deserialize_with = "crate::flex::de_flex_opt_string"
     )]
     pub file_id: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub vs_cipher: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub vid_cipher: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub pg_cipher: Option<String>,
     pub video_sign: Option<TencentVodSign>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub psign: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub audio_psign: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub license_url: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub play_url: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub audio_url: Option<String>,
     pub water_mark_dto: Option<WaterMarkDto>,
+    #[serde(alias = "playTime", deserialize_with = "crate::flex::de_flex_u64")]
     pub last_play_position: u64,
+    #[serde(
+        alias = "duration",
+        alias = "videoDuration",
+        deserialize_with = "crate::flex::de_flex_u64"
+    )]
     pub duration_secs: u64,
+    #[serde(deserialize_with = "crate::flex::de_flex_bool")]
     pub has_buy: bool,
+    #[serde(deserialize_with = "crate::flex::de_flex_bool")]
     pub audition: bool,
+    #[serde(deserialize_with = "crate::flex::de_flex_i32")]
     pub sale_model: i32,
+    #[serde(deserialize_with = "crate::flex::de_flex_i64")]
     pub validity_period: i64,
+    #[serde(alias = "nowTime", deserialize_with = "crate::flex::de_flex_i64")]
     pub current_time: i64,
+    #[serde(deserialize_with = "crate::flex::de_flex_bool")]
     pub supports_audio_only: bool,
+    #[serde(deserialize_with = "crate::flex::de_flex_i32")]
+    pub video_mark: i32,
 }
 
 /// Course handout / PDF ware returned by `getLessonWareListV2`.
@@ -204,6 +238,8 @@ pub struct LessonWareItem {
     pub file_type: Option<String>,
     pub file_size_bytes: Option<u64>,
     pub local_cached_path: Option<String>,
+    pub product_id: Option<String>,
+    pub sku_id: Option<String>,
 }
 
 /// Single AI-extracted knowledge timestamp node for a lesson video.
@@ -238,6 +274,8 @@ pub struct AfterClassExerciseItem {
     pub question_count: u32,
     pub done_count: u32,
     pub accuracy: Option<f32>,
+    pub question_type_id: Option<String>,
+    pub answer_id: Option<String>,
 }
 
 /// In-class / course note (independent from question bank notes).

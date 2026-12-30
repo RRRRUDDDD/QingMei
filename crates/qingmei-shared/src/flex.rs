@@ -58,7 +58,86 @@ where
     let val = Option::<Value>::deserialize(deserializer)?;
     Ok(match val {
         Some(Value::Number(n)) => n.as_i64().and_then(|v| i32::try_from(v).ok()),
-        Some(Value::String(s)) => s.parse::<i32>().ok(),
+        Some(Value::String(s)) => s.trim().parse::<i32>().ok(),
+        _ => None,
+    })
+}
+
+/// Deserializes a JSON boolean, integer (`0`/`1`), string (`"true"`/`"1"`), or null into `bool`.
+pub fn de_flex_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Bool(b)) => b,
+        Some(Value::Number(n)) => n.as_i64().map(|v| v != 0).unwrap_or_else(|| {
+            n.as_f64().is_some_and(|v| v != 0.0)
+        }),
+        Some(Value::String(s)) => matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        _ => false,
+    })
+}
+
+/// Deserializes a JSON number, numeric string, or null into `i32` (`0` on null/unparseable).
+pub fn de_flex_i32<'de, D>(deserializer: D) -> Result<i32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i32>().unwrap_or(0),
+        Some(Value::Bool(b)) => i32::from(b),
+        _ => 0,
+    })
+}
+
+/// Deserializes a JSON number, numeric string, or null into `i64` (`0` on null/unparseable).
+pub fn de_flex_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|v| i64::try_from(v).ok()))
+            .or_else(|| n.as_f64().map(|v| v as i64))
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    })
+}
+
+/// Deserializes an optional JSON number or numeric string into `Option<f32>`.
+pub fn de_flex_opt_f32<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Number(n)) => n.as_f64().map(|v| v as f32),
+        Some(Value::String(s)) => s.trim().parse::<f32>().ok(),
+        _ => None,
+    })
+}
+
+/// Deserializes an optional JSON number or numeric string into `Option<u32>`.
+pub fn de_flex_opt_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Number(n)) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+        Some(Value::String(s)) => s.trim().parse::<u32>().ok(),
         _ => None,
     })
 }

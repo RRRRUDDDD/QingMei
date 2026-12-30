@@ -641,7 +641,29 @@ impl<'a> CoursesApi<'a> {
         sku_id: Option<&str>,
         is_sub_video: bool,
     ) -> QingMeiResult<LessonPlayInfo> {
-        let path = if is_sub_video {
+        let mut effective_is_sub = is_sub_video;
+        let mut detected_video_mark: i32 = if is_sub_video { 1 } else { 0 };
+
+        // Mirror official Zhuma web client: probe `selectLessonsInfo` to detect `videoMark`
+        // (`0` = main video -> `getLessonsInfoV3`, `1` = sub-video -> `getSubLessonsInfoV2`).
+        if !is_sub_video {
+            if let Ok(Some(meta)) = post_main_opt::<Value>(
+                self.client,
+                "/api/office/package/lesson/selectLessonsInfo",
+                &json!({ "lessonId": lesson_id }),
+            )
+            .await
+            {
+                if let Some(mark) = val_u64(&meta, &["videoMark"]) {
+                    detected_video_mark = mark as i32;
+                    if mark == 1 {
+                        effective_is_sub = true;
+                    }
+                }
+            }
+        }
+
+        let path = if effective_is_sub {
             "/api/app/emall/product/getSubLessonsInfoV2"
         } else {
             "/api/office/emall/product/getLessonsInfoV3"
@@ -690,11 +712,31 @@ impl<'a> CoursesApi<'a> {
         }
 
         let mut info: LessonPlayInfo = serde_json::from_value(raw)?;
+        if info.lesson_id.is_empty() {
+            info.lesson_id = lesson_id.to_owned();
+        }
+        if info.video_mark == 0 {
+            info.video_mark = detected_video_mark;
+        }
         if info.app_id.is_none() {
             info.app_id = info.video_sign.as_ref().map(|vs| vs.app_id.clone());
         }
         if info.license_url.is_none() {
             info.license_url = Some(DEFAULT_LICENSE_URL.to_owned());
+        }
+        if let Some(ref mut wm) = info.water_mark_dto {
+            if wm.phone.is_none() && wm.text.is_none() {
+                if let Ok(Some(creds)) = self.client.session_store().load() {
+                    if let Some(phone) = creds
+                        .masked_phone
+                        .filter(|m| !m.is_empty())
+                        .or_else(|| creds.nickname.filter(|n| !n.is_empty()))
+                    {
+                        wm.phone = Some(phone.clone());
+                        wm.text = Some(format!("用户{phone}"));
+                    }
+                }
+            }
         }
         info.supports_audio_only = info.audio_psign.as_deref().is_some_and(|s| !s.is_empty())
             || info.audio_url.as_deref().is_some_and(|s| !s.is_empty());
@@ -704,6 +746,17 @@ impl<'a> CoursesApi<'a> {
 
     /// Lists downloadable handouts / PDF wares (`POST /api/office/emall/product/getLessonWareListV2`).
     pub async fn lesson_wares(&self, lesson_id: &str) -> QingMeiResult<Vec<LessonWareItem>> {
+        self.lesson_wares_for_course(lesson_id, None, None).await
+    }
+
+    /// Lists downloadable handouts / PDF wares with optional `productId`/`skuId` context
+    /// so watermarked PDF URLs can be resolved via `getWareWithWatermarkV2`.
+    pub async fn lesson_wares_for_course(
+        &self,
+        lesson_id: &str,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
+    ) -> QingMeiResult<Vec<LessonWareItem>> {
         let raw: Value = post_main_opt(
             self.client,
             "/api/office/emall/product/getLessonWareListV2",
@@ -715,21 +768,96 @@ impl<'a> CoursesApi<'a> {
         let arr = raw
             .as_array()
             .or_else(|| raw.get("list").and_then(Value::as_array))
+            .or_else(|| raw.get("wareList").and_then(Value::as_array))
+            .or_else(|| raw.get("records").and_then(Value::as_array))
             .cloned()
             .unwrap_or_default();
 
+        let prod_opt = product_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let sku_opt = sku_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
         Ok(arr
             .iter()
-            .map(|w| LessonWareItem {
-                id: val_str(w, &["id", "wareId"]).unwrap_or_default(),
-                lesson_id: lesson_id.to_owned(),
-                title: val_str(w, &["wareName", "title", "name"]).unwrap_or_default(),
-                file_url: val_str(w, &["wareUrl", "fileUrl", "url"]).unwrap_or_default(),
-                file_type: val_str(w, &["fileType", "type"]),
-                file_size_bytes: val_u64(w, &["fileSize", "size"]),
-                local_cached_path: None,
+            .map(|w| {
+                let id = val_str(w, &["fileId", "id", "wareId"]).unwrap_or_default();
+                let title = val_str(w, &["showName", "wareName", "fileName", "title", "name"])
+                    .unwrap_or_default();
+                let file_url = val_str(w, &["fileUrl", "wareUrl", "url"]).unwrap_or_default();
+                let file_type = val_str(w, &["fileType", "type"])
+                    .or_else(|| infer_ware_file_type(&title, &file_url));
+                LessonWareItem {
+                    id,
+                    lesson_id: lesson_id.to_owned(),
+                    title,
+                    file_url,
+                    file_type,
+                    file_size_bytes: val_u64(w, &["fileSize", "size"]),
+                    local_cached_path: None,
+                    product_id: prod_opt.clone(),
+                    sku_id: sku_opt.clone(),
+                }
             })
             .collect())
+    }
+
+    /// Resolves a watermarked downloadable URL for a lesson ware via
+    /// `POST /api/office/app/emall/getWareWithWatermarkV2`, falling back to `ware.file_url`.
+    pub async fn resolve_ware_download_url(&self, ware: &LessonWareItem) -> QingMeiResult<String> {
+        let raw_url = ware.file_url.trim();
+        let has_context = ware
+            .product_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+        if has_context || !raw_url.starts_with("https://") {
+            let uid = current_user_id(self.client).unwrap_or_default();
+            let product_id = ware.product_id.as_deref().unwrap_or("");
+            let resolved_sku = if ware
+                .sku_id
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+                && !product_id.is_empty()
+            {
+                self.resolve_static_product_and_sku(product_id, None)
+                    .await
+                    .0
+            } else {
+                ware.sku_id.clone()
+            };
+
+            if let Ok(Some(resp)) = post_main_opt::<Value>(
+                self.client,
+                "/api/office/app/emall/getWareWithWatermarkV2",
+                &json!({
+                    "userId": uid,
+                    "productId": product_id,
+                    "skuId": resolved_sku.as_deref().unwrap_or(""),
+                    "fileId": ware.id,
+                    "fileUrl": raw_url,
+                }),
+            )
+            .await
+            {
+                if let Some(signed_url) = val_str(&resp, &["fileUrl", "wareUrl", "url"]) {
+                    let trimmed = signed_url.trim();
+                    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                        return Ok(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+
+        if raw_url.is_empty() {
+            return Err(QingMeiError::InvalidInput("讲义链接无效".into()));
+        }
+        Ok(raw_url.to_owned())
     }
 
     /// Downloads a PDF ware into `cache_dir` (if not already cached) and records it in SQLite `cached_wares`.
@@ -745,8 +873,9 @@ impl<'a> CoursesApi<'a> {
             return Ok(updated);
         }
 
-        if ware.file_url.trim().is_empty() {
-            return Err(QingMeiError::InvalidInput("ware file_url is empty".into()));
+        let download_url = self.resolve_ware_download_url(ware).await?;
+        if download_url.trim().is_empty() {
+            return Err(QingMeiError::InvalidInput("讲义链接无效".into()));
         }
 
         std::fs::create_dir_all(cache_dir)?;
@@ -769,7 +898,7 @@ impl<'a> CoursesApi<'a> {
         let dest_path = cache_dir.join(format!("ware_{safe_id}.{ext}"));
 
         let downloader = reqwest::Client::builder().gzip(true).build()?;
-        let resp = downloader.get(&ware.file_url).send().await?;
+        let resp = downloader.get(&download_url).send().await?;
         let bytes = resp.error_for_status()?.bytes().await?;
         std::fs::write(&dest_path, &bytes)?;
 
@@ -778,11 +907,12 @@ impl<'a> CoursesApi<'a> {
             &ware.id,
             &ware.lesson_id,
             &ware.title,
-            &ware.file_url,
+            &download_url,
             &path_str,
         )?;
 
         let mut updated = ware.clone();
+        updated.file_url = download_url;
         updated.file_size_bytes = Some(bytes.len() as u64);
         updated.local_cached_path = Some(path_str);
         Ok(updated)
@@ -792,60 +922,136 @@ impl<'a> CoursesApi<'a> {
     /// (`GET /api/video/summery/node/{fileId}` + `POST /api/crmKnowledgeVideo/queryVideoKnowledgeList`).
     pub async fn ai_video_summary(&self, file_id: &str) -> QingMeiResult<AiVideoSummary> {
         let path = format!("/api/video/summery/node/{file_id}");
-        let summery_raw = get_main_opt::<Value>(self.client, &path, &[])
-            .await?
-            .unwrap_or(Value::Null);
-
-        let knowledge_raw = post_main_opt::<Value>(
+        let summery_res = get_main_opt::<Value>(self.client, &path, &[]).await;
+        if let Err(QingMeiError::SessionExpired(msg)) = summery_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        let knowledge_res = post_main_opt::<Value>(
             self.client,
             "/api/crmKnowledgeVideo/queryVideoKnowledgeList",
             &json!({ "videoId": file_id }),
         )
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
+        .await;
+        if let Err(QingMeiError::SessionExpired(msg)) = knowledge_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
 
-        let summary_text = val_str(
+        let summery_raw = summery_res.ok().flatten().unwrap_or(Value::Null);
+        let knowledge_raw = knowledge_res.ok().flatten().unwrap_or(Value::Null);
+
+        let mut summary_text = val_str(
             &summery_raw,
-            &["summary", "summaryText", "content", "title"],
+            &["summary", "summaryText", "title"],
         );
-        let outline_html = val_str(&summery_raw, &["outlineHtml", "html"]);
+        let mut outline_html = val_str(&summery_raw, &["outlineHtml", "html"]);
 
+        // 1. Parse `queryVideoKnowledgeList` -> `{ knowledge: [{ videoTime, knowledgeContent: [...] }] }`
         let mut knowledge_nodes = Vec::new();
         if let Some(arr) = knowledge_raw
             .get("knowledge")
             .and_then(Value::as_array)
             .or_else(|| knowledge_raw.as_array())
         {
-            for node in arr {
-                knowledge_nodes.push(AiKnowledgeNode {
-                    id: val_str(node, &["id"]).unwrap_or_default(),
-                    title: val_str(node, &["title", "name", "content"]).unwrap_or_default(),
-                    start_secs: val_u64(node, &["videoTime", "startSecs", "startTime"])
-                        .unwrap_or(0),
-                    end_secs: val_u64(node, &["endSecs", "endTime"]),
-                    summary: val_str(node, &["summary", "desc", "description"]),
-                });
-            }
-        }
-        if knowledge_nodes.is_empty() {
-            if let Some(arr) = summery_raw
-                .get("children")
-                .and_then(Value::as_array)
-                .or_else(|| summery_raw.as_array())
-            {
-                for node in arr {
+            for (group_idx, node) in arr.iter().enumerate() {
+                let start_secs = parse_video_time_secs(
+                    node.get("videoTime")
+                        .or_else(|| node.get("startSecs"))
+                        .or_else(|| node.get("startTime")),
+                );
+                let end_secs = node
+                    .get("endSecs")
+                    .or_else(|| node.get("endTime"))
+                    .map(|v| parse_video_time_secs(Some(v)));
+
+                if let Some(kc_arr) = node.get("knowledgeContent").and_then(Value::as_array) {
+                    for (item_idx, entry) in kc_arr.iter().enumerate() {
+                        let text = match entry {
+                            Value::String(s) => s.trim().to_owned(),
+                            Value::Object(_) => val_str(
+                                entry,
+                                &["knowledge", "title", "name", "content"],
+                            )
+                            .unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let item_id = if entry.is_object() {
+                            val_str(entry, &["knowledgeId", "setId", "id"])
+                        } else {
+                            None
+                        }
+                        .unwrap_or_else(|| format!("kv-{group_idx}-{item_idx}"));
+                        knowledge_nodes.push(AiKnowledgeNode {
+                            id: item_id,
+                            title: text,
+                            start_secs,
+                            end_secs,
+                            summary: None,
+                        });
+                    }
+                    continue;
+                }
+
+                let title = val_str(node, &["title", "name", "content", "knowledge"])
+                    .unwrap_or_default();
+                if !title.is_empty() {
                     knowledge_nodes.push(AiKnowledgeNode {
-                        id: val_str(node, &["id"]).unwrap_or_default(),
-                        title: val_str(node, &["title", "name", "topic"]).unwrap_or_default(),
-                        start_secs: val_u64(node, &["startTime", "videoTime", "startSecs"])
-                            .unwrap_or(0),
-                        end_secs: val_u64(node, &["endTime", "endSecs"]),
-                        summary: val_str(node, &["content", "summary"]),
+                        id: val_str(node, &["id", "knowledgeId", "setId"])
+                            .unwrap_or_else(|| format!("kv-{group_idx}")),
+                        title,
+                        start_secs,
+                        end_secs,
+                        summary: val_str(node, &["summary", "desc", "description"]),
                     });
                 }
             }
+        }
+
+        // 2. Parse `/api/video/summery/node/{fileId}` mind-map tree (`content`, `time`, `timeLong`, `children`)
+        let mut summery_nodes = Vec::new();
+        let mut outline_buf = String::new();
+        let mut top_topics = Vec::new();
+
+        let roots: Vec<&Value> = match &summery_raw {
+            Value::Array(arr) => arr.iter().collect(),
+            Value::Object(_) => {
+                if let Some(children) = summery_raw.get("children").and_then(Value::as_array) {
+                    if val_str(&summery_raw, &["content"]).is_some() {
+                        vec![&summery_raw]
+                    } else {
+                        children.iter().collect()
+                    }
+                } else if val_str(&summery_raw, &["content"]).is_some() {
+                    vec![&summery_raw]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+
+        if !roots.is_empty() {
+            outline_buf.push_str("<ul>");
+            let mut counter = 0usize;
+            for root in &roots {
+                if let Some(c) = val_str(root, &["content", "title", "name", "topic"]) {
+                    top_topics.push(c);
+                }
+                collect_summery_tree(root, 0, &mut counter, &mut summery_nodes, &mut outline_buf);
+            }
+            outline_buf.push_str("</ul>");
+        }
+
+        if summary_text.is_none() && !top_topics.is_empty() {
+            summary_text = Some(top_topics.join(" · "));
+        }
+        if outline_html.is_none() && !summery_nodes.is_empty() && outline_buf != "<ul></ul>" {
+            outline_html = Some(outline_buf);
+        }
+        if knowledge_nodes.is_empty() && !summery_nodes.is_empty() {
+            knowledge_nodes = summery_nodes;
         }
 
         Ok(AiVideoSummary {
@@ -861,37 +1067,75 @@ impl<'a> CoursesApi<'a> {
         &self,
         lesson_id: &str,
     ) -> QingMeiResult<Vec<AfterClassExerciseItem>> {
+        self.after_class_exercises_full(lesson_id, None, None, false)
+            .await
+    }
+
+    /// Full variant forwarding `productId`, `videoId`, and `childFlag` to `getAfterClassExercises`.
+    pub async fn after_class_exercises_full(
+        &self,
+        lesson_id: &str,
+        product_id: Option<&str>,
+        video_id: Option<&str>,
+        is_sub_video: bool,
+    ) -> QingMeiResult<Vec<AfterClassExerciseItem>> {
         let raw: Value = post_main_opt(
             self.client,
             "/api/question/catalog/getAfterClassExercises",
             &json!({
-                "productId": "",
+                "productId": product_id.unwrap_or(""),
                 "lessonId": lesson_id,
-                "videoId": "",
-                "childFlag": false
+                "videoId": video_id.unwrap_or(""),
+                "childFlag": is_sub_video,
             }),
         )
         .await?
-        .unwrap_or(Value::Array(Vec::new()));
+        .unwrap_or(Value::Null);
 
-        let arr = raw
+        let items: Vec<Value> = if let Some(arr) = raw
             .as_array()
             .or_else(|| raw.get("list").and_then(Value::as_array))
             .or_else(|| raw.get("records").and_then(Value::as_array))
-            .cloned()
-            .unwrap_or_default();
+        {
+            arr.clone()
+        } else if raw.is_object()
+            && (val_str(
+                &raw,
+                &[
+                    "id",
+                    "afterClassExercisesId",
+                    "catalogId",
+                    "paperId",
+                    "content",
+                    "title",
+                    "name",
+                ],
+            )
+            .is_some()
+                || raw.get("checkReport").is_some())
+        {
+            vec![raw]
+        } else {
+            Vec::new()
+        };
 
-        Ok(arr
+        Ok(items
             .iter()
             .map(|e| AfterClassExerciseItem {
-                exercise_id: val_str(e, &["id", "exerciseId", "catalogId"]).unwrap_or_default(),
+                exercise_id: val_str(e, &["afterClassExercisesId", "id", "exerciseId", "catalogId"])
+                    .unwrap_or_default(),
                 lesson_id: lesson_id.to_owned(),
-                paper_id: val_str(e, &["catalogId", "paperId", "id"]).unwrap_or_default(),
-                title: val_str(e, &["title", "name", "catalogName"]).unwrap_or_default(),
+                paper_id: val_str(e, &["catalogId", "paperId", "id", "afterClassExercisesId"])
+                    .unwrap_or_default(),
+                title: val_str(e, &["content", "title", "name", "catalogName"])
+                    .unwrap_or_else(|| "随堂课后练习".to_owned()),
                 question_count: val_u64(e, &["questionCount", "count", "totalCount"]).unwrap_or(0)
                     as u32,
-                done_count: val_u64(e, &["doneCount", "schedule"]).unwrap_or(0) as u32,
+                done_count: val_u64(e, &["doneCount", "schedule", "finishCount"]).unwrap_or(0)
+                    as u32,
                 accuracy: val_f32(e, &["accuracy"]),
+                question_type_id: val_str(e, &["questionTypeId"]),
+                answer_id: val_str(e, &["answerId"]),
             })
             .collect())
     }
@@ -904,6 +1148,19 @@ impl<'a> CoursesApi<'a> {
         page_num: u32,
         page_size: u32,
     ) -> QingMeiResult<PageResult<CourseNoteItem>> {
+        self.course_notes_with_spec(course_id, lesson_id, None, page_num, page_size)
+            .await
+    }
+
+    /// Lists course notes with an explicit or auto-resolved `productSpecId` (`skuId`).
+    pub async fn course_notes_with_spec(
+        &self,
+        course_id: Option<&str>,
+        lesson_id: Option<&str>,
+        spec_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<PageResult<CourseNoteItem>> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 10 } else { page_size };
 
@@ -911,20 +1168,32 @@ impl<'a> CoursesApi<'a> {
             course_id.filter(|s| !s.is_empty()),
             lesson_id.filter(|s| !s.is_empty()),
         ) {
+            let resolved_spec = if spec_id.map(str::trim).is_none_or(str::is_empty) {
+                self.resolve_static_product_and_sku(cid, None).await.0
+            } else {
+                spec_id.map(str::to_owned)
+            };
+
             let raw = post_main_opt::<Value>(
                 self.client,
                 "/api/mynote/one",
                 &json!({
                     "productId": cid,
                     "lessonId": lid,
-                    "productSpecId": ""
+                    "productSpecId": resolved_spec.as_deref().unwrap_or("")
                 }),
             )
             .await?;
 
             let records = match raw {
-                Some(ref v) if v.is_object() && val_str(v, &["id", "noteContent"]).is_some() => {
-                    vec![parse_course_note(v, Some(cid), Some(lid))]
+                Some(ref v)
+                    if v.is_object() && val_str(v, &["id", "noteContent", "content"]).is_some() =>
+                {
+                    let mut note = parse_course_note(v, Some(cid), Some(lid));
+                    if note.spec_id.is_none() {
+                        note.spec_id = resolved_spec;
+                    }
+                    vec![note]
                 }
                 _ => Vec::new(),
             };
@@ -939,11 +1208,16 @@ impl<'a> CoursesApi<'a> {
         }
 
         let (path, body) = if let Some(cid) = course_id.filter(|s| !s.is_empty()) {
+            let resolved_spec = if spec_id.map(str::trim).is_none_or(str::is_empty) {
+                self.resolve_static_product_and_sku(cid, None).await.0
+            } else {
+                spec_id.map(str::to_owned)
+            };
             (
                 "/api/mynote/my/note/list/page",
                 json!({
                     "productId": cid,
-                    "productSpecId": "",
+                    "productSpecId": resolved_spec.as_deref().unwrap_or(""),
                     "pageSize": page_size,
                     "pageNum": page_num,
                 }),
@@ -1049,6 +1323,20 @@ impl<'a> CoursesApi<'a> {
         &self,
         request: &SaveCourseNoteRequest,
     ) -> QingMeiResult<CourseNoteItem> {
+        let resolved_spec = if request
+            .spec_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+            && !request.course_id.trim().is_empty()
+        {
+            self.resolve_static_product_and_sku(&request.course_id, None)
+                .await
+                .0
+        } else {
+            request.spec_id.clone()
+        };
+
         let (path, body) =
             if let Some(ref note_id) = request.note_id.as_deref().filter(|s| !s.is_empty()) {
                 (
@@ -1066,7 +1354,7 @@ impl<'a> CoursesApi<'a> {
                     json!({
                         "noteContent": request.content,
                         "productId": request.course_id,
-                        "productSpecId": request.spec_id.as_deref().unwrap_or(""),
+                        "productSpecId": resolved_spec.as_deref().unwrap_or(""),
                         "lessonId": request.lesson_id,
                         "noteStatus": 0,
                         "videoPosition": request.video_position_secs,
@@ -1084,7 +1372,7 @@ impl<'a> CoursesApi<'a> {
                 .unwrap_or_default(),
             course_id: request.course_id.clone(),
             course_title: val_str(&raw, &["productName", "courseTitle"]),
-            spec_id: request.spec_id.clone(),
+            spec_id: resolved_spec,
             lesson_id: request.lesson_id.clone(),
             lesson_title: val_str(&raw, &["lessonName", "lessonTitle"]),
             video_position_secs: request.video_position_secs,
@@ -1110,24 +1398,34 @@ impl<'a> CoursesApi<'a> {
     }
 
     /// Fetches the course play duration rank leaderboard for a specific course and spec.
+    ///
+    /// Zhuma's live `/api/course/duration/rank` expects integer `statisticsUnit`:
+    /// `1` = 日榜 (Daily), `2` = 周榜 (Weekly), `3` = 月榜 (Monthly), `0` = 总榜 (Total).
     pub async fn duration_rank_for_course(
         &self,
         course_id: &str,
         spec_id: Option<&str>,
         period: RankPeriod,
     ) -> QingMeiResult<CourseDurationRankBoard> {
-        let unit = match period {
-            RankPeriod::Daily => "day",
-            RankPeriod::Weekly => "week",
-            RankPeriod::Monthly => "month",
-            RankPeriod::Total => "total",
+        let unit: u8 = match period {
+            RankPeriod::Daily => 1,
+            RankPeriod::Weekly => 2,
+            RankPeriod::Monthly => 3,
+            RankPeriod::Total => 0,
+        };
+        let resolved_spec = if spec_id.map(str::trim).is_none_or(str::is_empty)
+            && !course_id.trim().is_empty()
+        {
+            self.resolve_static_product_and_sku(course_id, None).await.0
+        } else {
+            spec_id.map(str::to_owned)
         };
         let raw: Value = post_main_opt(
             self.client,
             "/api/course/duration/rank",
             &json!({
                 "productId": course_id,
-                "productSpecId": spec_id.unwrap_or(""),
+                "productSpecId": resolved_spec.as_deref().unwrap_or(""),
                 "statisticsUnit": unit,
             }),
         )
@@ -1150,6 +1448,13 @@ impl<'a> CoursesApi<'a> {
         let my_rank = raw
             .get("myRank")
             .filter(|v| v.is_object())
+            .filter(|v| {
+                val_str(v, &["nickname", "userName", "name", "userId"]).is_some()
+                    || v.get("rankOrder").is_some()
+                    || v.get("rank").is_some()
+                    || v.get("hourNum").is_some()
+                    || v.get("minuteNum").is_some()
+            })
             .map(|v| parse_rank_entry(v, 0, true));
 
         Ok(CourseDurationRankBoard {
@@ -1311,14 +1616,170 @@ fn parse_course_note(
 }
 
 fn parse_rank_entry(e: &Value, fallback_rank: u32, default_is_me: bool) -> CourseDurationRankEntry {
+    let parsed_rank = e
+        .get("rankOrder")
+        .and_then(|v| match v {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.trim().parse::<i64>().ok(),
+            _ => None,
+        })
+        .map(|r| if r > 0 { r as u32 } else { 0 })
+        .or_else(|| val_u64(e, &["rank", "rankNo", "sort"]).map(|n| n as u32))
+        .unwrap_or(fallback_rank);
+
+    let duration_secs = if e.get("hourNum").is_some() || e.get("minuteNum").is_some() {
+        let hours = val_u64(e, &["hourNum"]).unwrap_or(0);
+        let mins = val_u64(e, &["minuteNum"]).unwrap_or(0);
+        hours.saturating_mul(3600).saturating_add(mins.saturating_mul(60))
+    } else {
+        val_u64(e, &["duration", "durationSecs", "studyDuration"]).unwrap_or(0)
+    };
+
     CourseDurationRankEntry {
-        rank: val_u64(e, &["rank", "rankNo", "sort"])
-            .map(|n| n as u32)
-            .unwrap_or(fallback_rank),
+        rank: parsed_rank,
         user_id: val_str(e, &["userId", "id"]).unwrap_or_default(),
         nickname: val_str(e, &["nickname", "userName", "name"]).unwrap_or_default(),
         avatar_url: val_str(e, &["headimgurl", "avatarUrl", "avatar"]),
-        duration_secs: val_u64(e, &["duration", "durationSecs", "studyDuration"]).unwrap_or(0),
+        duration_secs,
         is_me: val_bool(e, &["isMe", "selfFlag"]).unwrap_or(default_is_me),
+    }
+}
+
+fn infer_ware_file_type(title: &str, url: &str) -> Option<String> {
+    let candidate = if !title.trim().is_empty() { title } else { url };
+    let clean = candidate.split('?').next().unwrap_or(candidate);
+    let ext = clean.rsplit('.').next()?.trim().to_ascii_lowercase();
+    if matches!(
+        ext.as_str(),
+        "pdf" | "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" | "png" | "jpg" | "jpeg"
+    ) {
+        Some(ext)
+    } else {
+        Some("pdf".to_owned())
+    }
+}
+
+fn parse_hms_to_secs(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if !trimmed.contains(':') {
+        return None;
+    }
+    let parts: Vec<u64> = trimmed
+        .split(':')
+        .map(|p| p.trim().parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    match parts.as_slice() {
+        [m, s] => Some(m.saturating_mul(60).saturating_add(*s)),
+        [h, m, s] => Some(
+            h.saturating_mul(3600)
+                .saturating_add(m.saturating_mul(60))
+                .saturating_add(*s),
+        ),
+        _ => None,
+    }
+}
+
+fn parse_video_time_secs(val: Option<&Value>) -> u64 {
+    let Some(v) = val else {
+        return 0;
+    };
+    match v {
+        Value::String(s) => {
+            if let Some(secs) = parse_hms_to_secs(s) {
+                return secs;
+            }
+            let n = s.trim().parse::<f64>().unwrap_or(0.0);
+            if n > 1000.0 {
+                (n / 1000.0).floor() as u64
+            } else if n > 0.0 {
+                n.floor() as u64
+            } else {
+                0
+            }
+        }
+        Value::Number(n) => {
+            let f = n.as_f64().unwrap_or(0.0);
+            if f > 1000.0 {
+                (f / 1000.0).floor() as u64
+            } else if f > 0.0 {
+                f.floor() as u64
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn collect_summery_tree(
+    node: &Value,
+    depth: usize,
+    counter: &mut usize,
+    out_nodes: &mut Vec<AiKnowledgeNode>,
+    outline_html: &mut String,
+) {
+    let text = val_str(node, &["content", "title", "name", "topic"]).unwrap_or_default();
+    let time_str = val_str(node, &["time"]);
+    let start_secs = time_str
+        .as_deref()
+        .and_then(parse_hms_to_secs)
+        .or_else(|| {
+            node.get("timeLong")
+                .or_else(|| node.get("startTime"))
+                .or_else(|| node.get("videoTime"))
+                .or_else(|| node.get("startSecs"))
+                .map(|v| parse_video_time_secs(Some(v)))
+        })
+        .unwrap_or(0);
+    let end_secs = node
+        .get("endTime")
+        .or_else(|| node.get("endSecs"))
+        .map(|v| parse_video_time_secs(Some(v)));
+
+    let children = node
+        .get("children")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    if !text.is_empty() {
+        *counter += 1;
+        let has_timestamp = time_str.as_deref().is_some_and(|s| !s.is_empty()) || start_secs > 0;
+        if has_timestamp || depth > 0 || children.is_empty() {
+            out_nodes.push(AiKnowledgeNode {
+                id: val_str(node, &["id"]).unwrap_or_else(|| format!("sum-{counter}")),
+                title: text.clone(),
+                start_secs,
+                end_secs,
+                summary: val_str(node, &["summary", "desc"]),
+            });
+        }
+
+        outline_html.push_str("<li>");
+        if let Some(ref ts) = time_str.filter(|s| !s.is_empty()) {
+            outline_html.push_str("<code>");
+            outline_html.push_str(&escape_html(ts));
+            outline_html.push_str("</code> ");
+        }
+        outline_html.push_str(&escape_html(&text));
+        if !children.is_empty() {
+            outline_html.push_str("<ul>");
+            for child in children {
+                collect_summery_tree(child, depth + 1, counter, out_nodes, outline_html);
+            }
+            outline_html.push_str("</ul>");
+        }
+        outline_html.push_str("</li>");
+    } else if !children.is_empty() {
+        for child in children {
+            collect_summery_tree(child, depth + 1, counter, out_nodes, outline_html);
+        }
     }
 }

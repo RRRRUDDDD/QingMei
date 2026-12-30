@@ -605,6 +605,8 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
             question_id: "q-sub".into(),
             sub_question_id: None,
             user_answer: "合同依法成立生效".into(),
+            paper_id: None,
+            record_id: None,
         })
         .await
         .unwrap();
@@ -1238,7 +1240,10 @@ async fn sync_engine_offline_fallback_coalescing_ordered_replay_backoff_and_sess
         .collect();
     assert_eq!(replay_bodies.len(), 2);
     assert_eq!(replay_bodies[0]["answerStatus"], "0");
-    assert_eq!(replay_bodies[0]["questions"][0]["userOptions"], "AB");
+    assert_eq!(
+        replay_bodies[0]["questions"][0]["userOptions"],
+        json!(["A", "B"])
+    );
     assert_eq!(replay_bodies[1]["answerStatus"], "1");
 
     ok_handle.abort();
@@ -1719,6 +1724,457 @@ async fn live_protocol_regressions_all_8_reported_issues() {
     assert_eq!(notice_page.records[0].id, "msg-101");
     assert_eq!(notice_page.records[0].title, "模考大赛通知");
     assert!(notice_page.records[0].content_html.contains("模考大赛"));
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn live_protocol_regressions_options_subjective_ai_grading_and_recite() {
+    let handler: MockHandler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        "/api/p3/question/list/questionTypeV2" => {
+            if req.query.contains("kindId=4") {
+                ok_json(json!([
+                    { "id": 701, "name": "背诵", "catalogId": 266, "kindId": "4" }
+                ]))
+            } else if req.query.contains("kindId=3") {
+                ok_json(json!([
+                    { "id": 706, "name": "速记", "catalogId": 271, "kindId": "3" }
+                ]))
+            } else {
+                ok_json(json!([
+                    { "id": 702, "name": "客观题", "catalogId": 267, "kindId": "1" }
+                ]))
+            }
+        }
+        "/api/office/question/list/selectCatalogByParentIdUserV2"
+        | "/api/office/question/list/selectCatalogByParentIdV2" => {
+            if req.query.contains("parentId=266") {
+                ok_json(json!([]))
+            } else if req.query.contains("parentId=271") {
+                ok_json(json!([
+                    { "id": 5454, "content": "法理学", "count": 188 }
+                ]))
+            } else if req.query.contains("parentId=5454") {
+                ok_json(json!([
+                    { "id": 5464, "content": "法的本体", "count": 116 }
+                ]))
+            } else {
+                ok_json(json!([]))
+            }
+        }
+        "/api/question/v2/selectByCatalogId" => ok_json(json!({
+            "id": "ans-rec-888",
+            "catalogId": 1500,
+            "catalogName": "法的本体",
+            "businessTypeId": 104,
+            "questions": [
+                {
+                    "id": "q-obj-1",
+                    "kind": "01",
+                    "questionWithHtml": "<p>下列哪一说法是正确的？</p>",
+                    "options": [
+                        { "id": "A", "text": "选项一" },
+                        { "id": "B", "text": "选项二" },
+                        { "id": "C", "text": "选项三" },
+                        { "id": "D", "text": "选项四" }
+                    ],
+                    "answer": ["D"],
+                    "userOptions": [],
+                    "resultType": 0
+                },
+                {
+                    "id": "q-sub-1",
+                    "kind": "05",
+                    "questionWithHtml": "<p>全佳酒店有限公司案情材料</p>",
+                    "subList": [
+                        {
+                            "subId": "sub-101",
+                            "subQuestion": "刘某签订租赁合同的效力如何？",
+                            "subScore": 8,
+                            "answer": "有效，由公司承担责任"
+                        },
+                        {
+                            "subId": "sub-102",
+                            "subQuestion": "公司担保是否有效？",
+                            "score": 0
+                        }
+                    ]
+                }
+            ]
+        })),
+        "/api/question/answer/record/answerV2" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["executeAiScore"], 1);
+            ok_json(json!({ "answerId": "ans-rec-888" }))
+        }
+        "/api/office/question/answer/aiSemanticScoreStatus" => ok_json(json!({ "status": 2 })),
+        "/api/question/answer/answerResule" => ok_json(json!({
+            "answerResult": {
+                "questions": [{
+                    "id": "q-sub-1",
+                    "subList": [{
+                        "subId": "sub-101",
+                        "subScore": 8.0,
+                        "userSubScore": 5.0,
+                        "subKeyWordList": [
+                            { "id": "kw-1", "isSubKeyWord": "1", "text": "合同有效", "score": 5.0 },
+                            { "id": "kw-2", "isSubKeyWord": "1", "text": "设立中公司责任", "score": 3.0 }
+                        ],
+                        "userAnswerKeyWords": [
+                            { "id": "kw-1", "isSubKeyWord": "1", "text": "合同有效", "score": 5.0, "userScore": 5.0 }
+                        ]
+                    }]
+                }]
+            }
+        })),
+        "/api/question/bank/shorthandQuestionList" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["catalogId"], 5464);
+            assert_eq!(body["kindId"], 3);
+            ok_json(json!({
+                "catalogName": "法的本体",
+                "questions": [{
+                    "id": "suji-1",
+                    "question": "法的规范作用包括哪些？",
+                    "answer": "指引、评价、预测、教育、强制作用",
+                    "graspType": 1,
+                    "isEmphasis": 1
+                }]
+            }))
+        }
+        other => panic!("unexpected mock path: {other}"),
+    });
+
+    let (base_url, _recorded, handle) = spawn_mock_server(handler).await;
+    let client = QingMeiClient::with_base_urls(authed_store(), &base_url, &base_url).unwrap();
+
+    // 1. Objective options parse `id` + `text`, and resultType=0 is None (unanswered, NOT wrong)
+    let paper = client
+        .exercise()
+        .load_paper(BusinessType::Fakao, "1500", &PracticeSettings::default())
+        .await
+        .unwrap();
+    let obj = &paper.questions[0];
+    assert_eq!(obj.options.len(), 4);
+    assert_eq!(obj.options[0].key, "A");
+    assert_eq!(obj.options[0].content_html, "选项一");
+    assert_eq!(obj.options[3].key, "D");
+    assert_eq!(obj.correct_answer.as_deref(), Some("D"));
+    assert_eq!(obj.is_correct, None);
+
+    // 2. Subjective subList parses `subQuestion`, `subId`, `subScore` (and hides 0 score)
+    let subj = &paper.questions[1];
+    assert_eq!(subj.sub_questions.len(), 2);
+    assert_eq!(subj.sub_questions[0].id, "sub-101");
+    assert_eq!(subj.sub_questions[0].prompt_html, "刘某签订租赁合同的效力如何？");
+    assert_eq!(subj.sub_questions[0].max_score, Some(8.0));
+    assert_eq!(subj.sub_questions[1].max_score, None);
+
+    // 3. AI grading submits via answerV2, sees status=2 COMPLETED, fetches rubric from answerResule
+    let ai = client
+        .exercise()
+        .ai_score_subjective(&AiSubjectiveScoreRequest {
+            question_id: "q-sub-1".into(),
+            sub_question_id: Some("sub-101".into()),
+            user_answer: "合同有效".into(),
+            paper_id: Some("1500".into()),
+            record_id: Some("ans-rec-888".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ai.earned_score, 5.0);
+    assert_eq!(ai.max_score, 8.0);
+    assert_eq!(ai.points.len(), 2);
+    assert!(ai.points[0].hit);
+    assert!(!ai.points[1].hit);
+    assert_ne!(ai.overall_comment, "2");
+    assert!(ai.overall_comment.contains("1 / 2"));
+
+    // 4. Recite cards expand catalog tree and fall back to Fakao shorthand cards when 266 is empty
+    let cards = client.laws_recite().recite_cards("").await.unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, "suji-1");
+    assert!(cards[0].front_html.contains("法的规范作用"));
+    assert!(cards[0].back_html.contains("指引"));
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn lesson_player_live_zhuma_protocol_shapes_work_end_to_end() {
+    let handler: MockHandler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => ok_json(json!({
+            "sId": "sid-live-lesson",
+            "sKey": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+            "aId": "aid-live-lesson",
+            "expireAt": 4_102_444_800_000i64,
+            "expireSeconds": 3600,
+            "dateTime": 1_767_088_800_000i64
+        })),
+        "/api/office/package/lesson/selectLessonsInfo" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            let lid = body["lessonId"].as_str().unwrap_or("");
+            let mark = if lid == "L-SUB" { 1 } else { 0 };
+            ok_json(json!({ "videoMark": mark }))
+        }
+        "/api/office/emall/product/getLessonsInfoV3" => ok_json(json!({
+            "lessonId": 1876543210987659001i64,
+            "lessonName": "第01讲 第01节：刑法的解释",
+            "hasBuy": 1,
+            "audition": 0,
+            "saleModel": 1,
+            "validityPeriod": 0,
+            "nowTime": 1767088800000i64,
+            "playTime": 185,
+            "duration": 3600,
+            "videoId": "387702300000001234",
+            "videoSign": {
+                "appId": 1256142582,
+                "t": "6953a100",
+                "us": "nonce123",
+                "sign": "vod_sign_live"
+            },
+            "psign": {
+                "psign": "live.video.psign",
+                "yinpin": "live.audio.psign"
+            },
+            "waterMarkDto": {
+                "waterSelfMark": 1,
+                "waterThirdMark": 1
+            }
+        })),
+        "/api/app/emall/product/getSubLessonsInfoV2" => ok_json(json!({
+            "lessonId": "L-SUB",
+            "lessonName": "子视频：罪刑法定案例精析",
+            "hasBuy": 1,
+            "audition": 1,
+            "videoId": "387702300000009999",
+            "psign": { "psign": "sub.video.psign" },
+            "waterMarkDto": { "waterSelfMark": 0, "waterThirdMark": 1 }
+        })),
+        "/api/video/summery/node/387702300000001234" => ok_json(json!([
+            {
+                "content": "刑法的解释方法",
+                "time": "00:00",
+                "timeLong": 0,
+                "children": [
+                    {
+                        "content": "文理解释与论理解释的区分",
+                        "time": "05:30",
+                        "timeLong": 330,
+                        "children": []
+                    }
+                ]
+            }
+        ])),
+        "/api/crmKnowledgeVideo/queryVideoKnowledgeList" => ok_json(json!({
+            "knowledge": [
+                {
+                    "videoTime": 330000,
+                    "knowledgeContent": [
+                        { "knowledgeId": "k1", "knowledge": "扩大解释与类推解释的界限" },
+                        "有利于被告人的类推解释被允许"
+                    ]
+                }
+            ]
+        })),
+        "/api/question/catalog/getAfterClassExercises" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["productId"].as_str(), Some("prod-99"));
+            assert_eq!(body["videoId"].as_str(), Some("387702300000001234"));
+            assert_eq!(body["childFlag"].as_bool(), Some(false));
+            ok_json(json!({
+                "id": 9900112233445566i64,
+                "afterClassExercisesId": 880011,
+                "content": "刑法的解释课后巩固",
+                "questionTypeId": 101,
+                "businessTypeId": 104,
+                "checkReport": 0,
+                "answerId": 776655,
+                "count": 10,
+                "schedule": 3
+            }))
+        }
+        "/api/office/emall/product/getLessonWareListV2" => ok_json(json!([
+            {
+                "fileId": "file-pdf-1",
+                "showName": "第01讲 刑法的解释讲义.pdf",
+                "fileUrl": "oss/path/xingfa_01.pdf"
+            }
+        ])),
+        "/api/office/app/emall/getWareWithWatermarkV2" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["productId"].as_str(), Some("prod-99"));
+            assert_eq!(body["skuId"].as_str(), Some("sku-99"));
+            assert_eq!(body["fileId"].as_str(), Some("file-pdf-1"));
+            ok_json(json!({
+                "fileUrl": "https://cdn.example.com/watermarked/xingfa_01.pdf"
+            }))
+        }
+        "/api/mynote/one" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["productId"].as_str(), Some("prod-99"));
+            assert_eq!(body["productSpecId"].as_str(), Some("sku-99"));
+            ok_json(json!({
+                "id": 554433,
+                "noteContent": "类推解释禁止不利于被告人",
+                "noteStatus": 0
+            }))
+        }
+        "/api/course/duration/rank" => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["productId"].as_str(), Some("prod-99"));
+            assert_eq!(body["productSpecId"].as_str(), Some("sku-99"));
+            assert_eq!(body["statisticsUnit"].as_u64(), Some(1));
+            ok_json(json!({
+                "durationRankVos": [
+                    {
+                        "userId": "u1",
+                        "nickname": "卷王一号",
+                        "headimgurl": "https://cdn.example.com/a.png",
+                        "hourNum": 3,
+                        "minuteNum": 25
+                    }
+                ],
+                "myRank": {
+                    "nickname": "学员_36936269",
+                    "rankOrder": -1,
+                    "hourNum": 0,
+                    "minuteNum": 40
+                }
+            }))
+        }
+        other => panic!("unexpected mock path in lesson player live test: {other}"),
+    });
+
+    let (base_url, _recorded, handle) = spawn_mock_server(handler).await;
+    let store = Arc::new(MemorySessionStore::default());
+    store
+        .save(&SessionCredentials {
+            mtoken: "live-lesson-token".into(),
+            stoken: "live-lesson-token".into(),
+            x_sld: "sid-live-lesson".into(),
+            business_type: BusinessType::Fakao,
+            user_id: Some("u-live".into()),
+            nickname: Some("学员_36936269".into()),
+            avatar_url: None,
+            masked_phone: Some("138****8000".into()),
+        })
+        .unwrap();
+    let client = QingMeiClient::with_base_urls(store, &base_url, &base_url).unwrap();
+
+    // 1. Play info with integer booleans succeeds and unpacks cleanly
+    let play = client
+        .courses()
+        .lesson_play_info_full(
+            "1876543210987659001",
+            Some("prod-99"),
+            Some("sku-99"),
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(play.has_buy);
+    assert!(!play.audition);
+    assert_eq!(play.video_mark, 0);
+    assert_eq!(play.duration_secs, 3600);
+    assert_eq!(play.last_play_position, 185);
+    assert_eq!(play.file_id.as_deref(), Some("387702300000001234"));
+    assert!(play.water_mark_dto.as_ref().unwrap().water_self_mark);
+    assert_eq!(
+        play.water_mark_dto.as_ref().unwrap().text.as_deref(),
+        Some("用户138****8000")
+    );
+
+    // Sub-video auto-detection via selectLessonsInfo
+    let sub_play = client
+        .courses()
+        .lesson_play_info_full("L-SUB", Some("prod-99"), Some("sku-99"), false)
+        .await
+        .unwrap();
+    assert_eq!(sub_play.video_mark, 1);
+    assert_eq!(sub_play.file_id.as_deref(), Some("387702300000009999"));
+
+    // 2. AI summary parses ms timestamps, knowledgeContent, AND mindmap outline_html
+    let ai = client
+        .courses()
+        .ai_video_summary("387702300000001234")
+        .await
+        .unwrap();
+    assert_eq!(ai.knowledge_nodes.len(), 2);
+    assert_eq!(ai.knowledge_nodes[0].start_secs, 330);
+    assert_eq!(ai.knowledge_nodes[0].title, "扩大解释与类推解释的界限");
+    assert_eq!(ai.knowledge_nodes[1].title, "有利于被告人的类推解释被允许");
+    assert!(ai
+        .outline_html
+        .as_deref()
+        .unwrap()
+        .contains("文理解释与论理解释的区分"));
+    assert_eq!(ai.summary_text.as_deref(), Some("刑法的解释方法"));
+
+    // 3. After-class exercise parses single object response
+    let exs = client
+        .courses()
+        .after_class_exercises_full(
+            "1876543210987659001",
+            Some("prod-99"),
+            Some("387702300000001234"),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(exs.len(), 1);
+    assert_eq!(exs[0].title, "刑法的解释课后巩固");
+    assert_eq!(exs[0].paper_id, "9900112233445566");
+    assert_eq!(exs[0].exercise_id, "880011");
+    assert_eq!(exs[0].question_type_id.as_deref(), Some("101"));
+    assert_eq!(exs[0].question_count, 10);
+    assert_eq!(exs[0].done_count, 3);
+
+    // 4. Wares parse `showName`/`fileId` and resolve watermark download URL
+    let wares = client
+        .courses()
+        .lesson_wares_for_course("1876543210987659001", Some("prod-99"), Some("sku-99"))
+        .await
+        .unwrap();
+    assert_eq!(wares.len(), 1);
+    assert_eq!(wares[0].id, "file-pdf-1");
+    assert_eq!(wares[0].title, "第01讲 刑法的解释讲义.pdf");
+    let wm_url = client
+        .courses()
+        .resolve_ware_download_url(&wares[0])
+        .await
+        .unwrap();
+    assert_eq!(wm_url, "https://cdn.example.com/watermarked/xingfa_01.pdf");
+
+    // 5. Course note sends `productSpecId` to `mynote/one`
+    let notes = client
+        .courses()
+        .course_notes_with_spec(
+            Some("prod-99"),
+            Some("1876543210987659001"),
+            Some("sku-99"),
+            1,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(notes.records.len(), 1);
+    assert_eq!(notes.records[0].content, "类推解释禁止不利于被告人");
+
+    // 6. Duration rank sends integer `statisticsUnit` and computes `hourNum*3600 + minuteNum*60`
+    let rank = client
+        .courses()
+        .duration_rank_for_course("prod-99", Some("sku-99"), RankPeriod::Daily)
+        .await
+        .unwrap();
+    assert_eq!(rank.entries.len(), 1);
+    assert_eq!(rank.entries[0].nickname, "卷王一号");
+    assert_eq!(rank.entries[0].duration_secs, 3 * 3600 + 25 * 60);
+    let my = rank.my_rank.unwrap();
+    assert_eq!(my.rank, 0);
+    assert_eq!(my.duration_secs, 40 * 60);
 
     handle.abort();
 }
