@@ -1,0 +1,487 @@
+//! Responsive Application Shell:
+//! - Desktop (>= 960px): collapsible left sidebar + top status bar
+//! - Mobile / Android (< 960px): bottom 5-tab bar + slide-out drawer for secondary pages
+//! - Exam Type switcher (Fakao / Fashuo) calling `ipc::session_switch_business_type`
+//! - Pure-study navigation with ZERO mall/store/cart/orders/coupons/VIP links.
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::components::A;
+use leptos_router::hooks::use_location;
+use zhuma_shared::BusinessType;
+
+use crate::components::common::SyncBadge;
+use crate::ipc;
+use crate::state::AppContext;
+
+#[derive(Clone, Copy)]
+struct NavItem {
+    href: &'static str,
+    icon: &'static str,
+    label: &'static str,
+}
+
+const GROUP_QUESTION: &[NavItem] = &[
+    NavItem {
+        href: "/",
+        icon: "⌂",
+        label: "工作台",
+    },
+    NavItem {
+        href: "/question-bank",
+        icon: "✎",
+        label: "题库大厅",
+    },
+    NavItem {
+        href: "/selected-case",
+        icon: "⚖",
+        label: "精选案例",
+    },
+    NavItem {
+        href: "/search-question",
+        icon: "⌕",
+        label: "搜题直达",
+    },
+    NavItem {
+        href: "/personal-bank",
+        icon: "▤",
+        label: "我的题库",
+    },
+    NavItem {
+        href: "/laws-recite",
+        icon: "§",
+        label: "法条与背诵",
+    },
+];
+
+const GROUP_COURSE: &[NavItem] = &[
+    NavItem {
+        href: "/courses",
+        icon: "▶",
+        label: "我的课程",
+    },
+    NavItem {
+        href: "/schedule",
+        icon: "▦",
+        label: "课程表",
+    },
+    NavItem {
+        href: "/watch-history",
+        icon: "◷",
+        label: "观看历史",
+    },
+    NavItem {
+        href: "/course-notes",
+        icon: "☰",
+        label: "课程笔记",
+    },
+    NavItem {
+        href: "/study-plan",
+        icon: "◎",
+        label: "学习计划",
+    },
+    NavItem {
+        href: "/qa",
+        icon: "?",
+        label: "专业答疑",
+    },
+    NavItem {
+        href: "/notices",
+        icon: "◉",
+        label: "我的通知",
+    },
+];
+
+const GROUP_DISCOVER: &[NavItem] = &[
+    NavItem {
+        href: "/quizzes",
+        icon: "✓",
+        label: "效果测试",
+    },
+    NavItem {
+        href: "/experience",
+        icon: "★",
+        label: "经验贴",
+    },
+    NavItem {
+        href: "/news",
+        icon: "❖",
+        label: "备考资讯",
+    },
+    NavItem {
+        href: "/settings",
+        icon: "⚙",
+        label: "客户端设置",
+    },
+];
+
+const MOBILE_BOTTOM_TABS: &[NavItem] = &[
+    NavItem {
+        href: "/question-bank",
+        icon: "✎",
+        label: "题库",
+    },
+    NavItem {
+        href: "/courses",
+        icon: "▶",
+        label: "课程",
+    },
+    NavItem {
+        href: "/personal-bank",
+        icon: "▤",
+        label: "错题本",
+    },
+    NavItem {
+        href: "/laws-recite",
+        icon: "§",
+        label: "法条",
+    },
+    NavItem {
+        href: "/settings",
+        icon: "⚙",
+        label: "我的",
+    },
+];
+
+#[component]
+fn ExamSwitcher(#[prop(optional)] compact: bool) -> impl IntoView {
+    let ctx = expect_context::<AppContext>();
+    let switching = RwSignal::new(false);
+
+    let on_switch = move |target: BusinessType| {
+        if ctx.business_type.get_untracked() == target || switching.get_untracked() {
+            return;
+        }
+        switching.set(true);
+        ctx.business_type.set(target);
+        spawn_local(async move {
+            let _ = ipc::session_switch_business_type(target).await;
+            let mut prefs = ctx.prefs.get_untracked();
+            prefs.default_business_type = target;
+            ctx.prefs.set(prefs.clone());
+            let _ = ipc::prefs_save(prefs).await;
+            ctx.notify(format!("已切换考种：{}", target.display_name()));
+            switching.set(false);
+        });
+    };
+
+    let cls = if compact {
+        "zhuma-exam-switcher zhuma-exam-switcher--compact"
+    } else {
+        "zhuma-exam-switcher"
+    };
+
+    view! {
+        <div class=cls role="group" aria-label="考种切换">
+            <button
+                type="button"
+                class=move || {
+                    if ctx.business_type.get() == BusinessType::Fakao {
+                        "zhuma-exam-btn zhuma-exam-btn--active"
+                    } else {
+                        "zhuma-exam-btn"
+                    }
+                }
+                disabled=move || switching.get()
+                on:click=move |_| on_switch(BusinessType::Fakao)
+            >
+                "法考"
+            </button>
+            <button
+                type="button"
+                class=move || {
+                    if ctx.business_type.get() == BusinessType::Fashuo {
+                        "zhuma-exam-btn zhuma-exam-btn--active"
+                    } else {
+                        "zhuma-exam-btn"
+                    }
+                }
+                disabled=move || switching.get()
+                on:click=move |_| on_switch(BusinessType::Fashuo)
+            >
+                "法硕"
+            </button>
+        </div>
+    }
+}
+
+fn page_title_for_path(path: &str) -> &'static str {
+    if path == "/" {
+        "学习工作台"
+    } else if path.starts_with("/question-bank") {
+        "题库大厅"
+    } else if path.starts_with("/selected-case") {
+        "精选案例"
+    } else if path.starts_with("/search-question") {
+        "搜题检索"
+    } else if path.starts_with("/personal-bank") {
+        "我的题库"
+    } else if path.starts_with("/laws-recite") {
+        "电子法条与背诵卡片"
+    } else if path.starts_with("/settings") {
+        "客户端设置"
+    } else if path.starts_with("/courses") {
+        "课程学习"
+    } else if path.starts_with("/schedule") {
+        "课程表"
+    } else if path.starts_with("/watch-history") {
+        "观看历史"
+    } else if path.starts_with("/course-notes") {
+        "课程笔记"
+    } else if path.starts_with("/study-plan") {
+        "学习计划"
+    } else if path.starts_with("/qa") {
+        "专业答疑"
+    } else if path.starts_with("/notices") {
+        "我的通知"
+    } else if path.starts_with("/quizzes") {
+        "学习效果测试"
+    } else if path.starts_with("/experience") {
+        "法考经验贴"
+    } else if path.starts_with("/news") {
+        "备考资讯"
+    } else {
+        "竹马纯净客户端"
+    }
+}
+
+#[component]
+fn NavSection(
+    label: &'static str,
+    items: &'static [NavItem],
+    #[prop(optional)] on_item_click: Option<Callback<()>>,
+) -> impl IntoView {
+    let location = use_location();
+    view! {
+        <div class="zhuma-nav-group">
+            <div class="zhuma-nav-group-label">{label}</div>
+            {items
+                .iter()
+                .map(|item| {
+                    let href = item.href;
+                    let is_active = move || {
+                        let p = location.pathname.get();
+                        if href == "/" {
+                            p == "/"
+                        } else {
+                            p == href || p.starts_with(&format!("{href}/"))
+                        }
+                    };
+                    let on_click = move |_| {
+                        if let Some(cb) = on_item_click {
+                            cb.run(());
+                        }
+                    };
+                    view! {
+                        <A
+                            href=href
+                            attr:class=move || {
+                                if is_active() {
+                                    "zhuma-nav-link zhuma-nav-link--active"
+                                } else {
+                                    "zhuma-nav-link"
+                                }
+                            }
+                            on:click=on_click
+                        >
+                            <span class="zhuma-nav-icon">{item.icon}</span>
+                            <span class="zhuma-nav-text">{item.label}</span>
+                        </A>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
+#[component]
+pub fn AppShell(children: Children) -> impl IntoView {
+    let ctx = expect_context::<AppContext>();
+    let location = use_location();
+    let sidebar_collapsed = RwSignal::new(false);
+    let drawer_open = RwSignal::new(false);
+
+    let is_fullscreen_route = move || {
+        let p = location.pathname.get();
+        p == "/login" || p.starts_with("/exercise/")
+    };
+
+    let user_label = move || match ctx.auth.get() {
+        Some(info) if info.is_authenticated => info
+            .nickname
+            .or(info.masked_phone)
+            .unwrap_or_else(|| "已登录".to_string()),
+        _ => "去登录".to_string(),
+    };
+
+    let user_href = move || match ctx.auth.get() {
+        Some(info) if info.is_authenticated => "/settings".to_string(),
+        _ => "/login".to_string(),
+    };
+
+    let close_drawer = Callback::new(move |()| drawer_open.set(false));
+
+    view! {
+        <div class=move || {
+            if is_fullscreen_route() {
+                "zhuma-shell zhuma-shell--fullscreen"
+            } else {
+                "zhuma-shell"
+            }
+        }>
+            <Show when=move || !is_fullscreen_route()>
+                <aside class=move || {
+                    if sidebar_collapsed.get() {
+                        "zhuma-sidebar zhuma-sidebar--collapsed"
+                    } else {
+                        "zhuma-sidebar"
+                    }
+                }>
+                    <div class="zhuma-sidebar-header">
+                        <A href="/" attr:class="zhuma-brand">
+                            <span class="zhuma-brand-mark">"竹"</span>
+                            <span class="zhuma-brand-text">"竹马纯净版"</span>
+                        </A>
+                        <button
+                            type="button"
+                            class="zhuma-sidebar-toggle"
+                            title="折叠或展开侧边栏"
+                            on:click=move |_| sidebar_collapsed.update(|v| *v = !*v)
+                        >
+                            {move || if sidebar_collapsed.get() { "»" } else { "«" }}
+                        </button>
+                    </div>
+
+                    <ExamSwitcher />
+
+                    <nav class="zhuma-sidebar-nav" aria-label="主导航">
+                        <NavSection label="刷题与法条" items=GROUP_QUESTION />
+                        <NavSection label="课程与学习中心" items=GROUP_COURSE />
+                        <NavSection label="测试与资讯" items=GROUP_DISCOVER />
+                    </nav>
+                </aside>
+            </Show>
+
+            <div class="zhuma-main-wrap">
+                <Show when=move || !is_fullscreen_route()>
+                    <header class="zhuma-topbar">
+                        <div class="zhuma-topbar-left">
+                            <button
+                                type="button"
+                                class="zhuma-mobile-menu-btn"
+                                aria-label="打开导航抽屉"
+                                on:click=move |_| drawer_open.set(true)
+                            >
+                                "☰"
+                            </button>
+                            <span class="zhuma-topbar-title">
+                                {move || page_title_for_path(&location.pathname.get())}
+                            </span>
+                            <span class="zhuma-badge zhuma-badge--accent zhuma-desktop-only">
+                                {move || ctx.business_type.get().display_name()}
+                            </span>
+                        </div>
+
+                        <div class="zhuma-topbar-right">
+                            <div class="zhuma-mobile-exam-wrap">
+                                <ExamSwitcher compact=true />
+                            </div>
+                            <SyncBadge />
+                            <A href=user_href attr:class="zhuma-user-pill">
+                                <span>{user_label}</span>
+                            </A>
+                        </div>
+                    </header>
+                </Show>
+
+                <main class=move || {
+                    if is_fullscreen_route() {
+                        ""
+                    } else {
+                        "zhuma-content"
+                    }
+                }>
+                    {children()}
+                </main>
+            </div>
+
+            // Mobile bottom 5-tab bar
+            <Show when=move || !is_fullscreen_route()>
+                <nav class="zhuma-bottom-nav" aria-label="底部导航">
+                    {MOBILE_BOTTOM_TABS
+                        .iter()
+                        .map(|tab| {
+                            let href = tab.href;
+                            let is_active = move || {
+                                let p = location.pathname.get();
+                                p == href || p.starts_with(&format!("{href}/"))
+                            };
+                            view! {
+                                <A
+                                    href=href
+                                    attr:class=move || {
+                                        if is_active() {
+                                            "zhuma-bottom-tab zhuma-bottom-tab--active"
+                                        } else {
+                                            "zhuma-bottom-tab"
+                                        }
+                                    }
+                                >
+                                    <span class="zhuma-bottom-tab-icon">{tab.icon}</span>
+                                    <span>{tab.label}</span>
+                                </A>
+                            }
+                        })
+                        .collect_view()}
+                </nav>
+            </Show>
+
+            // Mobile slide-out drawer
+            <Show when=move || drawer_open.get()>
+                <div
+                    class="zhuma-drawer-backdrop"
+                    on:click=move |_| drawer_open.set(false)
+                >
+                    <div
+                        class="zhuma-drawer"
+                        on:click=move |ev| ev.stop_propagation()
+                    >
+                        <div class="zhuma-drawer-header">
+                            <span class="zhuma-brand">
+                                <span class="zhuma-brand-mark">"竹"</span>
+                                <span>"竹马纯净版"</span>
+                            </span>
+                            <button
+                                type="button"
+                                class="zhuma-btn zhuma-btn--sm zhuma-btn--ghost"
+                                on:click=move |_| drawer_open.set(false)
+                            >
+                                "✕"
+                            </button>
+                        </div>
+
+                        <ExamSwitcher />
+                        <NavSection label="刷题与法条" items=GROUP_QUESTION on_item_click=close_drawer />
+                        <NavSection label="课程与学习中心" items=GROUP_COURSE on_item_click=close_drawer />
+                        <NavSection label="测试与资讯" items=GROUP_DISCOVER on_item_click=close_drawer />
+                    </div>
+                </div>
+            </Show>
+
+            // Global toast notification
+            <Show when=move || ctx.toast.get().is_some()>
+                <div class="zhuma-toast" role="status" aria-live="polite">
+                    <span>{move || ctx.toast.get().unwrap_or_default()}</span>
+                    <button
+                        type="button"
+                        class="zhuma-toast-close"
+                        aria-label="关闭提示"
+                        on:click=move |_| ctx.clear_toast()
+                    >
+                        "✕"
+                    </button>
+                </div>
+            </Show>
+        </div>
+    }
+}
