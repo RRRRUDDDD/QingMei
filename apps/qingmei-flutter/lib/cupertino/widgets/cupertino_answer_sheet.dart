@@ -13,6 +13,7 @@ class CupertinoAnswerSheetGrid extends StatelessWidget {
     this.accentColor,
     this.textColor,
     this.borderColor,
+    this.surfaceColor,
   });
 
   final List<AnswerSheetItemState> items;
@@ -21,6 +22,7 @@ class CupertinoAnswerSheetGrid extends StatelessWidget {
   final Color? accentColor;
   final Color? textColor;
   final Color? borderColor;
+  final Color? surfaceColor;
 
   @override
   Widget build(BuildContext context) {
@@ -28,6 +30,7 @@ class CupertinoAnswerSheetGrid extends StatelessWidget {
     final accent = accentColor ?? p.accent;
     final fg = textColor ?? p.label;
     final border = borderColor ?? p.separator;
+    final surface = surfaceColor ?? p.cardBg;
 
     return Wrap(
       spacing: 8,
@@ -40,6 +43,8 @@ class CupertinoAnswerSheetGrid extends StatelessWidget {
             accent: accent,
             fg: fg,
             border: border,
+            surface: surface,
+            isDark: p.isDark,
             success: p.success,
             warning: p.warning,
             destructive: p.destructive,
@@ -57,6 +62,8 @@ class _CupertinoSheetCell extends StatelessWidget {
     required this.accent,
     required this.fg,
     required this.border,
+    required this.surface,
+    required this.isDark,
     required this.success,
     required this.warning,
     required this.destructive,
@@ -68,6 +75,8 @@ class _CupertinoSheetCell extends StatelessWidget {
   final Color accent;
   final Color fg;
   final Color border;
+  final Color surface;
+  final bool isDark;
   final Color success;
   final Color warning;
   final Color destructive;
@@ -75,44 +84,53 @@ class _CupertinoSheetCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Color bg = CupertinoColors.transparent;
+    final tintAlpha = isDark ? 0.24 : 0.14;
+    Color bg = surface;
     Color textClr = fg;
     Color ring = border;
 
     if (item.isCorrect == true) {
-      bg = success.withValues(alpha: 0.16);
+      bg = success.withValues(alpha: tintAlpha);
       textClr = success;
-      ring = success;
+      ring = success.withValues(alpha: 0.7);
     } else if (item.isCorrect == false) {
-      bg = destructive.withValues(alpha: 0.16);
+      bg = destructive.withValues(alpha: tintAlpha);
       textClr = destructive;
-      ring = destructive;
+      ring = destructive.withValues(alpha: 0.7);
     } else if (item.answered) {
-      bg = accent.withValues(alpha: 0.16);
+      bg = accent.withValues(alpha: tintAlpha);
       textClr = accent;
-      ring = accent;
+      ring = accent.withValues(alpha: 0.65);
     }
 
     if (selected) {
       bg = accent;
-      textClr = CupertinoColors.white;
+      textClr = accent.computeLuminance() > 0.55
+          ? const Color(0xFF0E1A18)
+          : CupertinoColors.white;
       ring = accent;
     }
 
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
+            duration: const Duration(milliseconds: 130),
             width: 38,
             height: 38,
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: bg,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: ring, width: selected ? 1.6 : 0.8),
+              borderRadius: BorderRadius.circular(
+                QingMeiCupertinoMetrics.controlRadius,
+              ),
+              border: Border.all(
+                color: ring,
+                width: selected ? 1.5 : QingMeiCupertinoMetrics.hairline,
+              ),
             ),
             child: Text(
               '${item.index + 1}',
@@ -135,7 +153,7 @@ class _CupertinoSheetCell extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: warning,
                   shape: BoxShape.circle,
-                  border: Border.all(color: CupertinoColors.white, width: 1.5),
+                  border: Border.all(color: surface, width: 1.5),
                 ),
               ),
             ),

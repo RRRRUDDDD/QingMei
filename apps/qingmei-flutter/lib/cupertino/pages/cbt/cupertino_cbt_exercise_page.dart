@@ -12,6 +12,7 @@ import '../../../core/theme/qingmei_theme.dart'
     show CbtThemePalette, QingMeiBreakpoints;
 import '../../../core/utils/formatters.dart';
 import '../../../widgets/answer_sheet.dart' show AnswerSheetItemState;
+import '../../../widgets/window_titlebar.dart' show isWindowsDesktopRuntime;
 import '../../widgets/cupertino_answer_sheet.dart';
 import '../../widgets/cupertino_modal.dart';
 import '../../widgets/cupertino_rich_content.dart';
@@ -22,7 +23,7 @@ import '../../widgets/cupertino_window_titlebar.dart';
 
 /// Pure Apple HIG CBT Exercise page supporting both Objective & Subjective exams,
 /// independent 5-theme CBT palettes, offline FTS5 statute lookup, AI grading,
-/// keyboard shortcuts, and offline draft persistence.
+/// keyboard shortcuts, desktop answer-sheet rail, and offline draft persistence.
 class CupertinoCbtExercisePage extends ConsumerStatefulWidget {
   const CupertinoCbtExercisePage({
     super.key,
@@ -43,6 +44,7 @@ class CupertinoCbtExercisePage extends ConsumerStatefulWidget {
     this.wrongRedoMode = false,
     this.groupMode,
     this.viewReportOnly = false,
+    this.forceShowWindowsTitleBarForTest = false,
   });
 
   final String paperId;
@@ -62,6 +64,7 @@ class CupertinoCbtExercisePage extends ConsumerStatefulWidget {
   final bool wrongRedoMode;
   final String? groupMode;
   final bool viewReportOnly;
+  final bool forceShowWindowsTitleBarForTest;
 
   @override
   ConsumerState<CupertinoCbtExercisePage> createState() =>
@@ -92,13 +95,16 @@ class _CupertinoCbtExercisePageState
   final Map<String, AiSubjectiveScoreResult> _aiScores = {};
   final Set<String> _scoringKeys = {};
   bool _applyingHistory = false;
-  int _phoneSubTab = 0; // 0: 案情材料, 1: 作答区
+  int _phoneSubTab = 0; // 0: 案情材料, 1: 作答与 AI 批改
+  bool _showDesktopSheetRail = true;
 
   // Timer & submission
   int _elapsedSecs = 0;
   Timer? _timer;
+  Timer? _subSaveDebounce;
   bool _submitting = false;
   PracticeReport? _report;
+  bool _showingReport = false;
 
   @override
   void initState() {
@@ -109,6 +115,7 @@ class _CupertinoCbtExercisePageState
   @override
   void dispose() {
     _timer?.cancel();
+    _subSaveDebounce?.cancel();
     _keyboardFocusNode.dispose();
     for (final ctrl in _subControllers.values) {
       ctrl.dispose();
@@ -127,21 +134,84 @@ class _CupertinoCbtExercisePageState
       final prefs = ref.read(preferencesProvider);
       PracticeReport? initialReport;
       ExercisePaper paper;
+
       if (widget.viewReportOnly &&
           widget.recordId != null &&
           widget.recordId!.isNotEmpty) {
-        initialReport = await api.exerciseGetReport(widget.recordId!);
-        paper = ExercisePaper(
-          paperId: initialReport.paperId.isNotEmpty
-              ? initialReport.paperId
-              : widget.paperId,
-          recordId: initialReport.recordId,
-          title: initialReport.title.isNotEmpty
-              ? initialReport.title
-              : (widget.title ?? '历史报告'),
-          isSubjective: widget.isSubjective,
-          elapsedSecs: initialReport.elapsedSecs,
-        );
+        final report = await api.exerciseGetReport(widget.recordId!);
+        initialReport = report;
+        ExercisePaper? fetchedPaper;
+        if (widget.paperId.isNotEmpty && widget.paperId != widget.recordId) {
+          try {
+            fetchedPaper = await api.exerciseGetPaper(
+              biz,
+              widget.paperId,
+              settings: PracticeSettings(
+                questionCount: widget.questionCount ?? prefs.defaultQuestionCount,
+                startYear: widget.startYear,
+                endYear: widget.endYear,
+                excludeDone: widget.excludeDone,
+                onlyWrong: widget.onlyWrong,
+                deduplicateKnowledge: widget.deduplicateKnowledge,
+                questionTypeId: widget.questionTypeId,
+                kindId: widget.kindId,
+                code: widget.code,
+                singleQuestionMode: widget.singleQuestionMode,
+              ),
+            );
+          } catch (_) {
+            fetchedPaper = null;
+          }
+        }
+        if (fetchedPaper != null && fetchedPaper.questions.isNotEmpty) {
+          paper = fetchedPaper;
+        } else if (report.items.isNotEmpty) {
+          final qIds = report.items
+              .map((e) => e.questionId)
+              .where((e) => e.isNotEmpty)
+              .toList();
+          List<QuestionItem> hydrated = const [];
+          if (qIds.isNotEmpty) {
+            try {
+              hydrated =
+                  await api.exerciseGetQuestionList(widget.recordId!, qIds);
+            } catch (_) {
+              hydrated = const [];
+            }
+          }
+          paper = ExercisePaper(
+            paperId:
+                report.paperId.isNotEmpty ? report.paperId : widget.paperId,
+            recordId: report.recordId,
+            title:
+                report.title.isNotEmpty ? report.title : (widget.title ?? '历史报告'),
+            isSubjective: widget.isSubjective,
+            elapsedSecs: report.elapsedSecs,
+            questions: hydrated.isNotEmpty
+                ? hydrated
+                : [
+                    for (final item in report.items)
+                      QuestionItem(
+                        id: item.questionId,
+                        questionNo: '${item.index}',
+                        stemHtml: '第 ${item.index} 题（ID: ${item.questionId}）',
+                        correctAnswer: item.correctAnswer,
+                        userAnswer: item.userAnswer,
+                        isCorrect: item.isCorrect,
+                      ),
+                  ],
+          );
+        } else {
+          paper = ExercisePaper(
+            paperId:
+                report.paperId.isNotEmpty ? report.paperId : widget.paperId,
+            recordId: report.recordId,
+            title:
+                report.title.isNotEmpty ? report.title : (widget.title ?? '历史报告'),
+            isSubjective: widget.isSubjective,
+            elapsedSecs: report.elapsedSecs,
+          );
+        }
       } else if (widget.wrongRedoMode) {
         final mode = widget.groupMode == PersonalBankGroupMode.byPaper.toJson()
             ? PersonalBankGroupMode.byPaper
@@ -189,10 +259,19 @@ class _CupertinoCbtExercisePageState
           }
         }
       }
+      if (initialReport != null) {
+        for (final item in initialReport.items) {
+          if (item.userAnswer?.isNotEmpty == true) {
+            _answers.putIfAbsent(item.questionId, () => item.userAnswer!);
+          }
+        }
+      }
       setState(() {
         _paper = paper;
         _report = initialReport;
+        _showingReport = initialReport != null;
         _elapsedSecs = initialReport?.elapsedSecs ?? paper.elapsedSecs;
+        _currentIndex = 0;
         _loading = false;
       });
       if (initialReport == null) {
@@ -216,10 +295,55 @@ class _CupertinoCbtExercisePageState
     });
   }
 
+  void _exitPage() {
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/question-bank');
+    }
+  }
+
   QuestionItem? get _currentQuestion {
     final qs = _paper?.questions;
     if (qs == null || qs.isEmpty) return null;
     return qs[_currentIndex.clamp(0, qs.length - 1)];
+  }
+
+  bool get _isCurrentSubjective {
+    final q = _currentQuestion;
+    if (q == null) return widget.isSubjective || (_paper?.isSubjective ?? false);
+    return widget.isSubjective ||
+        (_paper?.isSubjective ?? false) ||
+        q.kind.isSubjective ||
+        q.subQuestions.isNotEmpty;
+  }
+
+  Set<String> _parseOptionLetters(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const {};
+    return raw
+        .toUpperCase()
+        .split('')
+        .where((c) => RegExp(r'[A-Z]').hasMatch(c))
+        .toSet();
+  }
+
+  String _resolvedOptionKey(QuestionOption opt, int index) {
+    final trimmed = opt.key.trim().toUpperCase();
+    if (trimmed.isNotEmpty) return trimmed;
+    return String.fromCharCode(65 + index.clamp(0, 25));
+  }
+
+  Color _onAccent(CbtThemePalette cbt) {
+    return cbt.accent.computeLuminance() > 0.55
+        ? const Color(0xFF0E1A18)
+        : CupertinoColors.white;
+  }
+
+  Color _barSurface(CbtThemePalette cbt) {
+    return Color.alphaBlend(
+      cbt.accent.withValues(alpha: cbt.isDark ? 0.06 : 0.025),
+      cbt.paper,
+    );
   }
 
   TextEditingController _controllerForSub(String qId, String subId) {
@@ -239,12 +363,24 @@ class _CupertinoCbtExercisePageState
           if (stack.length > 60) stack.removeAt(0);
           _redoStacks[key]?.clear();
         }
+        if (mounted) setState(() {});
+        _subSaveDebounce?.cancel();
+        _subSaveDebounce = Timer(const Duration(milliseconds: 650), () {
+          if (mounted) {
+            _saveDraft(
+              qId,
+              next,
+              subQuestionId: subId == 'main' ? null : subId,
+            );
+          }
+        });
       });
       return ctrl;
     });
   }
 
-  void _undoSub(String key, TextEditingController ctrl) {
+  void _undoSub(String qId, String subId, TextEditingController ctrl) {
+    final key = '$qId::$subId';
     final undo = _undoStacks[key];
     if (undo == null || undo.length <= 1) return;
     final popped = undo.removeLast();
@@ -255,9 +391,11 @@ class _CupertinoCbtExercisePageState
     _subAnswers[key] = undo.last;
     _applyingHistory = false;
     setState(() {});
+    _saveDraft(qId, undo.last, subQuestionId: subId == 'main' ? null : subId);
   }
 
-  void _redoSub(String key, TextEditingController ctrl) {
+  void _redoSub(String qId, String subId, TextEditingController ctrl) {
+    final key = '$qId::$subId';
     final redo = _redoStacks[key];
     if (redo == null || redo.isEmpty) return;
     final next = redo.removeLast();
@@ -268,23 +406,24 @@ class _CupertinoCbtExercisePageState
     _subAnswers[key] = next;
     _applyingHistory = false;
     setState(() {});
+    _saveDraft(qId, next, subQuestionId: subId == 'main' ? null : subId);
   }
 
   Future<void> _selectOption(QuestionItem q, String optionKey) async {
+    if (_report != null) return;
+    final normalized = optionKey.trim().toUpperCase();
+    if (normalized.isEmpty) return;
     HapticFeedback.selectionClick();
     String nextAnswer;
     if (q.kind.isMulti) {
-      final current = (_answers[q.id] ?? '')
-          .split(',')
-          .where((e) => e.isNotEmpty)
-          .toSet();
-      if (!current.remove(optionKey)) {
-        current.add(optionKey);
+      final current = _parseOptionLetters(_answers[q.id]).toSet();
+      if (!current.remove(normalized)) {
+        current.add(normalized);
       }
       final sorted = current.toList()..sort();
       nextAnswer = sorted.join(',');
     } else {
-      nextAnswer = optionKey;
+      nextAnswer = normalized;
     }
 
     setState(() {
@@ -317,6 +456,9 @@ class _CupertinoCbtExercisePageState
               ),
             ),
           );
+      if (mounted) {
+        ref.read(syncSummaryProvider.notifier).refresh();
+      }
     } catch (_) {}
   }
 
@@ -329,6 +471,7 @@ class _CupertinoCbtExercisePageState
   }
 
   Future<void> _toggleFavorite(QuestionItem q) async {
+    HapticFeedback.selectionClick();
     final next = !_favoritedIds.contains(q.id);
     setState(() {
       if (next) {
@@ -338,7 +481,13 @@ class _CupertinoCbtExercisePageState
       }
     });
     try {
-      await ref.read(qingMeiApiProvider).pbToggleFavorite(q.id, next);
+      await ref.read(qingMeiApiProvider).pbToggleFavorite(
+            q.id,
+            next,
+            businessType: ref.read(activeBusinessTypeProvider),
+            questionTypeId: widget.questionTypeId,
+            kindId: widget.kindId,
+          );
       if (mounted) showCupertinoToast(context, next ? '已收藏题目' : '已取消收藏');
     } catch (e) {
       if (!mounted) return;
@@ -358,20 +507,33 @@ class _CupertinoCbtExercisePageState
     await showCupertinoAdaptiveModal<void>(
       context: context,
       title: '题目笔记',
-      builder: (ctx) => CupertinoTextField(
-        controller: ctrl,
-        minLines: 4,
-        maxLines: 7,
-        placeholder: '记录本题解题思路或法条依据...',
-        padding: const EdgeInsets.all(12),
-      ),
+      builder: (ctx) {
+        final p = ctx.qmCupertino;
+        return CupertinoTextField(
+          controller: ctrl,
+          minLines: 4,
+          maxLines: 7,
+          placeholder: '记录本题解题思路、考点辨析或法条依据...',
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: p.groupedBg,
+            borderRadius: BorderRadius.circular(
+              QingMeiCupertinoMetrics.controlRadius,
+            ),
+            border: Border.all(
+              color: p.separator,
+              width: QingMeiCupertinoMetrics.hairline,
+            ),
+          ),
+        );
+      },
       actionsBuilder: (ctx) => [
         CupertinoButton(
           onPressed: () => Navigator.of(ctx).pop(),
           child: const Text('取消'),
         ),
         CupertinoButton.filled(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
           onPressed: () async {
             final text = ctrl.text.trim();
             Navigator.of(ctx).pop();
@@ -383,7 +545,9 @@ class _CupertinoCbtExercisePageState
               setState(() => _notes[q.id] = text);
               showCupertinoToast(context, '笔记已保存');
             } catch (e) {
-              if (mounted) showCupertinoToast(context, '保存失败：$e', isError: true);
+              if (mounted) {
+                showCupertinoToast(context, '保存失败：$e', isError: true);
+              }
             }
           },
           child: const Text('保存', style: TextStyle(fontSize: 14)),
@@ -402,11 +566,15 @@ class _CupertinoCbtExercisePageState
     }
     setState(() => _scoringKeys.add(key));
     try {
-      await _saveDraft(q.id, userAnswer, subQuestionId: sub.id);
+      await _saveDraft(
+        q.id,
+        userAnswer,
+        subQuestionId: sub.id == 'main' ? null : sub.id,
+      );
       final res = await ref.read(qingMeiApiProvider).exerciseAiScore(
             AiSubjectiveScoreRequest(
               questionId: q.id,
-              subQuestionId: sub.id,
+              subQuestionId: sub.id == 'main' ? null : sub.id,
               userAnswer: userAnswer,
               paperId: _paper?.paperId ?? widget.paperId,
               recordId: _paper?.recordId ?? widget.recordId,
@@ -429,13 +597,17 @@ class _CupertinoCbtExercisePageState
   }
 
   Future<void> _submitPaper() async {
-    if (_report != null) return;
+    if (_report != null) {
+      setState(() => _showingReport = true);
+      return;
+    }
     final paper = _paper;
     if (paper == null || _submitting) return;
+    final answeredCount = _countAnswered(paper);
     final confirmed = await showCupertinoConfirmDialog(
       context: context,
       title: '确认交卷',
-      content: '已作答 ${_answers.length}/${paper.questions.length} 题，提交后将生成成绩报告。',
+      content: '已作答 $answeredCount/${paper.questions.length} 题，提交后将生成成绩报告并展示解析。',
       confirmText: '交卷',
     );
     if (!confirmed) return;
@@ -480,6 +652,7 @@ class _CupertinoCbtExercisePageState
       _timer?.cancel();
       setState(() {
         _report = report;
+        _showingReport = true;
         _submitting = false;
       });
     } catch (e) {
@@ -493,53 +666,202 @@ class _CupertinoCbtExercisePageState
     }
   }
 
-  Future<void> _openThemePicker() async {
-    final current = ref.read(preferencesProvider).cbtTheme;
-    final picked = await showCupertinoModalPopup<CbtTheme>(
+  Future<void> _openAppearanceModal() async {
+    await showCupertinoAdaptiveModal<void>(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: const Text('机考色彩主题'),
-        message: const Text('5 套官方机考色板独立于全局浅色/深色模式'),
-        actions: [
-          for (final t in CbtTheme.values)
-            CupertinoActionSheetAction(
-              isDefaultAction: t == current,
-              onPressed: () => Navigator.of(ctx).pop(t),
-              child: Text(t.label),
-            ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('取消'),
-        ),
+      title: '外观与字号',
+      maxDialogWidth: 520,
+      builder: (ctx) => Consumer(
+        builder: (ctx, ref, _) {
+          final prefs = ref.watch(preferencesProvider);
+          final p = ctx.qmCupertino;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const CupertinoSectionHeader(
+                title: '机考纸张与色彩主题（独立于全局明暗模式）',
+                padding: EdgeInsets.fromLTRB(2, 0, 2, 10),
+              ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final cols = constraints.maxWidth >= 420 ? 3 : 2;
+                  const gap = 10.0;
+                  final tileW = (constraints.maxWidth - gap * (cols - 1)) / cols;
+                  return Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      for (final theme in CbtTheme.values)
+                        SizedBox(
+                          width: tileW,
+                          child: _CbtThemePreviewTile(
+                            palette: CbtThemePalette.of(theme),
+                            selected: prefs.cbtTheme == theme,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              ref
+                                  .read(preferencesProvider.notifier)
+                                  .setCbtTheme(theme);
+                            },
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Text(
+                    '题目字号',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: p.label,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  CupertinoPillBadge(
+                    label: '${(prefs.fontScale * 100).round()}%',
+                    color: p.accent,
+                  ),
+                  const Spacer(),
+                  CupertinoButton.tinted(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    minimumSize: Size.zero,
+                    onPressed: prefs.fontScale <= 0.86
+                        ? null
+                        : () => ref
+                            .read(preferencesProvider.notifier)
+                            .setFontScale(
+                              (prefs.fontScale - 0.1).clamp(0.85, 1.45),
+                            ),
+                    child: const Text(
+                      'A-',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  CupertinoButton.tinted(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    minimumSize: Size.zero,
+                    onPressed: prefs.fontScale >= 1.44
+                        ? null
+                        : () => ref
+                            .read(preferencesProvider.notifier)
+                            .setFontScale(
+                              (prefs.fontScale + 0.1).clamp(0.85, 1.45),
+                            ),
+                    child: const Text(
+                      'A+',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  if ((prefs.fontScale - 1.0).abs() >= 0.01) ...[
+                    const SizedBox(width: 6),
+                    CupertinoButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: Size.zero,
+                      onPressed: () => ref
+                          .read(preferencesProvider.notifier)
+                          .setFontScale(1.0),
+                      child: const Text('重置', style: TextStyle(fontSize: 13)),
+                    ),
+                  ],
+                ],
+              ),
+              CupertinoSlider(
+                value: prefs.fontScale.clamp(0.85, 1.45),
+                min: 0.85,
+                max: 1.45,
+                divisions: 12,
+                onChanged: (v) => ref
+                    .read(preferencesProvider.notifier)
+                    .setFontScale(double.parse(v.toStringAsFixed(2))),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: CbtThemePalette.of(prefs.cbtTheme).paper,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: CbtThemePalette.of(prefs.cbtTheme).border,
+                    width: QingMeiCupertinoMetrics.hairline,
+                  ),
+                ),
+                child: Text(
+                  '甲将自有房屋出租给乙，租赁期内甲欲出售该房屋，乙在同等条件下享有优先购买权。',
+                  style: TextStyle(
+                    fontSize: 14.5 * prefs.fontScale,
+                    height: 1.65,
+                    color: CbtThemePalette.of(prefs.cbtTheme).text,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
-    if (picked != null) {
-      ref.read(preferencesProvider.notifier).setCbtTheme(picked);
-    }
+  }
+
+  List<AnswerSheetItemState> _buildSheetItems(ExercisePaper paper) {
+    final reportMap = {
+      for (final item in _report?.items ?? const <PracticeReportItem>[])
+        item.questionId: item.isCorrect,
+    };
+    return [
+      for (int i = 0; i < paper.questions.length; i++)
+        AnswerSheetItemState(
+          index: i,
+          answered: _isAnswered(paper.questions[i]),
+          marked: _markedIds.contains(paper.questions[i].id),
+          isCorrect:
+              reportMap[paper.questions[i].id] ?? paper.questions[i].isCorrect,
+        ),
+    ];
   }
 
   Future<void> _openAnswerSheet(CbtThemePalette cbt) async {
-    final qs = _paper?.questions ?? const [];
-    final items = [
-      for (int i = 0; i < qs.length; i++)
-        AnswerSheetItemState(
-          index: i,
-          answered: _isAnswered(qs[i]),
-          marked: _markedIds.contains(qs[i].id),
-        ),
-    ];
+    final paper = _paper;
+    if (paper == null) return;
+    final items = _buildSheetItems(paper);
+    final answered = items.where((e) => e.answered).length;
     await showCupertinoAdaptiveModal<void>(
       context: context,
-      title: '答题卡（${items.where((e) => e.answered).length}/${qs.length}）',
-      builder: (ctx) => CupertinoAnswerSheetGrid(
-        items: items,
-        currentIndex: _currentIndex,
-        accentColor: cbt.accent,
-        onSelect: (idx) {
-          Navigator.of(ctx).pop();
-          setState(() => _currentIndex = idx);
-        },
+      title: '答题卡（已答 $answered/${paper.questions.length}）',
+      builder: (ctx) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildSheetLegend(cbt),
+          const SizedBox(height: 14),
+          CupertinoAnswerSheetGrid(
+            items: items,
+            currentIndex: _currentIndex,
+            accentColor: cbt.accent,
+            textColor: cbt.text,
+            borderColor: cbt.border,
+            surfaceColor: cbt.paper,
+            onSelect: (idx) {
+              Navigator.of(ctx).pop();
+              setState(() {
+                _currentIndex = idx;
+                _showingReport = false;
+              });
+            },
+          ),
+        ],
       ),
     );
   }
@@ -559,7 +881,13 @@ class _CupertinoCbtExercisePageState
           final p = ctx.qmCupertino;
           Future<void> runSearch(String kw) async {
             final q = kw.trim();
-            if (q.isEmpty) return;
+            if (q.isEmpty) {
+              setModalState(() {
+                hits = const [];
+                err = null;
+              });
+              return;
+            }
             setModalState(() {
               searching = true;
               err = null;
@@ -574,7 +902,7 @@ class _CupertinoCbtExercisePageState
               });
             } catch (e) {
               setModalState(() {
-                err = e.toString();
+                err = e is ApiErrorDto ? e.message : e.toString();
                 searching = false;
               });
             }
@@ -588,43 +916,79 @@ class _CupertinoCbtExercisePageState
                 autofocus: true,
                 placeholder: '输入法条关键词，如：优先购买权 / 正当防卫',
                 onSubmitted: runSearch,
+                onSuffixTap: () {
+                  searchCtrl.clear();
+                  setModalState(() {
+                    hits = const [];
+                    err = null;
+                  });
+                },
               ),
               const SizedBox(height: 12),
               if (searching)
                 const Padding(
-                  padding: EdgeInsets.all(20),
+                  padding: EdgeInsets.all(24),
                   child: Center(child: CupertinoActivityIndicator()),
                 )
               else if (err != null)
-                Text(
-                  err!,
-                  style: TextStyle(fontSize: 13, color: p.destructive),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.destructiveTint,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    err!,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: p.destructive,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
                 )
               else if (hits.isEmpty)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: Center(
-                    child: Text(
-                      '输入关键词后按回车检索离线法条',
-                      style: TextStyle(fontSize: 13, color: p.secondaryLabel),
-                    ),
+                  padding: const EdgeInsets.symmetric(vertical: 28),
+                  child: Column(
+                    children: [
+                      Icon(
+                        CupertinoIcons.book,
+                        size: 30,
+                        color: p.tertiaryLabel,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '输入关键词后按回车检索离线法条库',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: p.secondaryLabel,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ],
                   ),
                 )
               else
                 for (final hit in hits) ...[
                   CupertinoGroupedCard(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(13),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          '${hit.lawTitle} · ${hit.articleNo}',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: p.accent,
-                            decoration: TextDecoration.none,
-                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${hit.lawTitle} · ${hit.articleNo}',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.accent,
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 6),
                         CupertinoRichHtmlView(
@@ -646,34 +1010,62 @@ class _CupertinoCbtExercisePageState
     searchCtrl.dispose();
   }
 
+  int _countAnswered(ExercisePaper paper) {
+    int count = 0;
+    for (final q in paper.questions) {
+      if (_isAnswered(q)) count++;
+    }
+    return count;
+  }
+
   bool _isAnswered(QuestionItem q) {
     if (q.subQuestions.isNotEmpty) {
-      return q.subQuestions
-          .any((s) => (_subAnswers['${q.id}::${s.id}'] ?? '').trim().isNotEmpty);
+      return q.subQuestions.any(
+        (s) => (_subAnswers['${q.id}::${s.id}'] ?? '').trim().isNotEmpty,
+      );
     }
-    return (_answers[q.id] ?? '').isNotEmpty;
+    return (_answers[q.id] ?? '').trim().isNotEmpty;
   }
 
   void _handleKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return;
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (primaryFocus?.context?.widget is EditableText) return;
     final q = _currentQuestion;
-    if (q == null || q.kind.isSubjective || _report != null) return;
+    if (q == null || _isCurrentSubjective || _showingReport) return;
+
     final key = event.logicalKey;
+    final total = _paper?.questions.length ?? 0;
     if (key == LogicalKeyboardKey.arrowLeft && _currentIndex > 0) {
       setState(() => _currentIndex -= 1);
     } else if (key == LogicalKeyboardKey.arrowRight &&
-        _currentIndex < (_paper?.questions.length ?? 1) - 1) {
+        _currentIndex < total - 1) {
       setState(() => _currentIndex += 1);
-    } else if (key == LogicalKeyboardKey.keyM) {
+    } else if (key == LogicalKeyboardKey.keyM ||
+        key == LogicalKeyboardKey.space) {
       _toggleMark(q);
-    } else if (key == LogicalKeyboardKey.keyA && q.options.isNotEmpty) {
-      _selectOption(q, 'A');
-    } else if (key == LogicalKeyboardKey.keyB && q.options.length > 1) {
-      _selectOption(q, 'B');
-    } else if (key == LogicalKeyboardKey.keyC && q.options.length > 2) {
-      _selectOption(q, 'C');
-    } else if (key == LogicalKeyboardKey.keyD && q.options.length > 3) {
-      _selectOption(q, 'D');
+    } else if (_report == null) {
+      final keyMap = <LogicalKeyboardKey, String>{
+        LogicalKeyboardKey.keyA: 'A',
+        LogicalKeyboardKey.digit1: 'A',
+        LogicalKeyboardKey.keyB: 'B',
+        LogicalKeyboardKey.digit2: 'B',
+        LogicalKeyboardKey.keyC: 'C',
+        LogicalKeyboardKey.digit3: 'C',
+        LogicalKeyboardKey.keyD: 'D',
+        LogicalKeyboardKey.digit4: 'D',
+        LogicalKeyboardKey.keyE: 'E',
+        LogicalKeyboardKey.digit5: 'E',
+        LogicalKeyboardKey.keyF: 'F',
+        LogicalKeyboardKey.digit6: 'F',
+      };
+      final mapped = keyMap[key];
+      if (mapped != null) {
+        final hasOption = q.options.asMap().entries.any(
+              (entry) => _resolvedOptionKey(entry.value, entry.key) == mapped,
+            );
+        if (hasOption) _selectOption(q, mapped);
+      }
     }
   }
 
@@ -682,229 +1074,759 @@ class _CupertinoCbtExercisePageState
     final prefs = ref.watch(preferencesProvider);
     final cbt = CbtThemePalette.of(prefs.cbtTheme);
     final fontScale = prefs.fontScale;
+    final width = MediaQuery.sizeOf(context).width;
+    final isPhone = QingMeiBreakpoints.isPhone(width);
+    final isDesktop = QingMeiBreakpoints.isDesktop(width);
+    final showWinTitleBar =
+        widget.forceShowWindowsTitleBarForTest || isWindowsDesktopRuntime;
+    final canShowRightRail =
+        width >= 1120 && !_isCurrentSubjective && !_showingReport;
+    final showRightRail = canShowRightRail && _showDesktopSheetRail;
 
-    return KeyboardListener(
-      focusNode: _keyboardFocusNode,
-      autofocus: true,
-      onKeyEvent: _handleKeyEvent,
-      child: CupertinoPageScaffold(
-        backgroundColor: cbt.background,
-        child: Column(
-          children: [
-            CupertinoWindowTitleBar(
-              backgroundColor: cbt.headerBg,
-              foregroundColor: CupertinoColors.white,
-              showBottomBorder: false,
-              leading: CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                minimumSize: const Size(30, 30),
-                onPressed: () {
-                  if (context.canPop()) {
-                    context.pop();
-                  } else {
-                    context.go('/question-bank');
-                  }
-                },
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(CupertinoIcons.back,
-                        size: 18, color: CupertinoColors.white),
-                    Text('退出',
-                        style: TextStyle(
-                            fontSize: 13.5, color: CupertinoColors.white)),
-                  ],
+    final localTheme = QingMeiCupertinoTheme.build(
+      cbt.isDark ? UiThemeMode.dark : UiThemeMode.light,
+    ).copyWith(
+      primaryColor: cbt.accent,
+      scaffoldBackgroundColor: cbt.background,
+    );
+
+    final overlay = SystemUiOverlayStyle(
+      statusBarColor: CupertinoColors.transparent,
+      systemNavigationBarColor: CupertinoColors.transparent,
+      statusBarIconBrightness: cbt.isDark ? Brightness.light : Brightness.dark,
+      systemNavigationBarIconBrightness:
+          cbt.isDark ? Brightness.light : Brightness.dark,
+    );
+
+    final qs = _paper?.questions ?? const [];
+    final progressRatio = qs.isEmpty
+        ? 0.0
+        : ((_currentIndex + 1) / qs.length).clamp(0.0, 1.0);
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlay,
+      child: CupertinoTheme(
+        data: localTheme,
+        child: KeyboardListener(
+          focusNode: _keyboardFocusNode,
+          autofocus: true,
+          onKeyEvent: _handleKeyEvent,
+          child: CupertinoPageScaffold(
+            backgroundColor: cbt.background,
+            child: Column(
+              children: [
+                if (showWinTitleBar)
+                  _buildDesktopTitleBar(
+                    cbt: cbt,
+                    isDesktop: isDesktop,
+                    canShowRightRail: canShowRightRail,
+                  )
+                else
+                  _buildMobilePadHeader(
+                    cbt: cbt,
+                    isPhone: isPhone,
+                    canShowRightRail: canShowRightRail,
+                  ),
+                // Hairline progress indicator directly below the single unified header
+                SizedBox(
+                  height: 2.5,
+                  child: Stack(
+                    children: [
+                      Container(
+                        color: cbt.border.withValues(alpha: 0.55),
+                      ),
+                      if (!_loading && _error == null && qs.isNotEmpty)
+                        FractionallySizedBox(
+                          widthFactor: _showingReport ? 1.0 : progressRatio,
+                          child: Container(color: cbt.accent),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-              center: Text(
-                _paper?.title.isNotEmpty == true
-                    ? _paper!.title
-                    : (widget.title ?? '机考刷题'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: CupertinoColors.white,
-                  decoration: TextDecoration.none,
+                Expanded(
+                  child: _loading
+                      ? const CupertinoLoadingView(message: '正在组卷加载...')
+                      : _error != null
+                          ? CupertinoErrorView(
+                              error: _error!,
+                              onRetry: _loadPaper,
+                            )
+                          : (_showingReport && _report != null)
+                              ? _buildReportView(_report!, cbt, isPhone)
+                              : Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      child: _buildQuestionWorkspace(
+                                        cbt,
+                                        fontScale,
+                                        isPhone,
+                                      ),
+                                    ),
+                                    if (showRightRail && _paper != null)
+                                      _buildDesktopSheetRail(cbt, _paper!),
+                                  ],
+                                ),
                 ),
-              ),
-              trailing: [
-                const CupertinoSyncBadge(compact: true),
-                const SizedBox(width: 6),
+                if (!_loading &&
+                    _error == null &&
+                    !_showingReport &&
+                    qs.isNotEmpty)
+                  _buildBottomNavBar(
+                    cbt: cbt,
+                    isPhone: isPhone,
+                    showSheetTrigger: !showRightRail,
+                  ),
               ],
             ),
-            _buildExamHeaderBar(cbt),
-            Expanded(
-              child: _loading
-                  ? const CupertinoLoadingView(message: '正在组卷加载...')
-                  : _error != null
-                      ? CupertinoErrorView(error: _error!, onRetry: _loadPaper)
-                      : _report != null
-                          ? _buildReportView(_report!, cbt)
-                          : _buildQuestionWorkspace(cbt, fontScale),
-            ),
-            if (!_loading && _error == null && _report == null)
-              _buildBottomNavBar(cbt),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildExamHeaderBar(CbtThemePalette cbt) {
+  Widget _buildDesktopTitleBar({
+    required CbtThemePalette cbt,
+    required bool isDesktop,
+    required bool canShowRightRail,
+  }) {
     final qs = _paper?.questions ?? const [];
+    final title = _paper?.title.isNotEmpty == true
+        ? _paper!.title
+        : (widget.title ?? '机考刷题');
     final progress = qs.isEmpty ? '0/0' : '${_currentIndex + 1}/${qs.length}';
-    return SafeArea(
-      bottom: false,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: cbt.headerBg,
-          border: Border(
-            bottom: BorderSide(color: cbt.border.withValues(alpha: 0.4)),
-          ),
-        ),
-        child: Row(
-          children: [
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              minimumSize: Size.zero,
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                } else {
-                  context.go('/question-bank');
-                }
-              },
-              child: const Icon(
-                CupertinoIcons.chevron_left,
-                size: 20,
-                color: CupertinoColors.white,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                '${_paper?.title.isNotEmpty == true ? _paper!.title : (widget.title ?? '练习')} · $progress',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  color: CupertinoColors.white,
-                  decoration: TextDecoration.none,
+    final barBg = _barSurface(cbt);
+
+    return CupertinoWindowTitleBar(
+      forceShowForTest: widget.forceShowWindowsTitleBarForTest,
+      backgroundColor: barBg,
+      foregroundColor: cbt.text,
+      showBottomBorder: false,
+      leading: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(30, 30),
+            onPressed: _exitPage,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(CupertinoIcons.back, size: 17, color: cbt.accent),
+                const SizedBox(width: 2),
+                Text(
+                  '返回',
+                  style: TextStyle(fontSize: 13.5, color: cbt.accent),
                 ),
+              ],
+            ),
+          ),
+          Container(
+            width: QingMeiCupertinoMetrics.hairline,
+            height: 16,
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            color: cbt.border,
+          ),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: isDesktop ? 260 : 160),
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: cbt.text,
+                decoration: TextDecoration.none,
               ),
             ),
+          ),
+          if (qs.isNotEmpty) ...[
+            const SizedBox(width: 8),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
-                color: CupertinoColors.white.withValues(alpha: 0.18),
+                color: cbt.accentContainer,
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
-                formatDurationSecs(_elapsedSecs),
-                style: const TextStyle(
-                  fontSize: 12.5,
+                progress,
+                style: TextStyle(
+                  fontSize: 11.5,
                   fontWeight: FontWeight.w600,
-                  color: CupertinoColors.white,
-                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: cbt.accent,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                   decoration: TextDecoration.none,
                 ),
               ),
             ),
-            const SizedBox(width: 6),
-            CupertinoButton(
-              padding: const EdgeInsets.all(6),
-              minimumSize: Size.zero,
-              onPressed: _openStatuteLookup,
-              child: const Icon(
-                CupertinoIcons.book,
-                size: 18,
-                color: CupertinoColors.white,
+          ],
+        ],
+      ),
+      center: _buildTimerCapsule(cbt),
+      trailing: [
+        if (_report != null && !_showingReport) ...[
+          _buildToolbarPill(
+            cbt: cbt,
+            icon: CupertinoIcons.chart_bar_alt_fill,
+            label: isDesktop ? '成绩单' : null,
+            active: true,
+            onPressed: () => setState(() => _showingReport = true),
+          ),
+          const SizedBox(width: 4),
+        ],
+        _buildToolbarPill(
+          cbt: cbt,
+          icon: CupertinoIcons.book,
+          label: isDesktop ? '法条' : null,
+          onPressed: _openStatuteLookup,
+        ),
+        const SizedBox(width: 4),
+        _buildToolbarPill(
+          cbt: cbt,
+          icon: CupertinoIcons.textformat_size,
+          label: isDesktop ? '外观' : null,
+          onPressed: _openAppearanceModal,
+        ),
+        const SizedBox(width: 4),
+        _buildToolbarPill(
+          cbt: cbt,
+          icon: CupertinoIcons.square_grid_2x2,
+          label: isDesktop ? '答题卡' : null,
+          active: canShowRightRail && _showDesktopSheetRail,
+          onPressed: () {
+            if (canShowRightRail) {
+              setState(() => _showDesktopSheetRail = !_showDesktopSheetRail);
+            } else {
+              _openAnswerSheet(cbt);
+            }
+          },
+        ),
+        const SizedBox(width: 6),
+        const CupertinoSyncBadge(compact: true),
+        const SizedBox(width: 4),
+      ],
+    );
+  }
+
+  Widget _buildMobilePadHeader({
+    required CbtThemePalette cbt,
+    required bool isPhone,
+    required bool canShowRightRail,
+  }) {
+    final qs = _paper?.questions ?? const [];
+    final title = _paper?.title.isNotEmpty == true
+        ? _paper!.title
+        : (widget.title ?? '机考刷题');
+    final progress = qs.isEmpty ? '0/0' : '${_currentIndex + 1}/${qs.length}';
+    final barBg = _barSurface(cbt);
+
+    return ColoredBox(
+      color: barBg,
+      child: SafeArea(
+        bottom: false,
+        child: Container(
+          height: 48,
+          padding: EdgeInsets.symmetric(horizontal: isPhone ? 8 : 14),
+          child: Row(
+            children: [
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                minimumSize: const Size(32, 32),
+                onPressed: _exitPage,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(CupertinoIcons.back, size: 21, color: cbt.accent),
+                    if (!isPhone)
+                      Text(
+                        '返回',
+                        style: TextStyle(fontSize: 15, color: cbt.accent),
+                      ),
+                  ],
+                ),
               ),
-            ),
-            CupertinoButton(
-              padding: const EdgeInsets.all(6),
-              minimumSize: Size.zero,
-              onPressed: _openThemePicker,
-              child: const Icon(
-                CupertinoIcons.paintbrush,
-                size: 18,
-                color: CupertinoColors.white,
+              const SizedBox(width: 4),
+              Expanded(
+                child: isPhone
+                    ? Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: cbt.text,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              Text(
+                                '第 $progress 题',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: cbt.accent,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                              Text(
+                                ' · ${formatDurationSecs(_elapsedSecs)}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: cbt.mutedText,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w600,
+                                color: cbt.text,
+                                decoration: TextDecoration.none,
+                              ),
+                            ),
+                          ),
+                          if (qs.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cbt.accentContainer,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                progress,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: cbt.accent,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 8),
+                          _buildTimerCapsule(cbt),
+                        ],
+                      ),
               ),
-            ),
-            CupertinoButton(
-              padding: const EdgeInsets.all(6),
-              minimumSize: Size.zero,
-              onPressed: () => _openAnswerSheet(cbt),
-              child: const Icon(
-                CupertinoIcons.square_grid_2x2,
-                size: 18,
-                color: CupertinoColors.white,
+              const SizedBox(width: 4),
+              if (_report != null && !_showingReport) ...[
+                _buildToolbarPill(
+                  cbt: cbt,
+                  icon: CupertinoIcons.chart_bar_alt_fill,
+                  label: isPhone ? null : '成绩单',
+                  active: true,
+                  onPressed: () => setState(() => _showingReport = true),
+                ),
+                const SizedBox(width: 4),
+              ],
+              _buildToolbarPill(
+                cbt: cbt,
+                icon: CupertinoIcons.book,
+                label: isPhone ? null : '法条',
+                onPressed: _openStatuteLookup,
               ),
+              const SizedBox(width: 4),
+              _buildToolbarPill(
+                cbt: cbt,
+                icon: CupertinoIcons.textformat_size,
+                label: isPhone ? null : '外观',
+                onPressed: _openAppearanceModal,
+              ),
+              const SizedBox(width: 4),
+              _buildToolbarPill(
+                cbt: cbt,
+                icon: CupertinoIcons.square_grid_2x2,
+                label: isPhone ? null : '答题卡',
+                active: canShowRightRail && _showDesktopSheetRail,
+                onPressed: () {
+                  if (canShowRightRail) {
+                    setState(
+                      () => _showDesktopSheetRail = !_showDesktopSheetRail,
+                    );
+                  } else {
+                    _openAnswerSheet(cbt);
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimerCapsule(CbtThemePalette cbt) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: cbt.background,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: cbt.border,
+          width: QingMeiCupertinoMetrics.hairline,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            _report != null
+                ? CupertinoIcons.checkmark_seal_fill
+                : CupertinoIcons.timer,
+            size: 13.5,
+            color: _report != null ? cbt.accent : cbt.mutedText,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            _report != null
+                ? '已交卷 · ${formatDurationSecs(_elapsedSecs)}'
+                : formatDurationSecs(_elapsedSecs),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: cbt.text,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              decoration: TextDecoration.none,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildToolbarPill({
+    required CbtThemePalette cbt,
+    required IconData icon,
+    required VoidCallback onPressed,
+    String? label,
+    bool active = false,
+  }) {
+    final fg = active ? cbt.accent : cbt.text.withValues(alpha: 0.78);
+    return CupertinoButton(
+      padding: EdgeInsets.zero,
+      minimumSize: Size.zero,
+      onPressed: onPressed,
+      child: Container(
+        height: 30,
+        padding: EdgeInsets.symmetric(horizontal: label != null ? 9 : 7),
+        decoration: BoxDecoration(
+          color: active ? cbt.accentContainer : cbt.background,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? cbt.accent.withValues(alpha: 0.45) : cbt.border,
+            width: QingMeiCupertinoMetrics.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15.5, color: fg),
+            if (label != null) ...[
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: fg,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildQuestionWorkspace(CbtThemePalette cbt, double fontScale) {
-    final q = _currentQuestion;
-    if (q == null) {
-      return const CupertinoEmptyView(
-        icon: CupertinoIcons.doc_text,
-        title: '试卷暂无题目',
+  Widget _buildDesktopSheetRail(CbtThemePalette cbt, ExercisePaper paper) {
+    final items = _buildSheetItems(paper);
+    final answered = items.where((e) => e.answered).length;
+    final marked = items.where((e) => e.marked).length;
+
+    return Container(
+      width: 276,
+      decoration: BoxDecoration(
+        color: cbt.paper,
+        border: Border(
+          left: BorderSide(
+            color: cbt.border,
+            width: QingMeiCupertinoMetrics.hairline,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Row(
+              children: [
+                Icon(
+                  CupertinoIcons.square_grid_2x2_fill,
+                  size: 16,
+                  color: cbt.accent,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  '答题卡',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: cbt.text,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '$answered/${paper.questions.length}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: cbt.accent,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+                if (marked > 0) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '· $marked 标记',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: CupertinoColors.systemOrange,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: _buildSheetLegend(cbt),
+          ),
+          Container(
+            height: QingMeiCupertinoMetrics.hairline,
+            color: cbt.border,
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: CupertinoAnswerSheetGrid(
+                items: items,
+                currentIndex: _currentIndex,
+                accentColor: cbt.accent,
+                textColor: cbt.text,
+                borderColor: cbt.border,
+                surfaceColor: cbt.background,
+                onSelect: (idx) => setState(() => _currentIndex = idx),
+              ),
+            ),
+          ),
+          Container(
+            height: QingMeiCupertinoMetrics.hairline,
+            color: cbt.border,
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _ShortcutHint(keys: '←/→', label: '切题', cbt: cbt),
+                    _ShortcutHint(keys: 'A-D', label: '选项', cbt: cbt),
+                    _ShortcutHint(keys: 'M', label: '标记', cbt: cbt),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  minimumSize: Size.zero,
+                  color: cbt.accent,
+                  borderRadius: BorderRadius.circular(
+                    QingMeiCupertinoMetrics.controlRadius,
+                  ),
+                  onPressed: _submitting ? null : _submitPaper,
+                  child: _submitting
+                      ? CupertinoActivityIndicator(
+                          color: _onAccent(cbt),
+                          radius: 8,
+                        )
+                      : Text(
+                          _report != null ? '查看成绩单' : '交卷并评分',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: _onAccent(cbt),
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSheetLegend(CbtThemePalette cbt) {
+    Widget dot(Color color, String label, {bool outlined = false}) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+              color: outlined ? CupertinoColors.transparent : color,
+              borderRadius: BorderRadius.circular(3),
+              border: outlined ? Border.all(color: color, width: 1) : null,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: cbt.mutedText,
+              decoration: TextDecoration.none,
+            ),
+          ),
+        ],
       );
     }
 
-    final isSubjective =
-        widget.isSubjective || q.kind.isSubjective || q.subQuestions.isNotEmpty;
-    if (isSubjective) {
-      return _buildSubjectiveWorkspace(q, cbt, fontScale);
+    return Wrap(
+      spacing: 12,
+      runSpacing: 6,
+      children: [
+        dot(cbt.accent, '当前'),
+        if (_report != null) ...[
+          dot(CupertinoColors.systemGreen, '答对'),
+          dot(CupertinoColors.systemRed, '答错'),
+        ] else ...[
+          dot(cbt.accentContainer, '已答'),
+          dot(cbt.border, '未答', outlined: true),
+        ],
+        dot(CupertinoColors.systemOrange, '标记'),
+      ],
+    );
+  }
+
+  Widget _buildQuestionWorkspace(
+    CbtThemePalette cbt,
+    double fontScale,
+    bool isPhone,
+  ) {
+    final q = _currentQuestion;
+    if (q == null) {
+      return CupertinoEmptyView(
+        icon: CupertinoIcons.doc_text,
+        title: '试卷暂无题目',
+        action: CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+          onPressed: _exitPage,
+          child: const Text('返回题库', style: TextStyle(fontSize: 14)),
+        ),
+      );
     }
-    return _buildObjectiveWorkspace(q, cbt, fontScale);
+
+    if (_isCurrentSubjective) {
+      return _buildSubjectiveWorkspace(q, cbt, fontScale, isPhone);
+    }
+    return _buildObjectiveWorkspace(q, cbt, fontScale, isPhone);
   }
 
   Widget _buildObjectiveWorkspace(
     QuestionItem q,
     CbtThemePalette cbt,
     double fontScale,
+    bool isPhone,
   ) {
-    final selectedKeys = (_answers[q.id] ?? '')
-        .split(',')
-        .where((e) => e.isNotEmpty)
-        .toSet();
-    final revealed = _revealedAnalysis[q.id] == true;
+    final selectedKeys = _parseOptionLetters(_answers[q.id]);
+    final correctKeys = _parseOptionLetters(q.correctAnswer);
+    final revealed = _revealedAnalysis[q.id] == true || _report != null;
     final marked = _markedIds.contains(q.id);
     final fav = _favoritedIds.contains(q.id);
+    final note = _notes[q.id]?.trim() ?? '';
+    final padH = isPhone ? 16.0 : 28.0;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+      padding: EdgeInsets.fromLTRB(padH, isPhone ? 14 : 22, padH, 32),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
+          constraints: const BoxConstraints(maxWidth: 780),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Stem Card
               Container(
-                padding: const EdgeInsets.all(18),
+                padding: EdgeInsets.all(isPhone ? 16 : 20),
                 decoration: BoxDecoration(
                   color: cbt.paper,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: cbt.border),
+                  borderRadius: BorderRadius.circular(
+                    QingMeiCupertinoMetrics.cardRadius,
+                  ),
+                  border: Border.all(
+                    color: cbt.border,
+                    width: QingMeiCupertinoMetrics.hairline,
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
+                        Text(
+                          '第 ${_currentIndex + 1} 题',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: cbt.accent,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
-                            vertical: 3,
+                            vertical: 2.5,
                           ),
                           decoration: BoxDecoration(
                             color: cbt.accentContainer,
@@ -913,7 +1835,7 @@ class _CupertinoCbtExercisePageState
                           child: Text(
                             q.kind.label,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               color: cbt.accent,
                               decoration: TextDecoration.none,
@@ -936,124 +1858,137 @@ class _CupertinoCbtExercisePageState
                           ),
                         ] else
                           const Spacer(),
-                        CupertinoButton(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          minimumSize: Size.zero,
-                          onPressed: () => _toggleMark(q),
-                          child: Icon(
-                            marked
-                                ? CupertinoIcons.flag_fill
-                                : CupertinoIcons.flag,
-                            size: 18,
-                            color: marked
-                                ? CupertinoColors.systemOrange
-                                : cbt.mutedText,
-                          ),
+                        _QuestionActionChip(
+                          icon: marked
+                              ? CupertinoIcons.flag_fill
+                              : CupertinoIcons.flag,
+                          label: isPhone ? null : '标记',
+                          active: marked,
+                          activeColor: CupertinoColors.systemOrange,
+                          cbt: cbt,
+                          onTap: () => _toggleMark(q),
                         ),
-                        CupertinoButton(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          minimumSize: Size.zero,
-                          onPressed: () => _toggleFavorite(q),
-                          child: Icon(
-                            fav
-                                ? CupertinoIcons.star_fill
-                                : CupertinoIcons.star,
-                            size: 18,
-                            color: fav
-                                ? CupertinoColors.systemOrange
-                                : cbt.mutedText,
-                          ),
+                        const SizedBox(width: 6),
+                        _QuestionActionChip(
+                          icon: fav
+                              ? CupertinoIcons.star_fill
+                              : CupertinoIcons.star,
+                          label: isPhone ? null : '收藏',
+                          active: fav,
+                          activeColor: CupertinoColors.systemOrange,
+                          cbt: cbt,
+                          onTap: () => _toggleFavorite(q),
                         ),
-                        CupertinoButton(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          minimumSize: Size.zero,
-                          onPressed: () => _editNote(q),
-                          child: Icon(
-                            CupertinoIcons.square_pencil,
-                            size: 18,
-                            color: _notes[q.id]?.isNotEmpty == true
-                                ? cbt.accent
-                                : cbt.mutedText,
-                          ),
+                        const SizedBox(width: 6),
+                        _QuestionActionChip(
+                          icon: CupertinoIcons.square_pencil,
+                          label: isPhone ? null : '笔记',
+                          active: note.isNotEmpty,
+                          activeColor: cbt.accent,
+                          cbt: cbt,
+                          onTap: () => _editNote(q),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Container(
+                        height: QingMeiCupertinoMetrics.hairline,
+                        color: cbt.border.withValues(alpha: 0.7),
+                      ),
+                    ),
                     CupertinoRichHtmlView(
                       html: q.stemHtml,
                       fontSize: 15.5 * fontScale,
+                      lineHeight: 1.7,
                       textColor: cbt.text,
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
-              for (final opt in q.options) ...[
+              // Options
+              for (int i = 0; i < q.options.length; i++) ...[
                 _buildOptionTile(
                   q: q,
-                  opt: opt,
-                  selected: selectedKeys.contains(opt.key),
+                  opt: q.options[i],
+                  optKey: _resolvedOptionKey(q.options[i], i),
+                  selected: selectedKeys
+                      .contains(_resolvedOptionKey(q.options[i], i)),
+                  revealed: revealed,
+                  isCorrectOption: correctKeys
+                      .contains(_resolvedOptionKey(q.options[i], i)),
                   cbt: cbt,
                   fontScale: fontScale,
                 ),
                 const SizedBox(height: 9),
               ],
               const SizedBox(height: 6),
+              // Actions row
               Row(
                 children: [
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    minimumSize: Size.zero,
-                    color: cbt.accentContainer,
-                    borderRadius: BorderRadius.circular(10),
-                    onPressed: () => setState(
-                      () => _revealedAnalysis[q.id] = !revealed,
-                    ),
-                    child: Text(
-                      revealed ? '隐藏解析' : '查看解析',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: cbt.accent,
+                  if (_report == null)
+                    CupertinoButton(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 8,
+                      ),
+                      minimumSize: Size.zero,
+                      color: revealed ? cbt.accentContainer : cbt.paper,
+                      borderRadius: BorderRadius.circular(
+                        QingMeiCupertinoMetrics.controlRadius,
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _revealedAnalysis[q.id] = !revealed);
+                      },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            revealed
+                                ? CupertinoIcons.eye_slash
+                                : CupertinoIcons.lightbulb,
+                            size: 15,
+                            color: cbt.accent,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            revealed ? '隐藏解析' : '查看解析',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: cbt.accent,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
+                  if (q.kind.isMulti) ...[
+                    const SizedBox(width: 10),
+                    Text(
+                      '多选 / 不定项，点击选项可多选或取消',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cbt.mutedText,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ],
                 ],
               ),
-              if (revealed) ...[
+              if (note.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: cbt.paper,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: cbt.border),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '参考答案：${q.correctAnswer ?? '--'}',
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: cbt.accent,
-                          decoration: TextDecoration.none,
-                        ),
-                      ),
-                      if (q.analysisHtml?.isNotEmpty == true) ...[
-                        const SizedBox(height: 10),
-                        CupertinoRichHtmlView(
-                          html: q.analysisHtml!,
-                          fontSize: 14 * fontScale,
-                          textColor: cbt.text,
-                        ),
-                      ],
-                    ],
-                  ),
+                _buildInlineNoteCard(q, note, cbt),
+              ],
+              if (revealed) ...[
+                const SizedBox(height: 14),
+                _buildAnalysisCard(
+                  q: q,
+                  selectedKeys: selectedKeys,
+                  correctKeys: correctKeys,
+                  cbt: cbt,
+                  fontScale: fontScale,
                 ),
               ],
             ],
@@ -1066,22 +2001,64 @@ class _CupertinoCbtExercisePageState
   Widget _buildOptionTile({
     required QuestionItem q,
     required QuestionOption opt,
+    required String optKey,
     required bool selected,
+    required bool revealed,
+    required bool isCorrectOption,
     required CbtThemePalette cbt,
     required double fontScale,
   }) {
+    final success = CupertinoColors.systemGreen;
+    final destructive = CupertinoColors.systemRed;
+
+    Color tileBg = cbt.paper;
+    Color borderClr = cbt.border;
+    double borderWidth = QingMeiCupertinoMetrics.hairline;
+    Color badgeBg = CupertinoColors.transparent;
+    Color badgeBorder = cbt.mutedText.withValues(alpha: 0.65);
+    Color badgeText = cbt.text;
+    IconData? statusIcon;
+    Color? statusColor;
+
+    if (revealed && isCorrectOption) {
+      tileBg = success.withValues(alpha: cbt.isDark ? 0.16 : 0.09);
+      borderClr = success.withValues(alpha: 0.8);
+      borderWidth = 1.4;
+      badgeBg = success;
+      badgeBorder = success;
+      badgeText = CupertinoColors.white;
+      statusIcon = CupertinoIcons.checkmark_circle_fill;
+      statusColor = success;
+    } else if (revealed && selected && !isCorrectOption) {
+      tileBg = destructive.withValues(alpha: cbt.isDark ? 0.18 : 0.09);
+      borderClr = destructive.withValues(alpha: 0.8);
+      borderWidth = 1.4;
+      badgeBg = destructive;
+      badgeBorder = destructive;
+      badgeText = CupertinoColors.white;
+      statusIcon = CupertinoIcons.xmark_circle_fill;
+      statusColor = destructive;
+    } else if (selected) {
+      tileBg = cbt.accentContainer.withValues(alpha: cbt.isDark ? 0.55 : 0.65);
+      borderClr = cbt.accent;
+      borderWidth = 1.5;
+      badgeBg = cbt.accent;
+      badgeBorder = cbt.accent;
+      badgeText = _onAccent(cbt);
+    }
+
     return GestureDetector(
-      onTap: () => _selectOption(q, opt.key),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _selectOption(q, optKey),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 120),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
         decoration: BoxDecoration(
-          color: selected ? cbt.accentContainer : cbt.paper,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: selected ? cbt.accent : cbt.border,
-            width: selected ? 1.5 : 0.9,
+          color: tileBg,
+          borderRadius: BorderRadius.circular(
+            QingMeiCupertinoMetrics.cardRadius,
           ),
+          border: Border.all(color: borderClr, width: borderWidth),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1089,21 +2066,21 @@ class _CupertinoCbtExercisePageState
             Container(
               width: 26,
               height: 26,
+              margin: const EdgeInsets.only(top: 1),
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: selected ? cbt.accent : CupertinoColors.transparent,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: selected ? cbt.accent : cbt.mutedText,
-                  width: 1.2,
-                ),
+                color: badgeBg,
+                shape: q.kind.isMulti ? BoxShape.rectangle : BoxShape.circle,
+                borderRadius:
+                    q.kind.isMulti ? BorderRadius.circular(7) : null,
+                border: Border.all(color: badgeBorder, width: 1.2),
               ),
               child: Text(
-                opt.key,
+                optKey,
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: selected ? CupertinoColors.white : cbt.text,
+                  color: badgeText,
                   decoration: TextDecoration.none,
                 ),
               ),
@@ -1113,11 +2090,233 @@ class _CupertinoCbtExercisePageState
               child: CupertinoRichHtmlView(
                 html: opt.contentHtml,
                 fontSize: 14.5 * fontScale,
+                lineHeight: 1.62,
                 textColor: cbt.text,
               ),
             ),
+            if (statusIcon != null) ...[
+              const SizedBox(width: 10),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(statusIcon, size: 19, color: statusColor),
+              ),
+            ],
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildInlineNoteCard(
+    QuestionItem q,
+    String note,
+    CbtThemePalette cbt,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: cbt.paper,
+        borderRadius: BorderRadius.circular(QingMeiCupertinoMetrics.cardRadius),
+        border: Border.all(
+          color: cbt.border,
+          width: QingMeiCupertinoMetrics.hairline,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                CupertinoIcons.square_pencil,
+                size: 15,
+                color: cbt.accent,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '我的笔记',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: cbt.text,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+              const Spacer(),
+              CupertinoButton(
+                padding: EdgeInsets.zero,
+                minimumSize: Size.zero,
+                onPressed: () => _editNote(q),
+                child: Text(
+                  '编辑',
+                  style: TextStyle(fontSize: 12.5, color: cbt.accent),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            note,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.55,
+              color: cbt.text,
+              decoration: TextDecoration.none,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAnalysisCard({
+    required QuestionItem q,
+    required Set<String> selectedKeys,
+    required Set<String> correctKeys,
+    required CbtThemePalette cbt,
+    required double fontScale,
+  }) {
+    final userStr = selectedKeys.isEmpty
+        ? '未作答'
+        : (selectedKeys.toList()..sort()).join();
+    final correctStr = correctKeys.isEmpty
+        ? (q.correctAnswer ?? '--')
+        : (correctKeys.toList()..sort()).join();
+    final isRight = selectedKeys.isNotEmpty &&
+        correctKeys.isNotEmpty &&
+        selectedKeys.length == correctKeys.length &&
+        selectedKeys.containsAll(correctKeys);
+
+    final statusColor = selectedKeys.isEmpty
+        ? cbt.mutedText
+        : (isRight ? CupertinoColors.systemGreen : CupertinoColors.systemRed);
+    final statusLabel = selectedKeys.isEmpty
+        ? '未作答'
+        : (isRight ? '回答正确' : '回答有误');
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cbt.paper,
+        borderRadius: BorderRadius.circular(QingMeiCupertinoMetrics.cardRadius),
+        border: Border.all(
+          color: cbt.border,
+          width: QingMeiCupertinoMetrics.hairline,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: cbt.background,
+              borderRadius: BorderRadius.circular(
+                QingMeiCupertinoMetrics.controlRadius,
+              ),
+            ),
+            child: Wrap(
+              spacing: 14,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '参考答案 ',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: cbt.mutedText,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                    Text(
+                      correctStr,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: CupertinoColors.systemGreen,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '你的答案 ',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: cbt.mutedText,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                    Text(
+                      userStr,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: statusColor,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ],
+                ),
+                CupertinoPillBadge(label: statusLabel, color: statusColor),
+                if (q.globalAccuracy != null)
+                  Text(
+                    '全站正确率 ${q.globalAccuracy!.toStringAsFixed(0)}%',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: cbt.mutedText,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                if (q.mostWrongOption?.isNotEmpty == true)
+                  Text(
+                    '易错项 ${q.mostWrongOption}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: cbt.mutedText,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (q.knowledgePoints.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final kp in q.knowledgePoints)
+                  CupertinoPillBadge(label: kp, color: cbt.accent),
+              ],
+            ),
+          ],
+          if (q.analysisHtml?.isNotEmpty == true) ...[
+            const SizedBox(height: 12),
+            Text(
+              '试题解析',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: cbt.mutedText,
+                decoration: TextDecoration.none,
+              ),
+            ),
+            const SizedBox(height: 6),
+            CupertinoRichHtmlView(
+              html: q.analysisHtml!,
+              fontSize: 14 * fontScale,
+              lineHeight: 1.68,
+              textColor: cbt.text,
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1126,53 +2325,95 @@ class _CupertinoCbtExercisePageState
     QuestionItem q,
     CbtThemePalette cbt,
     double fontScale,
+    bool isPhone,
   ) {
     final width = MediaQuery.sizeOf(context).width;
     final isWide = QingMeiBreakpoints.supportsMasterDetail(width);
+    final pad = isPhone ? 14.0 : 18.0;
 
-    final materialPane = SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: cbt.paper,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: cbt.border),
+    final materialPane = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (isWide)
+          _buildPaneHeader(
+            icon: CupertinoIcons.doc_text,
+            title: '案情材料',
+            cbt: cbt,
+          ),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.all(pad),
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: cbt.paper,
+                borderRadius: BorderRadius.circular(
+                  QingMeiCupertinoMetrics.cardRadius,
+                ),
+                border: Border.all(
+                  color: cbt.border,
+                  width: QingMeiCupertinoMetrics.hairline,
+                ),
+              ),
+              child: CupertinoHighlightableCaseText(
+                html: (q.materialHtml?.isNotEmpty == true)
+                    ? q.materialHtml!
+                    : q.stemHtml,
+                fontSize: 15 * fontScale,
+                textColor: cbt.text,
+                mutedColor: cbt.mutedText,
+                highlightColor: cbt.highlightYellow,
+              ),
+            ),
+          ),
         ),
-        child: CupertinoHighlightableCaseText(
-          html: (q.materialHtml?.isNotEmpty == true)
-              ? q.materialHtml!
-              : q.stemHtml,
-          fontSize: 15 * fontScale,
-          textColor: cbt.text,
-          mutedColor: cbt.mutedText,
-          highlightColor: cbt.highlightYellow,
-        ),
-      ),
+      ],
     );
 
     final subs = q.subQuestions.isNotEmpty
         ? q.subQuestions
         : [SubQuestionItem(id: 'main', index: 1, promptHtml: q.stemHtml)];
 
-    final answerPane = SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final sub in subs) ...[
-            _buildSubQuestionCard(q, sub, cbt, fontScale),
-            const SizedBox(height: 14),
-          ],
-        ],
-      ),
+    final answerPane = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (isWide)
+          _buildPaneHeader(
+            icon: CupertinoIcons.pencil,
+            title: '作答与 AI 批改（共 ${subs.length} 问）',
+            cbt: cbt,
+          ),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.all(pad),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (int i = 0; i < subs.length; i++) ...[
+                  _buildSubQuestionCard(
+                    q,
+                    subs[i],
+                    i + 1,
+                    cbt,
+                    fontScale,
+                  ),
+                  const SizedBox(height: 14),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
     );
 
     if (isWide) {
       return Row(
         children: [
           Expanded(flex: 5, child: materialPane),
-          Container(width: 1, color: cbt.border),
+          Container(
+            width: QingMeiCupertinoMetrics.hairline,
+            color: cbt.border,
+          ),
           Expanded(flex: 5, child: answerPane),
         ],
       );
@@ -1180,8 +2421,17 @@ class _CupertinoCbtExercisePageState
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+          decoration: BoxDecoration(
+            color: _barSurface(cbt),
+            border: Border(
+              bottom: BorderSide(
+                color: cbt.border,
+                width: QingMeiCupertinoMetrics.hairline,
+              ),
+            ),
+          ),
           child: CupertinoSlidingSegmentedControl<int>(
             groupValue: _phoneSubTab,
             children: const {
@@ -1195,7 +2445,10 @@ class _CupertinoCbtExercisePageState
               ),
             },
             onValueChanged: (v) {
-              if (v != null) setState(() => _phoneSubTab = v);
+              if (v != null) {
+                HapticFeedback.selectionClick();
+                setState(() => _phoneSubTab = v);
+              }
             },
           ),
         ),
@@ -1204,9 +2457,44 @@ class _CupertinoCbtExercisePageState
     );
   }
 
+  Widget _buildPaneHeader({
+    required IconData icon,
+    required String title,
+    required CbtThemePalette cbt,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+      decoration: BoxDecoration(
+        color: _barSurface(cbt),
+        border: Border(
+          bottom: BorderSide(
+            color: cbt.border,
+            width: QingMeiCupertinoMetrics.hairline,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: cbt.accent),
+          const SizedBox(width: 7),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: cbt.text,
+              decoration: TextDecoration.none,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSubQuestionCard(
     QuestionItem q,
     SubQuestionItem sub,
+    int orderIndex,
     CbtThemePalette cbt,
     double fontScale,
   ) {
@@ -1214,62 +2502,113 @@ class _CupertinoCbtExercisePageState
     final ctrl = _controllerForSub(q.id, sub.id);
     final scoring = _scoringKeys.contains(key);
     final score = _aiScores[key];
+    final canUndo = (_undoStacks[key]?.length ?? 0) > 1;
+    final canRedo = _redoStacks[key]?.isNotEmpty ?? false;
 
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: cbt.paper,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: cbt.border),
+        borderRadius: BorderRadius.circular(QingMeiCupertinoMetrics.cardRadius),
+        border: Border.all(
+          color: cbt.border,
+          width: QingMeiCupertinoMetrics.hairline,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            children: [
+              CupertinoPillBadge(
+                label: '第 ${sub.index > 0 ? sub.index : orderIndex} 问',
+                color: cbt.accent,
+              ),
+              if (sub.maxScore != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '${sub.maxScore!.toStringAsFixed(0)} 分',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cbt.mutedText,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+              ],
+              const Spacer(),
+              Text(
+                '${ctrl.text.length} 字',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: cbt.mutedText,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           CupertinoRichHtmlView(
             html: sub.promptHtml,
             fontSize: 14.5 * fontScale,
+            lineHeight: 1.65,
             textColor: cbt.text,
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
             children: [
               CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
                 minimumSize: Size.zero,
-                onPressed: () => _undoSub(key, ctrl),
+                onPressed: canUndo ? () => _undoSub(q.id, sub.id, ctrl) : null,
                 child: Icon(
                   CupertinoIcons.arrow_uturn_left,
                   size: 16,
-                  color: cbt.mutedText,
+                  color: canUndo
+                      ? cbt.text.withValues(alpha: 0.78)
+                      : cbt.mutedText.withValues(alpha: 0.4),
                 ),
               ),
               CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
                 minimumSize: Size.zero,
-                onPressed: () => _redoSub(key, ctrl),
+                onPressed: canRedo ? () => _redoSub(q.id, sub.id, ctrl) : null,
                 child: Icon(
                   CupertinoIcons.arrow_uturn_right,
                   size: 16,
-                  color: cbt.mutedText,
+                  color: canRedo
+                      ? cbt.text.withValues(alpha: 0.78)
+                      : cbt.mutedText.withValues(alpha: 0.4),
                 ),
               ),
               const Spacer(),
               CupertinoButton(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                 minimumSize: Size.zero,
                 color: cbt.accentContainer,
                 borderRadius: BorderRadius.circular(8),
                 onPressed: scoring ? null : () => _runAiScore(q, sub),
                 child: scoring
                     ? const CupertinoActivityIndicator(radius: 7)
-                    : Text(
-                        'AI 批改',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: cbt.accent,
-                        ),
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.sparkles,
+                            size: 14,
+                            color: cbt.accent,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'AI 批改',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: cbt.accent,
+                            ),
+                          ),
+                        ],
                       ),
               ),
             ],
@@ -1278,49 +2617,111 @@ class _CupertinoCbtExercisePageState
           CupertinoTextField(
             controller: ctrl,
             minLines: 5,
-            maxLines: 10,
-            placeholder: '在此输入你的法律分析与结论...',
+            maxLines: 12,
+            placeholder: '在此输入你的法律分析、法条依据与结论...',
+            placeholderStyle: TextStyle(
+              fontSize: 14 * fontScale,
+              color: cbt.mutedText.withValues(alpha: 0.75),
+            ),
             style: TextStyle(
               fontSize: 14 * fontScale,
+              height: 1.6,
               color: cbt.text,
             ),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: cbt.background,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: cbt.border),
+              borderRadius: BorderRadius.circular(
+                QingMeiCupertinoMetrics.controlRadius,
+              ),
+              border: Border.all(
+                color: cbt.border,
+                width: QingMeiCupertinoMetrics.hairline,
+              ),
             ),
           ),
           if (score != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(13),
               decoration: BoxDecoration(
-                color: cbt.accentContainer.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(10),
+                color: cbt.accentContainer.withValues(
+                  alpha: cbt.isDark ? 0.35 : 0.5,
+                ),
+                borderRadius: BorderRadius.circular(
+                  QingMeiCupertinoMetrics.controlRadius,
+                ),
+                border: Border.all(
+                  color: cbt.accent.withValues(alpha: 0.3),
+                  width: QingMeiCupertinoMetrics.hairline,
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'AI 评分：${score.earnedScore.toStringAsFixed(1)} / ${score.maxScore.toStringAsFixed(1)}',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: cbt.accent,
-                      decoration: TextDecoration.none,
-                    ),
+                  Row(
+                    children: [
+                      Icon(
+                        CupertinoIcons.sparkles,
+                        size: 15,
+                        color: cbt.accent,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'AI 评分：${score.earnedScore.toStringAsFixed(1)} / ${score.maxScore.toStringAsFixed(1)}',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: cbt.accent,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ],
                   ),
                   if (score.overallComment.isNotEmpty) ...[
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 6),
                     Text(
                       score.overallComment,
                       style: TextStyle(
                         fontSize: 13,
+                        height: 1.55,
                         color: cbt.text,
                         decoration: TextDecoration.none,
                       ),
                     ),
+                  ],
+                  if (score.points.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final pt in score.points)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              pt.hit
+                                  ? CupertinoIcons.checkmark_circle_fill
+                                  : CupertinoIcons.xmark_circle_fill,
+                              size: 15,
+                              color: pt.hit
+                                  ? CupertinoColors.systemGreen
+                                  : CupertinoColors.systemRed,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '${pt.point}（${pt.earnedScore.toStringAsFixed(1)}/${pt.maxScore.toStringAsFixed(1)}）',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: cbt.text,
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ],
               ),
@@ -1331,153 +2732,664 @@ class _CupertinoCbtExercisePageState
     );
   }
 
-  Widget _buildBottomNavBar(CbtThemePalette cbt) {
-    final total = _paper?.questions.length ?? 0;
+  Widget _buildBottomNavBar({
+    required CbtThemePalette cbt,
+    required bool isPhone,
+    required bool showSheetTrigger,
+  }) {
+    final paper = _paper;
+    final total = paper?.questions.length ?? 0;
+    final answered = paper != null ? _countAnswered(paper) : 0;
     final hasPrev = _currentIndex > 0;
     final hasNext = _currentIndex < total - 1;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: cbt.paper,
-        border: Border(top: BorderSide(color: cbt.border)),
+        color: _barSurface(cbt),
+        border: Border(
+          top: BorderSide(
+            color: cbt.border,
+            width: QingMeiCupertinoMetrics.hairline,
+          ),
+        ),
       ),
       child: SafeArea(
         top: false,
-        child: Row(
-          children: [
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              minimumSize: Size.zero,
-              color: hasPrev ? cbt.accentContainer : cbt.background,
-              borderRadius: BorderRadius.circular(10),
-              onPressed:
-                  hasPrev ? () => setState(() => _currentIndex -= 1) : null,
-              child: Text(
-                '上一题',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: hasPrev ? cbt.accent : cbt.mutedText,
-                ),
-              ),
-            ),
-            const Spacer(),
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              minimumSize: Size.zero,
-              color: cbt.accent,
-              borderRadius: BorderRadius.circular(10),
-              onPressed: _submitting ? null : _submitPaper,
-              child: _submitting
-                  ? const CupertinoActivityIndicator(
-                      color: CupertinoColors.white,
-                      radius: 8,
-                    )
-                  : const Text(
-                      '交卷',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: CupertinoColors.white,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: isPhone ? 12 : 24,
+            vertical: 9,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 860),
+              child: Row(
+                children: [
+                  CupertinoButton(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isPhone ? 12 : 14,
+                      vertical: 8,
+                    ),
+                    minimumSize: Size.zero,
+                    color: hasPrev ? cbt.accentContainer : cbt.background,
+                    borderRadius: BorderRadius.circular(
+                      QingMeiCupertinoMetrics.controlRadius,
+                    ),
+                    onPressed: hasPrev
+                        ? () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _currentIndex -= 1);
+                          }
+                        : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          CupertinoIcons.chevron_left,
+                          size: 15,
+                          color: hasPrev ? cbt.accent : cbt.mutedText,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '上一题',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: hasPrev ? cbt.accent : cbt.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  if (showSheetTrigger && !isPhone) ...[
+                    CupertinoButton(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 8,
+                      ),
+                      minimumSize: Size.zero,
+                      color: cbt.background,
+                      borderRadius: BorderRadius.circular(
+                        QingMeiCupertinoMetrics.controlRadius,
+                      ),
+                      onPressed: () => _openAnswerSheet(cbt),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.square_grid_2x2,
+                            size: 14.5,
+                            color: cbt.text,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '已答 $answered/$total',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: cbt.text,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-            ),
-            const Spacer(),
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              minimumSize: Size.zero,
-              color: hasNext ? cbt.accentContainer : cbt.background,
-              borderRadius: BorderRadius.circular(10),
-              onPressed:
-                  hasNext ? () => setState(() => _currentIndex += 1) : null,
-              child: Text(
-                '下一题',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: hasNext ? cbt.accent : cbt.mutedText,
-                ),
+                    const SizedBox(width: 8),
+                  ],
+                  CupertinoButton(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isPhone ? 18 : 20,
+                      vertical: 8,
+                    ),
+                    minimumSize: Size.zero,
+                    color: cbt.accent,
+                    borderRadius: BorderRadius.circular(
+                      QingMeiCupertinoMetrics.controlRadius,
+                    ),
+                    onPressed: _submitting ? null : _submitPaper,
+                    child: _submitting
+                        ? CupertinoActivityIndicator(
+                            color: _onAccent(cbt),
+                            radius: 8,
+                          )
+                        : Text(
+                            _report != null ? '查看成绩单' : '交卷',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: _onAccent(cbt),
+                            ),
+                          ),
+                  ),
+                  const Spacer(),
+                  CupertinoButton(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isPhone ? 12 : 14,
+                      vertical: 8,
+                    ),
+                    minimumSize: Size.zero,
+                    color: hasNext ? cbt.accentContainer : cbt.background,
+                    borderRadius: BorderRadius.circular(
+                      QingMeiCupertinoMetrics.controlRadius,
+                    ),
+                    onPressed: hasNext
+                        ? () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _currentIndex += 1);
+                          }
+                        : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '下一题',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: hasNext ? cbt.accent : cbt.mutedText,
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        Icon(
+                          CupertinoIcons.chevron_right,
+                          size: 15,
+                          color: hasNext ? cbt.accent : cbt.mutedText,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildReportView(PracticeReport report, CbtThemePalette cbt) {
+  Widget _buildReportView(
+    PracticeReport report,
+    CbtThemePalette cbt,
+    bool isPhone,
+  ) {
+    final paper = _paper;
+    final hasQuestions = paper != null && paper.questions.isNotEmpty;
+    final headline = report.score != null
+        ? '${report.score!.toStringAsFixed(1)} 分'
+        : '${report.accuracy.toStringAsFixed(1)}%';
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.symmetric(
+        horizontal: isPhone ? 16 : 28,
+        vertical: isPhone ? 18 : 28,
+      ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: Container(
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              color: cbt.paper,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: cbt.border),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  CupertinoIcons.checkmark_seal_fill,
-                  size: 46,
-                  color: cbt.accent,
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  '练习完成',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    color: cbt.text,
-                    decoration: TextDecoration.none,
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Summary Hero Card
+              Container(
+                padding: EdgeInsets.all(isPhone ? 20 : 26),
+                decoration: BoxDecoration(
+                  color: cbt.paper,
+                  borderRadius: BorderRadius.circular(
+                    QingMeiCupertinoMetrics.sheetRadius,
+                  ),
+                  border: Border.all(
+                    color: cbt.border,
+                    width: QingMeiCupertinoMetrics.hairline,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  '正确率 ${report.accuracy.toStringAsFixed(1)}% · 用时 ${formatDurationSecs(report.elapsedSecs)}',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: cbt.mutedText,
-                    decoration: TextDecoration.none,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                child: Column(
                   children: [
-                    _ReportStat('总题数', '${report.totalCount}', cbt.text, cbt),
-                    _ReportStat(
-                      '答对',
-                      '${report.correctCount}',
-                      CupertinoColors.systemGreen,
-                      cbt,
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        color: cbt.accentContainer,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(
+                        CupertinoIcons.checkmark_seal_fill,
+                        size: 28,
+                        color: cbt.accent,
+                      ),
                     ),
-                    _ReportStat(
-                      '答错',
-                      '${report.wrongCount}',
-                      CupertinoColors.systemRed,
-                      cbt,
+                    const SizedBox(height: 12),
+                    Text(
+                      headline,
+                      style: TextStyle(
+                        fontSize: 34,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.6,
+                        color: cbt.accent,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      report.title.isNotEmpty
+                          ? report.title
+                          : (_paper?.title.isNotEmpty == true
+                              ? _paper!.title
+                              : (widget.title ?? '练习成绩报告')),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: cbt.text,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '正确率 ${report.accuracy.toStringAsFixed(1)}% · 用时 ${formatDurationSecs(report.elapsedSecs)}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: cbt.mutedText,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final cols = constraints.maxWidth >= 420 ? 4 : 2;
+                        const gap = 10.0;
+                        final w = (constraints.maxWidth - gap * (cols - 1)) /
+                            cols;
+                        final stats = [
+                          ('总题数', '${report.totalCount}', cbt.text),
+                          ('已作答', '${report.answeredCount}', cbt.accent),
+                          (
+                            '答对',
+                            '${report.correctCount}',
+                            CupertinoColors.systemGreen,
+                          ),
+                          (
+                            '答错',
+                            '${report.wrongCount}',
+                            CupertinoColors.systemRed,
+                          ),
+                        ];
+                        return Wrap(
+                          spacing: gap,
+                          runSpacing: gap,
+                          children: [
+                            for (final s in stats)
+                              SizedBox(
+                                width: w,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                    horizontal: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: cbt.background,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: cbt.border,
+                                      width: QingMeiCupertinoMetrics.hairline,
+                                    ),
+                                  ),
+                                  child: _ReportStat(s.$1, s.$2, s.$3, cbt),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        if (hasQuestions) ...[
+                          Expanded(
+                            child: CupertinoButton(
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              minimumSize: Size.zero,
+                              color: cbt.accentContainer,
+                              borderRadius: BorderRadius.circular(
+                                QingMeiCupertinoMetrics.controlRadius,
+                              ),
+                              onPressed: () =>
+                                  setState(() => _showingReport = false),
+                              child: Text(
+                                '查看题目解析',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: cbt.accent,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          child: CupertinoButton(
+                            padding: const EdgeInsets.symmetric(vertical: 11),
+                            minimumSize: Size.zero,
+                            color: cbt.accent,
+                            borderRadius: BorderRadius.circular(
+                              QingMeiCupertinoMetrics.controlRadius,
+                            ),
+                            onPressed: _exitPage,
+                            child: Text(
+                              '返回题库',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: _onAccent(cbt),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 22),
-                CupertinoButton.filled(
-                  onPressed: () {
-                    if (context.canPop()) {
-                      context.pop();
-                    } else {
-                      context.go('/question-bank');
-                    }
-                  },
-                  child: const Text('返回题库'),
+              ),
+              if (hasQuestions) ...[
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: cbt.paper,
+                    borderRadius: BorderRadius.circular(
+                      QingMeiCupertinoMetrics.cardRadius,
+                    ),
+                    border: Border.all(
+                      color: cbt.border,
+                      width: QingMeiCupertinoMetrics.hairline,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            '答题详情',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: cbt.text,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                          const Spacer(),
+                          _buildSheetLegend(cbt),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      CupertinoAnswerSheetGrid(
+                        items: _buildSheetItems(paper),
+                        currentIndex: -1,
+                        accentColor: cbt.accent,
+                        textColor: cbt.text,
+                        borderColor: cbt.border,
+                        surfaceColor: cbt.background,
+                        onSelect: (idx) {
+                          setState(() {
+                            _currentIndex = idx;
+                            _showingReport = false;
+                          });
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuestionActionChip extends StatelessWidget {
+  const _QuestionActionChip({
+    required this.icon,
+    required this.active,
+    required this.activeColor,
+    required this.cbt,
+    required this.onTap,
+    this.label,
+  });
+
+  final IconData icon;
+  final String? label;
+  final bool active;
+  final Color activeColor;
+  final CbtThemePalette cbt;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = active ? activeColor : cbt.mutedText;
+    final bg = active
+        ? activeColor.withValues(alpha: cbt.isDark ? 0.22 : 0.12)
+        : cbt.background;
+
+    return CupertinoButton(
+      padding: EdgeInsets.zero,
+      minimumSize: Size.zero,
+      onPressed: onTap,
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: label != null ? 9 : 7,
+          vertical: 5,
+        ),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? activeColor.withValues(alpha: 0.4) : cbt.border,
+            width: QingMeiCupertinoMetrics.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: fg),
+            if (label != null) ...[
+              const SizedBox(width: 4),
+              Text(
+                label!,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: fg,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ShortcutHint extends StatelessWidget {
+  const _ShortcutHint({
+    required this.keys,
+    required this.label,
+    required this.cbt,
+  });
+
+  final String keys;
+  final String label;
+  final CbtThemePalette cbt;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: cbt.background,
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(
+              color: cbt.border,
+              width: QingMeiCupertinoMetrics.hairline,
             ),
           ),
+          child: Text(
+            keys,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: cbt.mutedText,
+              decoration: TextDecoration.none,
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            color: cbt.mutedText,
+            decoration: TextDecoration.none,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CbtThemePreviewTile extends StatelessWidget {
+  const _CbtThemePreviewTile({
+    required this.palette,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final CbtThemePalette palette;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.qmCupertino;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 130),
+        padding: const EdgeInsets.all(9),
+        decoration: BoxDecoration(
+          color: palette.background,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: selected ? p.accent : palette.border,
+            width: selected ? 1.8 : QingMeiCupertinoMetrics.hairline,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              height: 15,
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              decoration: BoxDecoration(
+                color: palette.paper,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: palette.border,
+                  width: QingMeiCupertinoMetrics.hairline,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 18,
+                    height: 3.5,
+                    decoration: BoxDecoration(
+                      color: palette.accent,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (selected)
+                    Icon(
+                      CupertinoIcons.checkmark_circle_fill,
+                      size: 11,
+                      color: palette.accent,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 5),
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: palette.paper,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(
+                  color: palette.border,
+                  width: QingMeiCupertinoMetrics.hairline,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    height: 3.5,
+                    width: 52,
+                    decoration: BoxDecoration(
+                      color: palette.text.withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Container(
+                        height: 4.5,
+                        width: 24,
+                        decoration: BoxDecoration(
+                          color: palette.highlightYellow,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Container(
+                        height: 4.5,
+                        width: 18,
+                        decoration: BoxDecoration(
+                          color: palette.accentContainer,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              palette.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: palette.text,
+                decoration: TextDecoration.none,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1498,7 +3410,7 @@ class _ReportStat extends StatelessWidget {
         Text(
           value,
           style: TextStyle(
-            fontSize: 24,
+            fontSize: 22,
             fontWeight: FontWeight.w700,
             color: valueColor,
             fontFeatures: const [FontFeature.tabularFigures()],
@@ -1509,7 +3421,7 @@ class _ReportStat extends StatelessWidget {
         Text(
           label,
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: 12,
             color: cbt.mutedText,
             decoration: TextDecoration.none,
           ),
