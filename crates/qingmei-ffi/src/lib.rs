@@ -326,7 +326,10 @@ mod tests {
         let init_raw = unsafe { take_and_free(qingmei_ffi_init(dir_c.as_ptr())) };
         let init_val: Value = serde_json::from_str(&init_raw).unwrap();
         assert_eq!(init_val["ok"], true);
-        assert_eq!(init_val["data"]["methodCount"], 86);
+        assert_eq!(
+            init_val["data"]["methodCount"],
+            qingmei_service::SUPPORTED_METHODS.len()
+        );
 
         let method_get = CString::new("prefs_get").unwrap();
         let empty = CString::new("{}").unwrap();

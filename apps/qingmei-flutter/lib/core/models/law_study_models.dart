@@ -124,9 +124,36 @@ class ReciteGraspStats {
       );
 }
 
+class ReciteSubjectOption {
+  const ReciteSubjectOption({
+    required this.id,
+    required this.name,
+    this.totalCards = 0,
+    this.graspedCount = 0,
+    this.importantCount = 0,
+  });
+
+  final String id;
+  final String name;
+  final int totalCards;
+  final int graspedCount;
+  final int importantCount;
+
+  factory ReciteSubjectOption.fromJson(Map<String, dynamic> json) =>
+      ReciteSubjectOption(
+        id: (json['subjectId'] ?? json['id'] ?? '').toString(),
+        name: (json['subjectName'] ?? json['name'] ?? '').toString(),
+        totalCards: (json['totalCards'] as num?)?.toInt() ?? 0,
+        graspedCount: (json['graspedCount'] as num?)?.toInt() ?? 0,
+        importantCount: (json['importantCount'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class ReciteCardItem {
   const ReciteCardItem({
     required this.id,
+    this.answerId,
+    this.businessType,
     required this.subjectId,
     required this.subjectName,
     this.chapterName,
@@ -140,6 +167,8 @@ class ReciteCardItem {
   });
 
   final String id;
+  final String? answerId;
+  final BusinessType? businessType;
   final String subjectId;
   final String subjectName;
   final String? chapterName;
@@ -153,6 +182,10 @@ class ReciteCardItem {
 
   factory ReciteCardItem.fromJson(Map<String, dynamic> json) => ReciteCardItem(
         id: json['id']?.toString() ?? '',
+        answerId: json['answerId']?.toString(),
+        businessType: json['businessType'] != null
+            ? BusinessType.fromJson(json['businessType'])
+            : null,
         subjectId: json['subjectId']?.toString() ?? '',
         subjectName: json['subjectName']?.toString() ?? '',
         chapterName: json['chapterName'] as String?,
@@ -173,6 +206,8 @@ class ReciteCardItem {
   }) =>
       ReciteCardItem(
         id: id,
+        answerId: answerId,
+        businessType: businessType,
         subjectId: subjectId,
         subjectName: subjectName,
         chapterName: chapterName,
@@ -238,8 +273,11 @@ class TodayTaskItem {
     required this.id,
     required this.title,
     this.courseId,
+    this.skuId,
     this.courseTitle,
     this.lessonId,
+    this.paperId,
+    this.practiceAnswerId,
     this.taskType,
     this.status = ScheduleStatus.unlearned,
     this.scheduledTime,
@@ -249,8 +287,11 @@ class TodayTaskItem {
   final String id;
   final String title;
   final String? courseId;
+  final String? skuId;
   final String? courseTitle;
   final String? lessonId;
+  final String? paperId;
+  final String? practiceAnswerId;
   final String? taskType;
   final ScheduleStatus status;
   final String? scheduledTime;
@@ -260,8 +301,11 @@ class TodayTaskItem {
         id: json['id']?.toString() ?? '',
         title: json['title']?.toString() ?? '',
         courseId: json['courseId']?.toString(),
+        skuId: json['skuId']?.toString(),
         courseTitle: json['courseTitle'] as String?,
         lessonId: json['lessonId']?.toString(),
+        paperId: json['paperId']?.toString(),
+        practiceAnswerId: json['practiceAnswerId']?.toString(),
         taskType: json['taskType'] as String?,
         status: ScheduleStatus.fromJson(json['status']),
         scheduledTime: json['scheduledTime'] as String?,
@@ -359,34 +403,43 @@ class WatchHistoryItem {
   const WatchHistoryItem({
     required this.id,
     required this.courseId,
+    this.specId,
     required this.courseTitle,
     required this.lessonId,
     required this.lessonTitle,
     this.coverUrl,
     this.lastPlayPosition = 0,
     this.durationSecs = 0,
+    this.lastStudyRate,
+    this.isExpired = false,
     this.watchedAt = '',
   });
 
   final String id;
   final String courseId;
+  final String? specId;
   final String courseTitle;
   final String lessonId;
   final String lessonTitle;
   final String? coverUrl;
   final int lastPlayPosition;
   final int durationSecs;
+  final double? lastStudyRate;
+  final bool isExpired;
   final String watchedAt;
 
   factory WatchHistoryItem.fromJson(Map<String, dynamic> json) => WatchHistoryItem(
         id: json['id']?.toString() ?? '',
         courseId: json['courseId']?.toString() ?? '',
+        specId: json['specId']?.toString(),
         courseTitle: json['courseTitle']?.toString() ?? '',
         lessonId: json['lessonId']?.toString() ?? '',
         lessonTitle: json['lessonTitle']?.toString() ?? '',
         coverUrl: json['coverUrl'] as String?,
         lastPlayPosition: (json['lastPlayPosition'] as num?)?.toInt() ?? 0,
         durationSecs: (json['durationSecs'] as num?)?.toInt() ?? 0,
+        lastStudyRate: (json['lastStudyRate'] as num?)?.toDouble(),
+        isExpired: json['isExpired'] as bool? ?? false,
         watchedAt: json['watchedAt']?.toString() ?? '',
       );
 }
@@ -641,6 +694,53 @@ class QaAskRequest {
       };
 }
 
+class QaAnswerRequest {
+  const QaAnswerRequest({required this.qaId, required this.content});
+  final String qaId;
+  final String content;
+
+  Map<String, dynamic> toJson() => {'qaId': qaId, 'content': content};
+}
+
+class NoticeGroupSummary {
+  const NoticeGroupSummary({
+    required this.groupId,
+    this.groupType = NoticeGroupType.system,
+    required this.title,
+    this.unreadCount = 0,
+    this.latestPreview,
+    this.latestTime,
+  });
+
+  final String groupId;
+  final NoticeGroupType groupType;
+  final String title;
+  final int unreadCount;
+  final String? latestPreview;
+  final String? latestTime;
+
+  factory NoticeGroupSummary.fromJson(Map<String, dynamic> json) =>
+      NoticeGroupSummary(
+        groupId: json['groupId']?.toString() ?? '',
+        groupType: NoticeGroupType.fromJson(json['groupType']),
+        title: json['title']?.toString() ?? '',
+        unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
+        latestPreview: json['latestPreview'] as String?,
+        latestTime: json['latestTime'] as String?,
+      );
+}
+
+class QuizTypeOption {
+  const QuizTypeOption({required this.id, required this.name});
+  final String id;
+  final String name;
+
+  factory QuizTypeOption.fromJson(Map<String, dynamic> json) => QuizTypeOption(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+      );
+}
+
 class QaUnreadStatus {
   const QaUnreadStatus({this.hasUnread = false, this.unreadCount = 0});
   final bool hasUnread;
@@ -769,6 +869,8 @@ class QuizItem {
   const QuizItem({
     required this.id,
     this.paperId,
+    this.practiceAnswerId,
+    this.quizType,
     this.category = QuizCategory.classroom,
     required this.title,
     this.skuName,
@@ -785,6 +887,8 @@ class QuizItem {
 
   final String id;
   final String? paperId;
+  final String? practiceAnswerId;
+  final String? quizType;
   final QuizCategory category;
   final String title;
   final String? skuName;
@@ -801,6 +905,8 @@ class QuizItem {
   factory QuizItem.fromJson(Map<String, dynamic> json) => QuizItem(
         id: json['id']?.toString() ?? '',
         paperId: json['paperId']?.toString(),
+        practiceAnswerId: json['practiceAnswerId']?.toString(),
+        quizType: json['quizType']?.toString(),
         category: QuizCategory.fromJson(json['category']),
         title: json['title']?.toString() ?? '',
         skuName: json['skuName'] as String?,

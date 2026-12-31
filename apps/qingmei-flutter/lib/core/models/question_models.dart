@@ -446,6 +446,8 @@ class SmartVolumeCatalogItem {
     this.doneCount = 0,
     this.accuracy,
     this.createdAt,
+    this.subjectCode,
+    this.children = const [],
   });
 
   final String id;
@@ -454,6 +456,8 @@ class SmartVolumeCatalogItem {
   final int doneCount;
   final double? accuracy;
   final String? createdAt;
+  final String? subjectCode;
+  final List<SmartVolumeCatalogItem> children;
 
   factory SmartVolumeCatalogItem.fromJson(Map<String, dynamic> json) =>
       SmartVolumeCatalogItem(
@@ -463,6 +467,12 @@ class SmartVolumeCatalogItem {
         doneCount: (json['doneCount'] as num?)?.toInt() ?? 0,
         accuracy: (json['accuracy'] as num?)?.toDouble(),
         createdAt: json['createdAt'] as String?,
+        subjectCode: json['subjectCode']?.toString(),
+        children: (json['children'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                SmartVolumeCatalogItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
       );
 }
 
@@ -649,6 +659,9 @@ class ExercisePaper {
     this.elapsedSecs = 0,
     this.questions = const [],
     this.isSubmitted = false,
+    this.answerType,
+    this.uniqueAnswerTerminal,
+    this.pendingQuestionIds = const [],
   });
 
   final String paperId;
@@ -661,6 +674,9 @@ class ExercisePaper {
   final int elapsedSecs;
   final List<QuestionItem> questions;
   final bool isSubmitted;
+  final String? answerType;
+  final String? uniqueAnswerTerminal;
+  final List<String> pendingQuestionIds;
 
   factory ExercisePaper.fromJson(Map<String, dynamic> json) => ExercisePaper(
         paperId: json['paperId']?.toString() ?? '',
@@ -676,6 +692,11 @@ class ExercisePaper {
             .map((e) => QuestionItem.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
         isSubmitted: json['isSubmitted'] as bool? ?? false,
+        answerType: json['answerType']?.toString(),
+        uniqueAnswerTerminal: json['uniqueAnswerTerminal']?.toString(),
+        pendingQuestionIds: (json['pendingQuestionIds'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList(),
       );
 }
 
@@ -942,6 +963,7 @@ class PersonalBankGroupNode {
   const PersonalBankGroupNode({
     required this.id,
     this.parentId,
+    this.questionTypeId,
     required this.name,
     this.count = 0,
     this.children = const [],
@@ -949,6 +971,7 @@ class PersonalBankGroupNode {
 
   final String id;
   final String? parentId;
+  final String? questionTypeId;
   final String name;
   final int count;
   final List<PersonalBankGroupNode> children;
@@ -957,6 +980,7 @@ class PersonalBankGroupNode {
       PersonalBankGroupNode(
         id: json['id']?.toString() ?? '',
         parentId: json['parentId']?.toString(),
+        questionTypeId: json['questionTypeId']?.toString(),
         name: json['name']?.toString() ?? '',
         count: (json['count'] as num?)?.toInt() ?? 0,
         children: (json['children'] as List<dynamic>? ?? const [])
@@ -1025,6 +1049,8 @@ class PracticeHistoryItem {
     this.doneCount = 0,
     this.correctCount = 0,
     this.accuracy,
+    this.score,
+    this.maxScore,
     this.isFinished = false,
     this.updatedAt = '',
   });
@@ -1037,6 +1063,8 @@ class PracticeHistoryItem {
   final int doneCount;
   final int correctCount;
   final double? accuracy;
+  final double? score;
+  final double? maxScore;
   final bool isFinished;
   final String updatedAt;
 
@@ -1049,6 +1077,8 @@ class PracticeHistoryItem {
         doneCount: (json['doneCount'] as num?)?.toInt() ?? 0,
         correctCount: (json['correctCount'] as num?)?.toInt() ?? 0,
         accuracy: (json['accuracy'] as num?)?.toDouble(),
+        score: (json['score'] as num?)?.toDouble(),
+        maxScore: (json['maxScore'] as num?)?.toDouble(),
         isFinished: json['isFinished'] as bool? ?? false,
         updatedAt: json['updatedAt']?.toString() ?? '',
       );
@@ -1149,5 +1179,326 @@ class TeacherVideoSignInfo {
         videoUrl: json['videoUrl'] as String?,
         title: json['title'] as String?,
         durationSecs: (json['durationSecs'] as num?)?.toInt(),
+      );
+}
+
+enum DataReportPeriod {
+  today,
+  week,
+  month;
+
+  String toJson() => name;
+
+  String get label {
+    switch (this) {
+      case DataReportPeriod.today:
+        return '今日数据';
+      case DataReportPeriod.week:
+        return '本周数据';
+      case DataReportPeriod.month:
+        return '本月数据';
+    }
+  }
+
+  static DataReportPeriod fromJson(dynamic raw) {
+    return DataReportPeriod.values.firstWhere(
+      (e) => e.name == raw,
+      orElse: () => DataReportPeriod.today,
+    );
+  }
+}
+
+class DataReportUserSummary {
+  const DataReportUserSummary({
+    this.userName = '',
+    this.avatarUrl,
+    this.joinedDays = 0,
+    this.masterOrder = 0,
+    this.totalUsers = 0,
+    this.studyDays = 0,
+    this.practiceCount = 0,
+    this.totalDurationSecs = 0,
+    this.totalAnswered = 0,
+    this.masteryPercent = 0,
+    this.accuracyPercent = 0,
+    this.surpassPercent = 0,
+    this.titleName,
+  });
+
+  final String userName;
+  final String? avatarUrl;
+  final int joinedDays;
+  final int masterOrder;
+  final int totalUsers;
+  final int studyDays;
+  final int practiceCount;
+  final int totalDurationSecs;
+  final int totalAnswered;
+  final double masteryPercent;
+  final double accuracyPercent;
+  final double surpassPercent;
+  final String? titleName;
+
+  factory DataReportUserSummary.fromJson(Map<String, dynamic> json) =>
+      DataReportUserSummary(
+        userName: json['userName']?.toString() ?? '',
+        avatarUrl: json['avatarUrl'] as String?,
+        joinedDays: (json['joinedDays'] as num?)?.toInt() ?? 0,
+        masterOrder: (json['masterOrder'] as num?)?.toInt() ?? 0,
+        totalUsers: (json['totalUsers'] as num?)?.toInt() ?? 0,
+        studyDays: (json['studyDays'] as num?)?.toInt() ?? 0,
+        practiceCount: (json['practiceCount'] as num?)?.toInt() ?? 0,
+        totalDurationSecs: (json['totalDurationSecs'] as num?)?.toInt() ?? 0,
+        totalAnswered: (json['totalAnswered'] as num?)?.toInt() ?? 0,
+        masteryPercent: (json['masteryPercent'] as num?)?.toDouble() ?? 0,
+        accuracyPercent: (json['accuracyPercent'] as num?)?.toDouble() ?? 0,
+        surpassPercent: (json['surpassPercent'] as num?)?.toDouble() ?? 0,
+        titleName: json['titleName'] as String?,
+      );
+}
+
+class DataReportProficiencyItem {
+  const DataReportProficiencyItem({
+    this.catalogId,
+    required this.title,
+    this.proficiency = 0,
+    this.doneCount = 0,
+    this.totalCount = 0,
+  });
+
+  final String? catalogId;
+  final String title;
+  final int proficiency;
+  final int doneCount;
+  final int totalCount;
+
+  factory DataReportProficiencyItem.fromJson(Map<String, dynamic> json) =>
+      DataReportProficiencyItem(
+        catalogId: json['catalogId']?.toString(),
+        title: json['title']?.toString() ?? '',
+        proficiency: (json['proficiency'] as num?)?.toInt() ?? 0,
+        doneCount: (json['doneCount'] as num?)?.toInt() ?? 0,
+        totalCount: (json['totalCount'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class DataReportPeriodStats {
+  const DataReportPeriodStats({
+    this.period = DataReportPeriod.today,
+    this.totalAnswered = 0,
+    this.correctCount = 0,
+    this.wrongCount = 0,
+    this.accuracyPercent = 0,
+    this.proficiencyTop3 = const [],
+  });
+
+  final DataReportPeriod period;
+  final int totalAnswered;
+  final int correctCount;
+  final int wrongCount;
+  final double accuracyPercent;
+  final List<DataReportProficiencyItem> proficiencyTop3;
+
+  factory DataReportPeriodStats.fromJson(Map<String, dynamic> json) =>
+      DataReportPeriodStats(
+        period: DataReportPeriod.fromJson(json['period']),
+        totalAnswered: (json['totalAnswered'] as num?)?.toInt() ?? 0,
+        correctCount: (json['correctCount'] as num?)?.toInt() ?? 0,
+        wrongCount: (json['wrongCount'] as num?)?.toInt() ?? 0,
+        accuracyPercent: (json['accuracyPercent'] as num?)?.toDouble() ?? 0,
+        proficiencyTop3: (json['proficiencyTop3'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                DataReportProficiencyItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class DataReportMasteryItem {
+  const DataReportMasteryItem({
+    required this.catalogName,
+    this.masteryPercent = 0,
+  });
+
+  final String catalogName;
+  final double masteryPercent;
+
+  factory DataReportMasteryItem.fromJson(Map<String, dynamic> json) =>
+      DataReportMasteryItem(
+        catalogName: json['catalogName']?.toString() ?? '',
+        masteryPercent: (json['masteryPercent'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class DataReportTopCatalogItem {
+  const DataReportTopCatalogItem({
+    this.catalogId,
+    required this.title,
+    this.doneCount = 0,
+    this.totalCount = 0,
+  });
+
+  final String? catalogId;
+  final String title;
+  final int doneCount;
+  final int totalCount;
+
+  factory DataReportTopCatalogItem.fromJson(Map<String, dynamic> json) =>
+      DataReportTopCatalogItem(
+        catalogId: json['catalogId']?.toString(),
+        title: json['title']?.toString() ?? '',
+        doneCount: (json['doneCount'] as num?)?.toInt() ?? 0,
+        totalCount: (json['totalCount'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class DataReportChapterTab {
+  const DataReportChapterTab({
+    required this.questionTypeId,
+    required this.catalogId,
+    required this.name,
+  });
+
+  final String questionTypeId;
+  final String catalogId;
+  final String name;
+
+  factory DataReportChapterTab.fromJson(Map<String, dynamic> json) =>
+      DataReportChapterTab(
+        questionTypeId: json['questionTypeId']?.toString() ?? '',
+        catalogId: json['catalogId']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+      );
+}
+
+class DataReportChapterItem {
+  const DataReportChapterItem({
+    required this.catalogId,
+    required this.questionTypeId,
+    required this.title,
+    this.totalAnswered = 0,
+    this.masteryPercent = 0,
+    this.accuracyPercent = 0,
+    this.surpassPercent = 0,
+    this.titleName,
+  });
+
+  final String catalogId;
+  final String questionTypeId;
+  final String title;
+  final int totalAnswered;
+  final double masteryPercent;
+  final double accuracyPercent;
+  final double surpassPercent;
+  final String? titleName;
+
+  factory DataReportChapterItem.fromJson(Map<String, dynamic> json) =>
+      DataReportChapterItem(
+        catalogId: json['catalogId']?.toString() ?? '',
+        questionTypeId: json['questionTypeId']?.toString() ?? '',
+        title: json['title']?.toString() ?? '',
+        totalAnswered: (json['totalAnswered'] as num?)?.toInt() ?? 0,
+        masteryPercent: (json['masteryPercent'] as num?)?.toDouble() ?? 0,
+        accuracyPercent: (json['accuracyPercent'] as num?)?.toDouble() ?? 0,
+        surpassPercent: (json['surpassPercent'] as num?)?.toDouble() ?? 0,
+        titleName: json['titleName'] as String?,
+      );
+}
+
+class DataReportOverview {
+  const DataReportOverview({
+    this.businessType = BusinessType.fakao,
+    this.user = const DataReportUserSummary(),
+    this.periodStats = const DataReportPeriodStats(),
+    this.masteryTop10 = const [],
+    this.distributionTop3 = const [],
+    this.chapterTabs = const [],
+  });
+
+  final BusinessType businessType;
+  final DataReportUserSummary user;
+  final DataReportPeriodStats periodStats;
+  final List<DataReportMasteryItem> masteryTop10;
+  final List<DataReportTopCatalogItem> distributionTop3;
+  final List<DataReportChapterTab> chapterTabs;
+
+  factory DataReportOverview.fromJson(Map<String, dynamic> json) =>
+      DataReportOverview(
+        businessType: BusinessType.fromJson(json['businessType']),
+        user: json['user'] is Map
+            ? DataReportUserSummary.fromJson(
+                Map<String, dynamic>.from(json['user'] as Map))
+            : const DataReportUserSummary(),
+        periodStats: json['periodStats'] is Map
+            ? DataReportPeriodStats.fromJson(
+                Map<String, dynamic>.from(json['periodStats'] as Map))
+            : const DataReportPeriodStats(),
+        masteryTop10: (json['masteryTop10'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                DataReportMasteryItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        distributionTop3:
+            (json['distributionTop3'] as List<dynamic>? ?? const [])
+                .whereType<Map>()
+                .map((e) => DataReportTopCatalogItem.fromJson(
+                    Map<String, dynamic>.from(e)))
+                .toList(),
+        chapterTabs: (json['chapterTabs'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                DataReportChapterTab.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class DataReportChapterDetail {
+  const DataReportChapterDetail({
+    this.businessType = BusinessType.fakao,
+    required this.catalogId,
+    this.questionTypeId = '',
+    this.catalogName = '',
+    this.totalAnswered = 0,
+    this.masteryPercent = 0,
+    this.accuracyPercent = 0,
+    this.surpassPercent = 0,
+    this.titleName,
+    this.distributionTop3 = const [],
+    this.periodStats = const DataReportPeriodStats(),
+  });
+
+  final BusinessType businessType;
+  final String catalogId;
+  final String questionTypeId;
+  final String catalogName;
+  final int totalAnswered;
+  final double masteryPercent;
+  final double accuracyPercent;
+  final double surpassPercent;
+  final String? titleName;
+  final List<DataReportTopCatalogItem> distributionTop3;
+  final DataReportPeriodStats periodStats;
+
+  factory DataReportChapterDetail.fromJson(Map<String, dynamic> json) =>
+      DataReportChapterDetail(
+        businessType: BusinessType.fromJson(json['businessType']),
+        catalogId: json['catalogId']?.toString() ?? '',
+        questionTypeId: json['questionTypeId']?.toString() ?? '',
+        catalogName: json['catalogName']?.toString() ?? '',
+        totalAnswered: (json['totalAnswered'] as num?)?.toInt() ?? 0,
+        masteryPercent: (json['masteryPercent'] as num?)?.toDouble() ?? 0,
+        accuracyPercent: (json['accuracyPercent'] as num?)?.toDouble() ?? 0,
+        surpassPercent: (json['surpassPercent'] as num?)?.toDouble() ?? 0,
+        titleName: json['titleName'] as String?,
+        distributionTop3:
+            (json['distributionTop3'] as List<dynamic>? ?? const [])
+                .whereType<Map>()
+                .map((e) => DataReportTopCatalogItem.fromJson(
+                    Map<String, dynamic>.from(e)))
+                .toList(),
+        periodStats: json['periodStats'] is Map
+            ? DataReportPeriodStats.fromJson(
+                Map<String, dynamic>.from(json['periodStats'] as Map))
+            : const DataReportPeriodStats(),
       );
 }

@@ -1,7 +1,7 @@
 import '../models/models.dart';
 import 'qingmei_ffi.dart';
 
-/// Strongly-typed Flutter client exposing all 86 Rust `QingMeiService` methods.
+/// Strongly-typed Flutter client exposing all 99 Rust `QingMeiService` methods.
 class QingMeiApi {
   QingMeiApi(this.transport);
 
@@ -80,12 +80,14 @@ class QingMeiApi {
     String subjectId, {
     String? parentId,
     CatalogMode mode = CatalogMode.knowledgeNetwork,
+    bool isSubjective = false,
   }) async {
     final raw = await transport.invoke('qb_catalog_tree', {
       'business_type': businessType.toJson(),
       'subject_id': subjectId,
       'parent_id': parentId,
       'mode': mode.toJson(),
+      'is_subjective': isSubjective,
     });
     return _asMapList(raw).map(CatalogNode.fromJson).toList();
   }
@@ -131,6 +133,12 @@ class QingMeiApi {
         'request': request.toJson(),
       })));
 
+  Future<ExercisePaper> qbGenerateSmartVolumePaper(SmartVolumeRequest request) async =>
+      ExercisePaper.fromJson(
+          _asMap(await transport.invoke('qb_generate_smart_volume_paper', {
+        'request': request.toJson(),
+      })));
+
   Future<PageResult<QuestionSearchItem>> qbSearchQuestions(
       QuestionSearchRequest request) async {
     final raw = await transport.invoke('qb_search_questions', {
@@ -139,12 +147,60 @@ class QingMeiApi {
     return PageResult.fromJson(_asMap(raw), QuestionSearchItem.fromJson);
   }
 
-  Future<void> qbClearRecords(ClearRecordRequest request) async {
-    await transport.invoke('qb_clear_records', {'request': request.toJson()});
+  Future<void> qbClearRecords(
+    ClearRecordRequest request, {
+    String? cleanUpType,
+    String? questionTypeId,
+    List<String> afterClassExercisesIds = const [],
+  }) async {
+    await transport.invoke('qb_clear_records', {
+      'request': request.toJson(),
+      'clean_up_type': ?cleanUpType,
+      'question_type_id': ?questionTypeId,
+      if (afterClassExercisesIds.isNotEmpty)
+        'after_class_exercises_ids': afterClassExercisesIds,
+    });
   }
 
+  Future<DataReportOverview> qbReportOverview(
+    BusinessType businessType, {
+    DataReportPeriod period = DataReportPeriod.today,
+  }) async =>
+      DataReportOverview.fromJson(
+          _asMap(await transport.invoke('qb_report_overview', {
+        'business_type': businessType.toJson(),
+        'period': period.toJson(),
+      })));
+
+  Future<List<DataReportChapterItem>> qbReportChapters(
+    BusinessType businessType,
+    String questionTypeId,
+    String parentId,
+  ) async {
+    final raw = await transport.invoke('qb_report_chapters', {
+      'business_type': businessType.toJson(),
+      'question_type_id': questionTypeId,
+      'parent_id': parentId,
+    });
+    return _asMapList(raw).map(DataReportChapterItem.fromJson).toList();
+  }
+
+  Future<DataReportChapterDetail> qbReportChapterDetail(
+    BusinessType businessType,
+    String catalogId, {
+    String? questionTypeId,
+    DataReportPeriod period = DataReportPeriod.today,
+  }) async =>
+      DataReportChapterDetail.fromJson(
+          _asMap(await transport.invoke('qb_report_chapter_detail', {
+        'business_type': businessType.toJson(),
+        'catalog_id': catalogId,
+        'question_type_id': ?questionTypeId,
+        'period': period.toJson(),
+      })));
+
   // =========================================================================
-  // 3. Exercise & Offline Sync (8)
+  // 3. Exercise & Offline Sync (9)
   // =========================================================================
 
   Future<ExercisePaper> exerciseGetPaper(
@@ -157,6 +213,17 @@ class QingMeiApi {
         'paper_or_catalog_id': paperOrCatalogId,
         'settings': settings.toJson(),
       })));
+
+  Future<List<QuestionItem>> exerciseGetQuestionList(
+    String answerId,
+    List<String> questionIds,
+  ) async {
+    final raw = await transport.invoke('exercise_get_question_list', {
+      'answer_id': answerId,
+      'question_ids': questionIds,
+    });
+    return _asMapList(raw).map(QuestionItem.fromJson).toList();
+  }
 
   Future<SyncQueueSummary> exerciseSaveAnswer(SaveAnswerRequest request) async =>
       SyncQueueSummary.fromJson(_asMap(await transport.invoke('exercise_save_answer', {
@@ -190,23 +257,29 @@ class QingMeiApi {
       SyncQueueSummary.fromJson(_asMap(await transport.invoke('sync_flush_now')));
 
   // =========================================================================
-  // 4. Personal Bank & Export (9)
+  // 4. Personal Bank & Export (11)
   // =========================================================================
 
-  Future<PersonalBankStats> pbStats(BusinessType businessType) async =>
+  Future<PersonalBankStats> pbStats(
+    BusinessType businessType, {
+    bool isSubjective = false,
+  }) async =>
       PersonalBankStats.fromJson(_asMap(await transport.invoke('pb_stats', {
         'business_type': businessType.toJson(),
+        'is_subjective': isSubjective,
       })));
 
   Future<List<PersonalBankGroupNode>> pbListByKnowledge(
     BusinessType businessType,
     PersonalBankSection section,
-    PersonalBankGroupMode mode,
-  ) async {
+    PersonalBankGroupMode mode, {
+    bool isSubjective = false,
+  }) async {
     final raw = await transport.invoke('pb_list_by_knowledge', {
       'business_type': businessType.toJson(),
       'section': section.toJson(),
       'mode': mode.toJson(),
+      'is_subjective': isSubjective,
     });
     return _asMapList(raw).map(PersonalBankGroupNode.fromJson).toList();
   }
@@ -215,17 +288,52 @@ class QingMeiApi {
     BusinessType businessType,
     PersonalBankSection section,
     String groupId, {
+    PersonalBankGroupMode mode = PersonalBankGroupMode.byKnowledgePoint,
+    String? questionTypeId,
+    bool isSubjective = false,
     int pageNum = 1,
     int pageSize = 20,
   }) async {
     final raw = await transport.invoke('pb_detail_by_knowledge', {
       'business_type': businessType.toJson(),
       'section': section.toJson(),
+      'mode': mode.toJson(),
       'group_id': groupId,
+      'question_type_id': ?questionTypeId,
+      'is_subjective': isSubjective,
       'page_num': pageNum,
       'page_size': pageSize,
     });
     return PageResult.fromJson(_asMap(raw), QuestionItem.fromJson);
+  }
+
+  Future<ExercisePaper> pbWrongRedoPaper(
+    BusinessType businessType,
+    String groupId, {
+    PersonalBankGroupMode mode = PersonalBankGroupMode.byKnowledgePoint,
+    String? questionTypeId,
+    bool isSubjective = false,
+  }) async =>
+      ExercisePaper.fromJson(_asMap(await transport.invoke('pb_wrong_redo_paper', {
+        'business_type': businessType.toJson(),
+        'mode': mode.toJson(),
+        'group_id': groupId,
+        'question_type_id': ?questionTypeId,
+        'is_subjective': isSubjective,
+      })));
+
+  Future<void> pbDeleteWrongQuestion(
+    String questionId, {
+    BusinessType? businessType,
+    String? questionTypeId,
+    bool isSubjective = false,
+  }) async {
+    await transport.invoke('pb_delete_wrong_question', {
+      'question_id': questionId,
+      if (businessType != null) 'business_type': businessType.toJson(),
+      'question_type_id': ?questionTypeId,
+      'is_subjective': isSubjective,
+    });
   }
 
   Future<void> pbSetWrongRemovalRule(
@@ -236,27 +344,50 @@ class QingMeiApi {
     });
   }
 
-  Future<void> pbToggleFavorite(String questionId, bool favorited) async {
+  Future<void> pbToggleFavorite(
+    String questionId,
+    bool favorited, {
+    BusinessType? businessType,
+    String? questionTypeId,
+    int? kindId,
+  }) async {
     await transport.invoke('pb_toggle_favorite', {
       'question_id': questionId,
       'favorited': favorited,
+      if (businessType != null) 'business_type': businessType.toJson(),
+      'question_type_id': ?questionTypeId,
+      'kind_id': ?kindId,
     });
   }
 
-  Future<QuestionNote> pbSaveNote(SaveQuestionNoteRequest request) async =>
+  Future<QuestionNote> pbSaveNote(
+    SaveQuestionNoteRequest request, {
+    BusinessType? businessType,
+    String? catalogId,
+    int? kindId,
+    String? answerId,
+    bool isUpdate = false,
+  }) async =>
       QuestionNote.fromJson(_asMap(await transport.invoke('pb_save_note', {
         'request': request.toJson(),
+        if (businessType != null) 'business_type': businessType.toJson(),
+        'catalog_id': ?catalogId,
+        'kind_id': ?kindId,
+        'answer_id': ?answerId,
+        'is_update': isUpdate,
       })));
 
   Future<PageResult<PracticeHistoryItem>> pbPracticeHistory(
     BusinessType businessType,
     PracticeHistoryTab tab, {
+    String? questionTypeId,
     int pageNum = 1,
     int pageSize = 20,
   }) async {
     final raw = await transport.invoke('pb_practice_history', {
       'business_type': businessType.toJson(),
       'tab': tab.toJson(),
+      'question_type_id': ?questionTypeId,
       'page_num': pageNum,
       'page_size': pageSize,
     });
@@ -292,18 +423,38 @@ class QingMeiApi {
   Future<ReciteGraspStats> lawReciteStats() async =>
       ReciteGraspStats.fromJson(_asMap(await transport.invoke('law_recite_stats')));
 
+  Future<List<ReciteSubjectOption>> lawReciteSubjects() async {
+    final raw = await transport.invoke('law_recite_subjects');
+    return _asMapList(raw).map(ReciteSubjectOption.fromJson).toList();
+  }
+
   Future<List<ReciteCardItem>> lawReciteCards({String? subjectId}) async {
     final raw = await transport.invoke('law_recite_cards', {'subject_id': subjectId});
     return _asMapList(raw).map(ReciteCardItem.fromJson).toList();
   }
 
-  Future<void> lawMarkReciteCard(UpdateReciteCardStatusRequest request) async {
-    await transport.invoke('law_mark_recite_card', {'request': request.toJson()});
+  Future<void> lawMarkReciteCard(
+    UpdateReciteCardStatusRequest request, {
+    String? answerId,
+    BusinessType? businessType,
+  }) async {
+    await transport.invoke('law_mark_recite_card', {
+      'request': request.toJson(),
+      'answer_id': ?answerId,
+      if (businessType != null) 'business_type': businessType.toJson(),
+    });
   }
 
   // =========================================================================
-  // 6. Courses & Playback (14)
+  // 6. Courses & Playback (19)
   // =========================================================================
+
+  Future<List<CourseProductType>> courseMyTypes(BusinessType businessType) async {
+    final raw = await transport.invoke('course_my_types', {
+      'business_type': businessType.toJson(),
+    });
+    return _asMapList(raw).map(CourseProductType.fromJson).toList();
+  }
 
   Future<PageResult<CourseSummary>> courseMyList(
     BusinessType businessType,
@@ -321,6 +472,13 @@ class QingMeiApi {
     });
     return PageResult.fromJson(_asMap(raw), CourseSummary.fromJson);
   }
+
+  Future<OpenCourseFilterOptions> courseOpenFilters(
+          BusinessType businessType) async =>
+      OpenCourseFilterOptions.fromJson(
+          _asMap(await transport.invoke('course_open_filters', {
+        'business_type': businessType.toJson(),
+      })));
 
   Future<PageResult<CourseSummary>> courseOpenList(OpenCourseQuery query) async {
     final raw = await transport.invoke('course_open_list', {'query': query.toJson()});
@@ -366,6 +524,23 @@ class QingMeiApi {
         'product_id': productId,
         'sku_id': skuId,
         'is_sub_video': isSubVideo,
+      })));
+
+  Future<void> courseReportHeartbeat(LessonHeartbeatRequest request) async {
+    await transport.invoke('course_report_heartbeat', {
+      'request': request.toJson(),
+    });
+  }
+
+  Future<LiveEntryInfo> courseLiveEntry(
+    String serial,
+    String productId, {
+    String? skuId,
+  }) async =>
+      LiveEntryInfo.fromJson(_asMap(await transport.invoke('course_live_entry', {
+        'serial': serial,
+        'product_id': productId,
+        if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
       })));
 
   Future<List<LessonWareItem>> courseLessonWares(
@@ -422,13 +597,19 @@ class QingMeiApi {
         'request': request.toJson(),
       })));
 
+  Future<void> courseDeleteNote(String noteId) async {
+    await transport.invoke('course_delete_note', {'note_id': noteId});
+  }
+
   Future<PageResult<CourseNoteItem>> courseListNotes({
     String? courseId,
+    String? specId,
     int pageNum = 1,
     int pageSize = 20,
   }) async {
     final raw = await transport.invoke('course_list_notes', {
       'course_id': courseId,
+      if (specId != null && specId.isNotEmpty) 'spec_id': specId,
       'page_num': pageNum,
       'page_size': pageSize,
     });
@@ -447,16 +628,34 @@ class QingMeiApi {
       })));
 
   // =========================================================================
-  // 7. Study Center (16)
+  // 7. Study Center (18)
   // =========================================================================
 
-  Future<List<TodayTaskItem>> studyTodayTasks({String? date}) async {
-    final raw = await transport.invoke('study_today_tasks', {'date': date});
+  Future<List<TodayTaskItem>> studyTodayTasks({
+    String? date,
+    String? productId,
+    String? skuId,
+  }) async {
+    final raw = await transport.invoke('study_today_tasks', {
+      'date': date,
+      if (productId != null && productId.isNotEmpty) 'product_id': productId,
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+    });
     return _asMapList(raw).map(TodayTaskItem.fromJson).toList();
   }
 
-  Future<List<TaskCalendarDay>> studyTaskCalendar(String yearMonth) async {
-    final raw = await transport.invoke('study_task_calendar', {'year_month': yearMonth});
+  Future<List<TaskCalendarDay>> studyTaskCalendar(
+    String yearMonth, {
+    String? productId,
+    String? skuId,
+    int calendarType = 2,
+  }) async {
+    final raw = await transport.invoke('study_task_calendar', {
+      'year_month': yearMonth,
+      if (productId != null && productId.isNotEmpty) 'product_id': productId,
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+      'calendar_type': calendarType,
+    });
     return _asMapList(raw).map(TaskCalendarDay.fromJson).toList();
   }
 
@@ -514,12 +713,20 @@ class QingMeiApi {
   Future<PageResult<QaItem>> studyQaList(
     QaTab tab, {
     String? subjectId,
+    BusinessType? businessType,
+    String? productId,
+    String? skuId,
+    String? keyword,
     int pageNum = 1,
     int pageSize = 20,
   }) async {
     final raw = await transport.invoke('study_qa_list', {
       'tab': tab.toJson(),
       'subject_id': subjectId,
+      if (businessType != null) 'business_type': businessType.toJson(),
+      if (productId != null && productId.isNotEmpty) 'product_id': productId,
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+      if (keyword != null && keyword.isNotEmpty) 'keyword': keyword,
       'page_num': pageNum,
       'page_size': pageSize,
     });
@@ -552,6 +759,23 @@ class QingMeiApi {
         'request': request.toJson(),
       })));
 
+  Future<void> studyQaAnswer(
+    QaAnswerRequest request, {
+    String? skuId,
+    List<String> iconList = const [],
+  }) async {
+    await transport.invoke('study_qa_answer', {
+      'request': request.toJson(),
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+      if (iconList.isNotEmpty) 'icon_list': iconList,
+    });
+  }
+
+  Future<List<NoticeGroupSummary>> studyNoticeGroups() async {
+    final raw = await transport.invoke('study_notice_groups');
+    return _asMapList(raw).map(NoticeGroupSummary.fromJson).toList();
+  }
+
   Future<PageResult<NoticeItem>> studyNoticesList({
     String? groupId,
     int pageNum = 1,
@@ -570,32 +794,58 @@ class QingMeiApi {
   }
 
   // =========================================================================
-  // 8. Learning Effect Quiz, Experience Posts & News (11)
+  // 8. Learning Effect Quiz, Experience Posts & News (12)
   // =========================================================================
 
-  Future<PageResult<QuizItem>> quizList(QuizFilterParams params) async {
-    final raw = await transport.invoke('quiz_list', {'params': params.toJson()});
+  Future<List<QuizTypeOption>> quizTypes(BusinessType businessType) async {
+    final raw = await transport.invoke('quiz_types', {
+      'business_type': businessType.toJson(),
+    });
+    return _asMapList(raw).map(QuizTypeOption.fromJson).toList();
+  }
+
+  Future<PageResult<QuizItem>> quizList(
+    QuizFilterParams params, {
+    String? explicitTypeId,
+    String? keyword,
+  }) async {
+    final raw = await transport.invoke('quiz_list', {
+      'params': params.toJson(),
+      if (explicitTypeId != null && explicitTypeId.isNotEmpty)
+        'explicit_type_id': explicitTypeId,
+      if (keyword != null && keyword.isNotEmpty) 'keyword': keyword,
+    });
     return PageResult.fromJson(_asMap(raw), QuizItem.fromJson);
   }
 
-  Future<List<QuizSkuOption>> quizSkuList(BusinessType businessType) async {
+  Future<List<QuizSkuOption>> quizSkuList(
+    BusinessType businessType, {
+    String? testType,
+  }) async {
     final raw = await transport.invoke('quiz_sku_list', {
       'business_type': businessType.toJson(),
+      if (testType != null && testType.isNotEmpty) 'test_type': testType,
     });
     return _asMapList(raw).map(QuizSkuOption.fromJson).toList();
   }
 
-  Future<List<ExperienceCategoryTab>> expCategoryTabs() async {
-    final raw = await transport.invoke('exp_category_tabs');
+  Future<List<ExperienceCategoryTab>> expCategoryTabs({
+    BusinessType? businessType,
+  }) async {
+    final raw = await transport.invoke('exp_category_tabs', {
+      if (businessType != null) 'business_type': businessType.toJson(),
+    });
     return _asMapList(raw).map(ExperienceCategoryTab.fromJson).toList();
   }
 
   Future<PageResult<ExperiencePostSummary>> expList({
+    BusinessType? businessType,
     String? categoryId,
     int pageNum = 1,
     int pageSize = 20,
   }) async {
     final raw = await transport.invoke('exp_list', {
+      if (businessType != null) 'business_type': businessType.toJson(),
       'category_id': categoryId,
       'page_num': pageNum,
       'page_size': pageSize,

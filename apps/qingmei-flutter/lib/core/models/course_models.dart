@@ -25,6 +25,62 @@ enum CourseFilterTab {
   }
 }
 
+class CourseProductType {
+  const CourseProductType({
+    required this.id,
+    required this.name,
+    this.count = 0,
+  });
+
+  final String id;
+  final String name;
+  final int count;
+
+  factory CourseProductType.fromJson(Map<String, dynamic> json) =>
+      CourseProductType(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        count: (json['count'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class OpenCourseFilterChoice {
+  const OpenCourseFilterChoice({required this.id, required this.name});
+
+  final String id;
+  final String name;
+
+  factory OpenCourseFilterChoice.fromJson(Map<String, dynamic> json) =>
+      OpenCourseFilterChoice(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+      );
+}
+
+class OpenCourseFilterOptions {
+  const OpenCourseFilterOptions({
+    this.categories = const [],
+    this.teachers = const [],
+  });
+
+  final List<OpenCourseFilterChoice> categories;
+  final List<OpenCourseFilterChoice> teachers;
+
+  factory OpenCourseFilterOptions.fromJson(Map<String, dynamic> json) =>
+      OpenCourseFilterOptions(
+        categories: (json['categories'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                OpenCourseFilterChoice.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        teachers: (json['teachers'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                OpenCourseFilterChoice.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
 class CourseSummary {
   const CourseSummary({
     required this.courseId,
@@ -141,7 +197,10 @@ class CourseLessonNode {
     this.durationSecs = 0,
     this.learnedSecs = 0,
     this.isLearned = false,
+    this.studyStatus = 0,
     this.isLive = false,
+    this.hasSubVideo = false,
+    this.isSubVideo = false,
     this.hasWare = false,
     this.hasExercise = false,
     this.aiKnowledgeCount = 0,
@@ -155,7 +214,10 @@ class CourseLessonNode {
   final int durationSecs;
   final int learnedSecs;
   final bool isLearned;
+  final int studyStatus;
   final bool isLive;
+  final bool hasSubVideo;
+  final bool isSubVideo;
   final bool hasWare;
   final bool hasExercise;
   final int aiKnowledgeCount;
@@ -169,7 +231,10 @@ class CourseLessonNode {
         durationSecs: (json['durationSecs'] as num?)?.toInt() ?? 0,
         learnedSecs: (json['learnedSecs'] as num?)?.toInt() ?? 0,
         isLearned: json['isLearned'] as bool? ?? false,
+        studyStatus: (json['studyStatus'] as num?)?.toInt() ?? 0,
         isLive: json['isLive'] as bool? ?? false,
+        hasSubVideo: json['hasSubVideo'] as bool? ?? false,
+        isSubVideo: json['isSubVideo'] as bool? ?? false,
         hasWare: json['hasWare'] as bool? ?? false,
         hasExercise: json['hasExercise'] as bool? ?? false,
         aiKnowledgeCount: (json['aiKnowledgeCount'] as num?)?.toInt() ?? 0,
@@ -716,5 +781,68 @@ class CourseDurationRankBoard {
             .whereType<Map>()
             .map((e) => CourseDurationRankEntry.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
+      );
+}
+
+class LessonHeartbeatRequest {
+  const LessonHeartbeatRequest({
+    required this.lessonId,
+    required this.productId,
+    this.skuId,
+    required this.playPosSecs,
+    required this.durationSecs,
+    this.playbackRate = 1.0,
+    this.isPaused = false,
+    this.isEnded = false,
+    this.isLive = false,
+    this.whetherAudition = false,
+    this.viewTimeMs = 60000,
+    this.tips,
+  });
+
+  final String lessonId;
+  final String productId;
+  final String? skuId;
+  final double playPosSecs;
+  final double durationSecs;
+  final double playbackRate;
+  final bool isPaused;
+  final bool isEnded;
+  final bool isLive;
+  final bool whetherAudition;
+  final int viewTimeMs;
+  final String? tips;
+
+  Map<String, dynamic> toJson() => {
+        'lessonId': lessonId,
+        'productId': productId,
+        'skuId': skuId,
+        'playPosSecs': playPosSecs,
+        'durationSecs': durationSecs,
+        'playbackRate': playbackRate,
+        'isPaused': isPaused,
+        'isEnded': isEnded,
+        'isLive': isLive,
+        'whetherAudition': whetherAudition,
+        'viewTimeMs': viewTimeMs,
+        'tips': tips,
+      };
+}
+
+class LiveEntryInfo {
+  const LiveEntryInfo({
+    required this.serial,
+    this.domain,
+    required this.entryUrl,
+  });
+
+  final String serial;
+  final String? domain;
+  final String entryUrl;
+
+  factory LiveEntryInfo.fromJson(Map<String, dynamic> json) => LiveEntryInfo(
+        serial: json['serial']?.toString() ?? '',
+        domain: json['domain'] as String?,
+        entryUrl: json['entryUrl']?.toString() ?? '',
       );
 }

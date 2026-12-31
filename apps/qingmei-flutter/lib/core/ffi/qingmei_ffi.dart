@@ -115,13 +115,14 @@ class _FfiNativeBindings {
   }
 }
 
-/// Worker-isolate-backed native FFI transport so the Flutter 120Hz UI thread never blocks.
+/// Worker-isolate-backed native FFI transport so the Flutter 120Hz UI thread never blocks
+/// on either native calls or large JSON payload encoding/decoding.
 class NativeFfiTransport implements QingMeiTransport {
   Isolate? _isolate;
   SendPort? _workerSendPort;
   ReceivePort? _mainReceivePort;
   int _nextId = 1;
-  final Map<int, Completer<String>> _pending = {};
+  final Map<int, Completer<List<dynamic>>> _pending = {};
   final StreamController<SyncQueueSummary> _syncController =
       StreamController<SyncQueueSummary>.broadcast();
   Timer? _syncPollTimer;
@@ -145,11 +146,10 @@ class NativeFfiTransport implements QingMeiTransport {
         }
         return;
       }
-      if (message is List && message.length == 2 && message[0] is int) {
+      if (message is List && message.length == 3 && message[0] is int) {
         final id = message[0] as int;
-        final payload = message[1] as String;
         final completer = _pending.remove(id);
-        completer?.complete(payload);
+        completer?.complete(message);
       }
     });
 
@@ -157,12 +157,61 @@ class NativeFfiTransport implements QingMeiTransport {
     _workerSendPort = await readyCompleter.future;
   }
 
+  static void _sendDecodedEnvelope(SendPort mainPort, int id, String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) {
+        mainPort.send([
+          id,
+          false,
+          const {
+            'code': 'FFI_DECODE_ERROR',
+            'message': 'FFI returned non-object JSON envelope',
+            'sessionExpired': false,
+            'riskControlRequired': false,
+          },
+        ]);
+        return;
+      }
+      if (decoded['ok'] == true) {
+        mainPort.send([id, true, decoded['data']]);
+        return;
+      }
+      final errMap = decoded['error'];
+      if (errMap is Map) {
+        mainPort.send([id, false, Map<String, dynamic>.from(errMap)]);
+      } else {
+        mainPort.send([
+          id,
+          false,
+          const {
+            'code': 'FFI_UNKNOWN_ERROR',
+            'message': 'FFI returned failure envelope without error detail',
+            'sessionExpired': false,
+            'riskControlRequired': false,
+          },
+        ]);
+      }
+    } catch (e) {
+      mainPort.send([
+        id,
+        false,
+        {
+          'code': 'FFI_DECODE_ERROR',
+          'message': e.toString(),
+          'sessionExpired': false,
+          'riskControlRequired': false,
+        },
+      ]);
+    }
+  }
+
   static void _workerEntryPoint(SendPort mainPort) {
     final receivePort = ReceivePort();
     mainPort.send(receivePort.sendPort);
 
     _FfiNativeBindings? bindings;
-    String? loadErrorJson;
+    Map<String, dynamic>? loadErrorMap;
 
     _FfiNativeBindings? ensureLoaded() {
       if (bindings != null) return bindings;
@@ -170,15 +219,12 @@ class NativeFfiTransport implements QingMeiTransport {
         bindings = _FfiNativeBindings(_FfiNativeBindings.openLibrary());
         return bindings;
       } catch (e) {
-        loadErrorJson = jsonEncode({
-          'ok': false,
-          'error': {
-            'code': 'FFI_LOAD_ERROR',
-            'message': e.toString(),
-            'sessionExpired': false,
-            'riskControlRequired': false,
-          },
-        });
+        loadErrorMap = {
+          'code': 'FFI_LOAD_ERROR',
+          'message': e.toString(),
+          'sessionExpired': false,
+          'riskControlRequired': false,
+        };
         return null;
       }
     }
@@ -190,7 +236,7 @@ class NativeFfiTransport implements QingMeiTransport {
 
       final native = ensureLoaded();
       if (native == null) {
-        mainPort.send([id, loadErrorJson!]);
+        mainPort.send([id, false, loadErrorMap!]);
         return;
       }
 
@@ -199,18 +245,19 @@ class NativeFfiTransport implements QingMeiTransport {
         final dirPtr = dir.toNativeUtf8();
         try {
           final resPtr = native.init(dirPtr);
-          mainPort.send([id, native.takeOwnedUtf8(resPtr)]);
+          _sendDecodedEnvelope(mainPort, id, native.takeOwnedUtf8(resPtr));
         } finally {
           malloc.free(dirPtr);
         }
       } else if (op == 'invoke') {
         final method = rawMsg[2] as String;
-        final paramsJson = rawMsg[3] as String;
+        final params = rawMsg[3] as Map<String, dynamic>?;
+        final paramsJson = FfiCodec.encodeParams(params);
         final mPtr = method.toNativeUtf8();
         final pPtr = paramsJson.toNativeUtf8();
         try {
           final resPtr = native.invoke(mPtr, pPtr);
-          mainPort.send([id, native.takeOwnedUtf8(resPtr)]);
+          _sendDecodedEnvelope(mainPort, id, native.takeOwnedUtf8(resPtr));
         } finally {
           malloc.free(mPtr);
           malloc.free(pPtr);
@@ -218,36 +265,56 @@ class NativeFfiTransport implements QingMeiTransport {
       } else if (op == 'poll_sync') {
         final evPtr = native.takeSyncEvent();
         if (evPtr == nullptr) {
-          mainPort.send([id, '']);
+          mainPort.send([id, true, null]);
         } else {
-          mainPort.send([id, native.takeOwnedUtf8(evPtr)]);
+          final rawEvent = native.takeOwnedUtf8(evPtr);
+          if (rawEvent.isEmpty) {
+            mainPort.send([id, true, null]);
+          } else {
+            try {
+              final map = jsonDecode(rawEvent) as Map<String, dynamic>;
+              mainPort.send([id, true, map]);
+            } catch (_) {
+              mainPort.send([id, true, null]);
+            }
+          }
         }
       }
     });
   }
 
-  Future<String> _sendToWorker(List<dynamic> args) async {
+  Future<dynamic> _sendToWorker(List<dynamic> args) async {
     await _ensureWorkerStarted();
     final id = _nextId++;
-    final completer = Completer<String>();
+    final completer = Completer<List<dynamic>>();
     _pending[id] = completer;
     _workerSendPort!.send([id, ...args]);
-    return completer.future;
+    final reply = await completer.future;
+    final ok = reply[1] == true;
+    if (ok) {
+      return reply[2];
+    }
+    final errMap = reply[2];
+    if (errMap is Map) {
+      throw ApiErrorDto.fromJson(Map<String, dynamic>.from(errMap));
+    }
+    throw const ApiErrorDto(
+      code: 'FFI_UNKNOWN_ERROR',
+      message: 'FFI worker returned unknown error',
+    );
   }
 
   @override
   Future<void> initialize(String appDataDir) async {
     if (_initialized) return;
-    final raw = await _sendToWorker(['init', appDataDir]);
-    FfiCodec.decodeEnvelope(raw);
+    await _sendToWorker(['init', appDataDir]);
     _initialized = true;
     _syncPollTimer?.cancel();
     _syncPollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (_syncController.isClosed) return;
       try {
-        final rawEvent = await _sendToWorker(['poll_sync']);
-        if (rawEvent.isNotEmpty) {
-          final map = jsonDecode(rawEvent) as Map<String, dynamic>;
+        final map = await _sendToWorker(['poll_sync']);
+        if (map is Map<String, dynamic>) {
           _syncController.add(SyncQueueSummary.fromJson(map));
         }
       } catch (_) {}
@@ -256,12 +323,7 @@ class NativeFfiTransport implements QingMeiTransport {
 
   @override
   Future<dynamic> invoke(String method, [Map<String, dynamic>? params]) async {
-    final raw = await _sendToWorker([
-      'invoke',
-      method,
-      FfiCodec.encodeParams(params),
-    ]);
-    return FfiCodec.decodeEnvelope(raw);
+    return _sendToWorker(['invoke', method, params]);
   }
 
   @override
