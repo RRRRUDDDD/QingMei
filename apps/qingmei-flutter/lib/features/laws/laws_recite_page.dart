@@ -11,6 +11,7 @@ import '../../core/theme/qingmei_theme.dart';
 import '../../widgets/adaptive_modal.dart';
 import '../../widgets/rich_content.dart';
 import '../../widgets/state_views.dart';
+import 'suji_practice_view.dart';
 
 class LawsRecitePage extends ConsumerStatefulWidget {
   const LawsRecitePage({super.key});
@@ -23,7 +24,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     with SingleTickerProviderStateMixin {
   int _activeSegment = 0; // 0: 电子法条, 1: 985 背诵
 
-  // Offline laws search state
+  // Offline laws search & tree browsing state
   final _searchCtrl = TextEditingController();
   LawVersionInfo? _lawVersion;
   bool _checkingVersion = false;
@@ -32,6 +33,19 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
   Object? _lawSearchError;
   List<LawSearchHit> _lawHits = const [];
   Timer? _debounce;
+
+  // Law catalog tree (分类 -> 法律 -> 编章节)
+  int _lawSubMode = 0; // 0: 目录树浏览, 1: 关键词检索
+  List<LawTreeNode> _lawTree = const [];
+  bool _loadingLawTree = false;
+  Object? _lawTreeError;
+  final Set<String> _expandedLawNodeIds = <String>{};
+  String? _selectedLawId;
+  String? _selectedLawTitle;
+  String? _selectedChapterTitle;
+  List<LawArticle> _lawArticles = const [];
+  bool _loadingLawArticles = false;
+  Object? _lawArticlesError;
 
   // 985 Recite cards state
   BusinessType? _loadedBiz;
@@ -61,6 +75,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     );
     Future.microtask(() {
       _checkLawVersion();
+      _loadLawTree();
       _loadReciteDeck();
     });
   }
@@ -115,6 +130,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
         context,
         '法条库已更新：${info.totalLaws} 部法律，${info.totalArticles} 条',
       );
+      _loadLawTree();
       if (_searchCtrl.text.trim().isNotEmpty) {
         _searchStatutes(_searchCtrl.text);
       }
@@ -129,6 +145,65 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     }
   }
 
+  Future<void> _loadLawTree() async {
+    setState(() {
+      _loadingLawTree = true;
+      _lawTreeError = null;
+    });
+    try {
+      final tree = await ref.read(qingMeiApiProvider).lawGetTree();
+      if (!mounted) return;
+      setState(() {
+        _lawTree = tree;
+        _loadingLawTree = false;
+        if (tree.isNotEmpty && _expandedLawNodeIds.isEmpty) {
+          _expandedLawNodeIds.add(tree.first.id);
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lawTreeError = e;
+        _loadingLawTree = false;
+      });
+    }
+  }
+
+  Future<void> _selectLawNode({
+    required String lawId,
+    required String lawTitle,
+    String? chapterTitle,
+    bool isLeaf = false,
+  }) async {
+    setState(() {
+      _selectedLawId = lawId;
+      _selectedLawTitle = lawTitle;
+      _selectedChapterTitle = chapterTitle;
+      _loadingLawArticles = true;
+      _lawArticlesError = null;
+    });
+    try {
+      final list = await ref.read(qingMeiApiProvider).lawGetArticles(
+            lawId,
+            chapterTitle: chapterTitle,
+            isLeaf: isLeaf,
+            lawTitle: lawTitle,
+            limit: 150,
+          );
+      if (!mounted) return;
+      setState(() {
+        _lawArticles = list;
+        _loadingLawArticles = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lawArticlesError = e;
+        _loadingLawArticles = false;
+      });
+    }
+  }
+
   void _onSearchChanged(String val) {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 240), () {
@@ -136,7 +211,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     });
   }
 
-  Future<void> _searchStatutes(String raw) async {
+  Future<void> _searchStatutes(String raw, {String? scopedLawId}) async {
     final kw = raw.trim();
     if (kw.isEmpty) {
       setState(() {
@@ -151,7 +226,11 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     });
     try {
       final hits = await ref.read(qingMeiApiProvider).lawSearchOffline(
-            LawSearchQuery(keywords: kw, limit: 50),
+            LawSearchQuery(
+              keywords: kw,
+              lawId: scopedLawId,
+              limit: 50,
+            ),
           );
       if (!mounted) return;
       setState(() {
@@ -179,8 +258,12 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       final api = ref.read(qingMeiApiProvider);
       List<ReciteSubjectOption> subjects = _reciteSubjects;
       try {
-        subjects = await api.lawReciteSubjects();
+        subjects = await api.lawReciteSubjects(businessType: _loadedBiz);
       } catch (_) {}
+      if (_selectedSubjectId != null &&
+          !subjects.any((s) => s.id == _selectedSubjectId)) {
+        _selectedSubjectId = null;
+      }
       final results = await Future.wait([
         api.lawReciteStats(),
         api.lawReciteCards(subjectId: _selectedSubjectId),
@@ -376,6 +459,11 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                   icon: Icon(Icons.style_rounded, size: 17),
                   label: Text('985 背诵'),
                 ),
+                ButtonSegment(
+                  value: 2,
+                  icon: Icon(Icons.bolt_rounded, size: 17),
+                  label: Text('速记刷题'),
+                ),
               ],
               selected: {_activeSegment},
               onSelectionChanged: (set) {
@@ -389,7 +477,9 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
             Expanded(
               child: _activeSegment == 0
                   ? _buildLawsSearchPane(cs, ext, isPhone)
-                  : _buildReciteDeckPane(cs, ext, isPhone),
+                  : (_activeSegment == 1
+                      ? _buildReciteDeckPane(cs, ext, isPhone)
+                      : const SujiPracticeView()),
             ),
           ],
         ),
@@ -398,6 +488,404 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
   }
 
   Widget _buildLawsSearchPane(
+    ColorScheme cs,
+    QingMeiColors ext,
+    bool isPhone,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: 0,
+                  icon: Icon(Icons.account_tree_outlined, size: 16),
+                  label: Text('目录树浏览'),
+                ),
+                ButtonSegment(
+                  value: 1,
+                  icon: Icon(Icons.search_rounded, size: 16),
+                  label: Text('关键词检索'),
+                ),
+              ],
+              selected: {_lawSubMode},
+              onSelectionChanged: (sel) {
+                setState(() => _lawSubMode = sel.first);
+                if (sel.first == 0 && _lawTree.isEmpty && !_loadingLawTree) {
+                  _loadLawTree();
+                }
+              },
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.offline_bolt_rounded, size: 16, color: ext.success),
+                const SizedBox(width: 6),
+                Text(
+                  _checkingVersion
+                      ? '检查版本中...'
+                      : _lawVersion != null && _lawVersion!.totalArticles > 0
+                          ? '${_lawVersion!.version.isEmpty ? "已同步" : "v${_lawVersion!.version}"} · ${_lawVersion!.totalLaws} 部 · ${_lawVersion!.totalArticles} 条'
+                          : '点击右上角「同步法条」缓存离线全文',
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: cs.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (_syncingStatutes) ...[
+          const SizedBox(height: 8),
+          const LinearProgressIndicator(),
+        ],
+        const SizedBox(height: 12),
+        Expanded(
+          child: _lawSubMode == 0
+              ? _buildLawTreeBrowser(cs, ext, isPhone)
+              : _buildLawKeywordSearchPane(cs, ext, isPhone),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLawTreeBrowser(
+    ColorScheme cs,
+    QingMeiColors ext,
+    bool isPhone,
+  ) {
+    if (_loadingLawTree) {
+      return const QingMeiLoadingView(message: '正在加载电子法条目录树...');
+    }
+    if (_lawTreeError != null && _lawTree.isEmpty) {
+      return QingMeiErrorView(error: _lawTreeError!, onRetry: _loadLawTree);
+    }
+    if (_lawTree.isEmpty) {
+      return QingMeiEmptyView(
+        icon: Icons.account_tree_rounded,
+        title: '暂无法条目录树',
+        subtitle: '点击右上角「同步法条」拉取最新分类、法律与编章节目录',
+        action: FilledButton.icon(
+          onPressed: _syncStatutes,
+          icon: const Icon(Icons.sync_rounded, size: 18),
+          label: const Text('立即同步法条'),
+        ),
+      );
+    }
+
+    final width = MediaQuery.sizeOf(context).width;
+    final splitLayout = width >= 900;
+
+    Widget buildTreeNode(
+      LawTreeNode node, {
+      int depth = 0,
+      String? ancestorLawId,
+      String? ancestorLawTitle,
+    }) {
+      final isCategory = node.nodeType == 0;
+      final isLaw = node.nodeType == 1;
+      final isLeaf = node.nodeType == 4;
+      final effectiveLawId = isLaw ? node.id : (ancestorLawId ?? node.id);
+      final effectiveLawTitle =
+          isLaw ? node.title : (ancestorLawTitle ?? node.title);
+      final hasChildren = node.children.isNotEmpty;
+      final expanded = _expandedLawNodeIds.contains(node.id);
+      final isSelected = _selectedLawId == effectiveLawId &&
+          ((isLaw && _selectedChapterTitle == null) ||
+              (!isLaw && !isCategory && _selectedChapterTitle == node.title));
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () {
+              if (isCategory) {
+                setState(() {
+                  if (expanded) {
+                    _expandedLawNodeIds.remove(node.id);
+                  } else {
+                    _expandedLawNodeIds.add(node.id);
+                  }
+                });
+                return;
+              }
+              if (isLaw) {
+                if (hasChildren) {
+                  setState(() {
+                    if (expanded) {
+                      _expandedLawNodeIds.remove(node.id);
+                    } else {
+                      _expandedLawNodeIds.add(node.id);
+                    }
+                  });
+                }
+                _selectLawNode(
+                  lawId: node.id,
+                  lawTitle: node.title,
+                  isLeaf: false,
+                );
+                return;
+              }
+              // Chapter / section or direct leaf node
+              if (hasChildren) {
+                setState(() {
+                  if (expanded) {
+                    _expandedLawNodeIds.remove(node.id);
+                  } else {
+                    _expandedLawNodeIds.add(node.id);
+                  }
+                });
+              }
+              _selectLawNode(
+                lawId: effectiveLawId,
+                lawTitle: effectiveLawTitle,
+                chapterTitle: isLeaf && ancestorLawId == null ? null : node.title,
+                isLeaf: isLeaf && ancestorLawId == null,
+              );
+            },
+            child: Container(
+              padding: EdgeInsets.fromLTRB(10.0 + depth * 14.0, 9, 10, 9),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? cs.primaryContainer.withValues(alpha: 0.55)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  if (hasChildren)
+                    Icon(
+                      expanded
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_right_rounded,
+                      size: 18,
+                      color: cs.onSurfaceVariant,
+                    )
+                  else
+                    Icon(
+                      isLaw
+                          ? Icons.menu_book_rounded
+                          : Icons.article_outlined,
+                      size: 16,
+                      color: isSelected ? cs.primary : cs.onSurfaceVariant,
+                    ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      node.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: depth == 0 ? 14 : (depth == 1 ? 13.5 : 12.8),
+                        fontWeight: depth <= 1 || isSelected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: isSelected ? cs.primary : cs.onSurface,
+                      ),
+                    ),
+                  ),
+                  if (node.articleCount > 0)
+                    Text(
+                      '${node.articleCount}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (hasChildren && expanded)
+            for (final child in node.children)
+              buildTreeNode(
+                child,
+                depth: depth + 1,
+                ancestorLawId: effectiveLawId,
+                ancestorLawTitle: effectiveLawTitle,
+              ),
+        ],
+      );
+    }
+
+    final treeWidget = QingMeiSectionCard(
+      color: ext.surfacePaper,
+      padding: const EdgeInsets.all(10),
+      child: ListView(
+        children: [
+          for (final root in _lawTree) buildTreeNode(root),
+        ],
+      ),
+    );
+
+    final articlesWidget = QingMeiSectionCard(
+      color: ext.surfacePaper,
+      padding: const EdgeInsets.all(16),
+      child: _selectedLawId == null
+          ? const QingMeiEmptyView(
+              icon: Icons.menu_book_rounded,
+              title: '请从目录树选择法律或章节',
+              subtitle: '支持按「法律分类 → 法律 → 编/章/节」逐级定位条文',
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    if (!splitLayout)
+                      IconButton(
+                        tooltip: '返回目录树',
+                        onPressed: () => setState(() {
+                          _selectedLawId = null;
+                          _selectedLawTitle = null;
+                          _selectedChapterTitle = null;
+                        }),
+                        icon: const Icon(Icons.arrow_back_rounded, size: 19),
+                      ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _selectedLawTitle ?? '电子法条',
+                            style: const TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_selectedChapterTitle != null)
+                            Text(
+                              _selectedChapterTitle!,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        setState(() => _lawSubMode = 1);
+                        if (_searchCtrl.text.trim().isNotEmpty) {
+                          _searchStatutes(
+                            _searchCtrl.text,
+                            scopedLawId: _selectedLawId,
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.search_rounded, size: 16),
+                      label: const Text('搜本法'),
+                    ),
+                  ],
+                ),
+                const Divider(height: 18),
+                Expanded(
+                  child: _loadingLawArticles
+                      ? const QingMeiLoadingView(message: '加载条文中...')
+                      : _lawArticlesError != null
+                          ? QingMeiErrorView(
+                              error: _lawArticlesError!,
+                              onRetry: () => _selectLawNode(
+                                lawId: _selectedLawId!,
+                                lawTitle: _selectedLawTitle ?? '',
+                                chapterTitle: _selectedChapterTitle,
+                              ),
+                            )
+                          : _lawArticles.isEmpty
+                              ? const QingMeiEmptyView(
+                                  icon: Icons.article_outlined,
+                                  title: '该节点暂无条文内容',
+                                  subtitle: '可点击具体子章节或先同步法条库',
+                                )
+                              : ListView.separated(
+                                  itemCount: _lawArticles.length,
+                                  separatorBuilder: (_, _) =>
+                                      const Divider(height: 18),
+                                  itemBuilder: (ctx, i) {
+                                    final art = _lawArticles[i];
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Wrap(
+                                          spacing: 8,
+                                          runSpacing: 4,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          children: [
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: cs.primaryContainer,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                              child: Text(
+                                                art.articleNo,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: cs.onPrimaryContainer,
+                                                ),
+                                              ),
+                                            ),
+                                            if (art.chapterTitle != null &&
+                                                art.chapterTitle!.isNotEmpty)
+                                              Text(
+                                                art.chapterTitle!,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: cs.onSurfaceVariant,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        SelectableText(
+                                          art.content,
+                                          style: const TextStyle(
+                                            fontSize: 14.5,
+                                            height: 1.65,
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                ),
+              ],
+            ),
+    );
+
+    if (splitLayout) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: 330, child: treeWidget),
+          const SizedBox(width: 14),
+          Expanded(child: articlesWidget),
+        ],
+      );
+    }
+
+    return _selectedLawId == null ? treeWidget : articlesWidget;
+  }
+
+  Widget _buildLawKeywordSearchPane(
     ColorScheme cs,
     QingMeiColors ext,
     bool isPhone,
@@ -426,7 +914,9 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                   TextField(
                     controller: _searchCtrl,
                     decoration: InputDecoration(
-                      hintText: '输入关键词，空格分隔（如：民法典 抵押权）',
+                      hintText: _selectedLawTitle != null
+                          ? '在《$_selectedLawTitle》中检索（或清空范围全库搜）'
+                          : '输入关键词，空格分隔（如：民法典 抵押权）',
                       prefixIcon: Icon(Icons.search_rounded, color: cs.primary),
                       suffixIcon: _searchCtrl.text.isNotEmpty
                           ? IconButton(
@@ -440,36 +930,29 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                           : null,
                     ),
                     onChanged: _onSearchChanged,
-                    onSubmitted: _searchStatutes,
+                    onSubmitted: (v) =>
+                        _searchStatutes(v, scopedLawId: _selectedLawId),
                   ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.offline_bolt_rounded,
-                        size: 16,
-                        color: ext.success,
-                      ),
-                      Text(
-                        _checkingVersion
-                            ? '检查版本中...'
-                            : _lawVersion != null &&
-                                    _lawVersion!.totalArticles > 0
-                                ? '${_lawVersion!.version.isEmpty ? "已同步" : "版本 ${_lawVersion!.version}"} · ${_lawVersion!.totalLaws} 部法律 · ${_lawVersion!.totalArticles} 条'
-                                : '尚未同步法条库，点击右上角「同步法条」下载',
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(color: cs.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                  if (_syncingStatutes) ...[
-                    const SizedBox(height: 10),
-                    const LinearProgressIndicator(),
+                  if (_selectedLawTitle != null) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        InputChip(
+                          label: Text('限定范围：$_selectedLawTitle'),
+                          onDeleted: () {
+                            setState(() {
+                              _selectedLawId = null;
+                              _selectedLawTitle = null;
+                              _selectedChapterTitle = null;
+                            });
+                            if (_searchCtrl.text.trim().isNotEmpty) {
+                              _searchStatutes(_searchCtrl.text);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
                   ],
                   const SizedBox(height: 10),
                   Wrap(
@@ -481,7 +964,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                           label: Text(q),
                           onPressed: () {
                             _searchCtrl.text = q;
-                            _searchStatutes(q);
+                            _searchStatutes(q, scopedLawId: _selectedLawId);
                           },
                         ),
                     ],
@@ -702,6 +1185,75 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                         backgroundColor: ext.surfaceContainer,
                       ),
                     ),
+                    if (stats.weekTrend.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        '本周背诵掌握趋势（周一至周日）',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 68,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            for (int i = 0;
+                                i < stats.weekTrend.length && i < 7;
+                                i++)
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    Text(
+                                      '${stats.weekTrend[i]}',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Container(
+                                      width: 14,
+                                      height: (() {
+                                        final maxVal = stats.weekTrend.fold<int>(
+                                            1, (a, b) => a > b ? a : b);
+                                        return (stats.weekTrend[i] /
+                                                    maxVal *
+                                                    32.0)
+                                                .clamp(4.0, 32.0);
+                                      })(),
+                                      decoration: BoxDecoration(
+                                        color: cs.primary,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      const [
+                                        '一',
+                                        '二',
+                                        '三',
+                                        '四',
+                                        '五',
+                                        '六',
+                                        '日'
+                                      ][i],
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -724,7 +1276,11 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                       const SizedBox(width: 8),
                       for (final sub in _reciteSubjects) ...[
                         ChoiceChip(
-                          label: Text(sub.name),
+                          label: Text(
+                            sub.totalCards > 0
+                                ? '${sub.name} (${sub.graspedCount}/${sub.totalCards})'
+                                : sub.name,
+                          ),
                           selected: _selectedSubjectId == sub.id,
                           onSelected: (_) {
                             if (_selectedSubjectId != sub.id) {

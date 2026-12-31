@@ -11,6 +11,7 @@ import '../../../core/theme/qingmei_theme.dart' show QingMeiBreakpoints;
 import '../../widgets/cupertino_rich_content.dart';
 import '../../widgets/cupertino_state_views.dart';
 import '../../widgets/cupertino_toast.dart';
+import 'cupertino_suji_practice_view.dart';
 
 /// Pure Apple HIG Electronic Laws (FTS5 offline search) & 985 Recite Flashcards page.
 class CupertinoLawsRecitePage extends ConsumerStatefulWidget {
@@ -35,10 +36,23 @@ class _CupertinoLawsRecitePageState
   Object? _lawError;
   Timer? _debounce;
 
+  // Law tree browsing state
+  int _lawSubMode = 0; // 0: 目录树, 1: 全文检索
+  List<LawTreeNode> _lawTree = const [];
+  bool _loadingTree = false;
+  final Set<String> _expandedTreeIds = <String>{};
+  String? _selectedLawId;
+  String? _selectedLawTitle;
+  String? _selectedChapterTitle;
+  List<LawArticle> _lawArticles = const [];
+  bool _loadingArticles = false;
+
   // Recite cards state
   bool _loadingRecite = false;
   Object? _reciteError;
   ReciteGraspStats? _stats;
+  List<ReciteSubjectOption> _reciteSubjects = const [];
+  String? _selectedSubjectId;
   List<ReciteCardItem> _cards = const [];
   int _cardIndex = 0;
   bool _flipped = false;
@@ -59,8 +73,56 @@ class _CupertinoLawsRecitePageState
   Future<void> _loadInitial() async {
     await Future.wait([
       _checkLawVersion(),
+      _loadLawTree(),
       _loadReciteData(),
     ]);
+  }
+
+  Future<void> _loadLawTree() async {
+    setState(() => _loadingTree = true);
+    try {
+      final tree = await ref.read(qingMeiApiProvider).lawGetTree();
+      if (!mounted) return;
+      setState(() {
+        _lawTree = tree;
+        _loadingTree = false;
+        if (tree.isNotEmpty && _expandedTreeIds.isEmpty) {
+          _expandedTreeIds.add(tree.first.id);
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingTree = false);
+    }
+  }
+
+  Future<void> _selectLawNode({
+    required String lawId,
+    required String lawTitle,
+    String? chapterTitle,
+    bool isLeaf = false,
+  }) async {
+    setState(() {
+      _selectedLawId = lawId;
+      _selectedLawTitle = lawTitle;
+      _selectedChapterTitle = chapterTitle;
+      _loadingArticles = true;
+    });
+    try {
+      final list = await ref.read(qingMeiApiProvider).lawGetArticles(
+            lawId,
+            chapterTitle: chapterTitle,
+            isLeaf: isLeaf,
+            lawTitle: lawTitle,
+            limit: 150,
+          );
+      if (!mounted) return;
+      setState(() {
+        _lawArticles = list;
+        _loadingArticles = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingArticles = false);
+    }
   }
 
   Future<void> _checkLawVersion() async {
@@ -131,13 +193,19 @@ class _CupertinoLawsRecitePageState
       _reciteError = null;
     });
     try {
+      final biz = ref.read(activeBusinessTypeProvider);
       final api = ref.read(qingMeiApiProvider);
+      List<ReciteSubjectOption> subjects = _reciteSubjects;
+      try {
+        subjects = await api.lawReciteSubjects(businessType: biz);
+      } catch (_) {}
       final results = await Future.wait([
         api.lawReciteStats(),
-        api.lawReciteCards(),
+        api.lawReciteCards(subjectId: _selectedSubjectId),
       ]);
       if (!mounted) return;
       setState(() {
+        _reciteSubjects = subjects;
         _stats = results[0] as ReciteGraspStats;
         _cards = results[1] as List<ReciteCardItem>;
         _cardIndex = 0;
@@ -240,7 +308,11 @@ class _CupertinoLawsRecitePageState
               ),
               1: Padding(
                 padding: EdgeInsets.symmetric(vertical: 6),
-                child: Text('985 背诵卡片', style: TextStyle(fontSize: 13.5)),
+                child: Text('985 背诵', style: TextStyle(fontSize: 13.5)),
+              ),
+              2: Padding(
+                padding: EdgeInsets.symmetric(vertical: 6),
+                child: Text('速记刷题', style: TextStyle(fontSize: 13.5)),
               ),
             },
             onValueChanged: (v) {
@@ -253,7 +325,9 @@ class _CupertinoLawsRecitePageState
           Expanded(
             child: _mode == 0
                 ? _buildStatutesPane(p, isWide, isPhone)
-                : _buildRecitePane(p),
+                : (_mode == 1
+                    ? _buildRecitePane(p)
+                    : const CupertinoSujiPracticeView()),
           ),
         ],
       ),
@@ -270,6 +344,30 @@ class _CupertinoLawsRecitePageState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        CupertinoSlidingSegmentedControl<int>(
+          groupValue: _lawSubMode,
+          children: const {
+            0: Padding(
+              padding: EdgeInsets.symmetric(vertical: 4),
+              child: Text('目录树浏览', style: TextStyle(fontSize: 12.5)),
+            ),
+            1: Padding(
+              padding: EdgeInsets.symmetric(vertical: 4),
+              child: Text('关键词检索', style: TextStyle(fontSize: 12.5)),
+            ),
+          },
+          onValueChanged: (v) {
+            if (v == null) return;
+            setState(() => _lawSubMode = v);
+            if (v == 0 && _lawTree.isEmpty && !_loadingTree) {
+              _loadLawTree();
+            }
+          },
+        ),
+        const SizedBox(height: 10),
+        if (_lawSubMode == 0)
+          Expanded(child: _buildCupertinoLawTree(p, isWide, fontScale))
+        else ...[
         Row(
           children: [
             Expanded(
@@ -378,8 +476,223 @@ class _CupertinoLawsRecitePageState
                             )
                           : _buildHitList(p, showFull: true),
         ),
+        ],
       ],
     );
+  }
+
+  Widget _buildCupertinoLawTree(
+    QingMeiCupertinoPalette p,
+    bool isWide,
+    double fontScale,
+  ) {
+    if (_loadingTree) {
+      return const CupertinoLoadingView(message: '加载法条目录树...');
+    }
+    if (_lawTree.isEmpty) {
+      return const CupertinoEmptyView(
+        icon: CupertinoIcons.book,
+        title: '暂无法条目录树',
+        subtitle: '点击右上角「同步离线法条」即可按分类、法律、编章节浏览',
+      );
+    }
+
+    Widget buildNode(
+      LawTreeNode node, {
+      int depth = 0,
+      String? ancestorLawId,
+      String? ancestorLawTitle,
+    }) {
+      final isCategory = node.nodeType == 0;
+      final isLaw = node.nodeType == 1;
+      final isLeaf = node.nodeType == 4;
+      final effId = isLaw ? node.id : (ancestorLawId ?? node.id);
+      final effTitle = isLaw ? node.title : (ancestorLawTitle ?? node.title);
+      final expanded = _expandedTreeIds.contains(node.id);
+      final hasChildren = node.children.isNotEmpty;
+      final selected = _selectedLawId == effId &&
+          ((isLaw && _selectedChapterTitle == null) ||
+              (!isLaw && !isCategory && _selectedChapterTitle == node.title));
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            onTap: () {
+              if (hasChildren) {
+                setState(() {
+                  if (expanded) {
+                    _expandedTreeIds.remove(node.id);
+                  } else {
+                    _expandedTreeIds.add(node.id);
+                  }
+                });
+              }
+              if (!isCategory) {
+                _selectLawNode(
+                  lawId: effId,
+                  lawTitle: effTitle,
+                  chapterTitle: isLaw || (isLeaf && ancestorLawId == null)
+                      ? null
+                      : node.title,
+                  isLeaf: isLeaf && ancestorLawId == null,
+                );
+              }
+            },
+            child: Container(
+              padding: EdgeInsets.fromLTRB(10.0 + depth * 12.0, 8, 10, 8),
+              decoration: BoxDecoration(
+                color: selected ? p.accentTint : CupertinoColors.transparent,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    hasChildren
+                        ? (expanded
+                            ? CupertinoIcons.chevron_down
+                            : CupertinoIcons.chevron_right)
+                        : CupertinoIcons.doc_text,
+                    size: 14,
+                    color: selected ? p.accent : p.secondaryLabel,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      node.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: depth == 0 ? 14 : 13,
+                        fontWeight: depth <= 1 || selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                        color: selected ? p.accent : p.label,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (hasChildren && expanded)
+            for (final ch in node.children)
+              buildNode(
+                ch,
+                depth: depth + 1,
+                ancestorLawId: effId,
+                ancestorLawTitle: effTitle,
+              ),
+        ],
+      );
+    }
+
+    final treePane = CupertinoGroupedCard(
+      padding: const EdgeInsets.all(10),
+      child: ListView(
+        children: [
+          for (final root in _lawTree) buildNode(root),
+        ],
+      ),
+    );
+
+    final articlePane = CupertinoGroupedCard(
+      padding: const EdgeInsets.all(14),
+      child: _selectedLawId == null
+          ? const CupertinoEmptyView(
+              icon: CupertinoIcons.book,
+              title: '选择左侧法律或编章节',
+              subtitle: '支持按分类 → 法律 → 编章节浏览离线条文',
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    if (!isWide)
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(28, 28),
+                        onPressed: () => setState(() {
+                          _selectedLawId = null;
+                          _selectedLawTitle = null;
+                          _selectedChapterTitle = null;
+                        }),
+                        child: const Icon(CupertinoIcons.back, size: 18),
+                      ),
+                    Expanded(
+                      child: Text(
+                        _selectedChapterTitle != null
+                            ? '${_selectedLawTitle ?? ''} · $_selectedChapterTitle'
+                            : (_selectedLawTitle ?? '条文'),
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: p.label,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: _loadingArticles
+                      ? const CupertinoLoadingView(message: '加载条文中...')
+                      : _lawArticles.isEmpty
+                          ? const CupertinoEmptyView(
+                              icon: CupertinoIcons.doc_text,
+                              title: '该节点暂无条文',
+                            )
+                          : ListView.separated(
+                              itemCount: _lawArticles.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 12),
+                              itemBuilder: (ctx, i) {
+                                final art = _lawArticles[i];
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      art.articleNo,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: p.accent,
+                                        decoration: TextDecoration.none,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      art.content,
+                                      style: TextStyle(
+                                        fontSize: 14 * fontScale,
+                                        height: 1.55,
+                                        color: p.label,
+                                        decoration: TextDecoration.none,
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                ),
+              ],
+            ),
+    );
+
+    if (isWide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: 310, child: treePane),
+          const SizedBox(width: 14),
+          Expanded(child: articlePane),
+        ],
+      );
+    }
+    return _selectedLawId == null ? treePane : articlePane;
   }
 
   Widget _buildHitList(QingMeiCupertinoPalette p, {bool showFull = false}) {
@@ -448,6 +761,66 @@ class _CupertinoLawsRecitePageState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_reciteSubjects.isNotEmpty) ...[
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        minimumSize: Size.zero,
+                        color: _selectedSubjectId == null
+                            ? p.accent
+                            : p.tertiaryFill,
+                        onPressed: () {
+                          if (_selectedSubjectId != null) {
+                            setState(() => _selectedSubjectId = null);
+                            _loadReciteData();
+                          }
+                        },
+                        child: Text(
+                          '全部科目',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: _selectedSubjectId == null
+                                ? CupertinoColors.white
+                                : p.label,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      for (final sub in _reciteSubjects) ...[
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          minimumSize: Size.zero,
+                          color: _selectedSubjectId == sub.id
+                              ? p.accent
+                              : p.tertiaryFill,
+                          onPressed: () {
+                            if (_selectedSubjectId != sub.id) {
+                              setState(() => _selectedSubjectId = sub.id);
+                              _loadReciteData();
+                            }
+                          },
+                          child: Text(
+                            sub.name,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: _selectedSubjectId == sub.id
+                                  ? CupertinoColors.white
+                                  : p.label,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               if (_stats != null) ...[
                 Wrap(
                   spacing: 8,
