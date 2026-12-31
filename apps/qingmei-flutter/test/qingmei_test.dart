@@ -12,6 +12,9 @@ import 'package:qingmei/core/state/app_providers.dart';
 import 'package:qingmei/core/theme/qingmei_theme.dart';
 import 'package:qingmei/features/auth/aliyun_captcha_dialog.dart';
 import 'package:qingmei/features/auth/login_page.dart';
+import 'package:qingmei/features/cbt/cbt_exercise_page.dart';
+import 'package:qingmei/features/personal_bank/personal_bank_page.dart';
+import 'package:qingmei/features/selected_case/selected_case_page.dart';
 import 'package:qingmei/widgets/app_shell.dart';
 import 'package:qingmei/widgets/lesson_player_widget.dart';
 
@@ -20,6 +23,7 @@ class FakeQingMeiTransport implements QingMeiTransport {
   final StreamController<SyncQueueSummary> _syncCtrl =
       StreamController<SyncQueueSummary>.broadcast();
   final List<String> invokedMethods = [];
+  final List<Map<String, dynamic>?> invokedParams = [];
   ClientPreferences storedPrefs = const ClientPreferences();
 
   @override
@@ -31,6 +35,7 @@ class FakeQingMeiTransport implements QingMeiTransport {
   @override
   Future<dynamic> invoke(String method, [Map<String, dynamic>? params]) async {
     invokedMethods.add(method);
+    invokedParams.add(params);
     switch (method) {
       case 'prefs_get':
         return storedPrefs.toJson();
@@ -157,6 +162,85 @@ class FakeQingMeiTransport implements QingMeiTransport {
         };
       case 'sync_list_pending':
         return [];
+      case 'session_get_business_types':
+        return ['fakao', 'fashuo'];
+      case 'exercise_get_paper':
+        return {
+          'paperId': 'p-1',
+          'recordId': 'rec-1',
+          'title': '民法客观测试卷',
+          'isSubjective': false,
+          'elapsedSecs': 10,
+          'questions': [
+            {
+              'id': 'q-1',
+              'kind': 'singleChoice',
+              'stemHtml': '<p>测试题干</p>',
+              'options': [
+                {'key': 'A', 'contentHtml': '选项A'},
+                {'key': 'B', 'contentHtml': '选项B'},
+              ],
+              'correctAnswer': 'A',
+            },
+          ],
+        };
+      case 'exercise_save_answer':
+        return {'pendingCount': 0, 'failedCount': 0, 'isSyncing': false};
+      case 'exercise_submit_paper':
+      case 'exercise_get_report':
+        return {
+          'recordId': 'rec-1',
+          'paperId': 'p-1',
+          'title': '民法客观测试卷',
+          'totalCount': 1,
+          'answeredCount': 1,
+          'correctCount': 1,
+          'wrongCount': 0,
+          'accuracy': 100.0,
+          'elapsedSecs': 15,
+          'score': 10.0,
+          'maxScore': 10.0,
+          'items': [
+            {
+              'questionId': 'q-1',
+              'index': 1,
+              'userAnswer': 'A',
+              'correctAnswer': 'A',
+              'isCorrect': true,
+            },
+          ],
+        };
+      case 'pb_list_by_knowledge':
+        return [
+          {
+            'id': 'grp-1',
+            'questionTypeId': '101',
+            'name': '民法总则',
+            'count': 1,
+            'children': [],
+          },
+        ];
+      case 'pb_detail_by_knowledge':
+        return {
+          'records': [
+            {
+              'id': 'q-wrong-1',
+              'kind': 'singleChoice',
+              'stemHtml': '<p>错题示例</p>',
+              'options': [
+                {'key': 'A', 'contentHtml': '选项A'},
+              ],
+              'correctAnswer': 'A',
+              'userAnswer': 'B',
+            },
+          ],
+          'total': 1,
+          'pageNum': 1,
+          'pageSize': 30,
+          'hasMore': false,
+        };
+      case 'pb_delete_wrong_question':
+        return null;
       default:
         return {};
     }
@@ -636,6 +720,204 @@ void main() {
       expect(find.text('记时间戳'), findsNothing);
       expect(find.byTooltip('快进 15 秒'), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('P0 & P1 Client Flow Regression Tests', () {
+    testWidgets(
+        'CBT post-submit "查看报告" reopens report without calling exercise_submit_paper again',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const CbtExercisePage(paperId: 'p-1', title: '民法客观测试卷'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap submit -> confirm
+      await tester.tap(find.text('交卷'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认交卷').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        fake.invokedMethods.where((m) => m == 'exercise_submit_paper').length,
+        1,
+      );
+      expect(find.text('成绩报告'), findsOneWidget);
+
+      // Dismiss report modal
+      Navigator.of(tester.element(find.text('成绩报告'))).pop();
+      await tester.pumpAndSettle();
+
+      // Button now says "查看报告"; tapping it must NOT trigger a 2nd submit
+      expect(find.text('查看报告'), findsOneWidget);
+      await tester.tap(find.text('查看报告'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('成绩报告'), findsOneWidget);
+      expect(
+        fake.invokedMethods.where((m) => m == 'exercise_submit_paper').length,
+        1,
+      );
+    });
+
+    testWidgets(
+        'CBT viewReportOnly invokes exercise_get_report without submitting',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const CbtExercisePage(
+              paperId: 'p-1',
+              recordId: 'rec-1',
+              viewReportOnly: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('exercise_get_report'));
+      expect(fake.invokedMethods, isNot(contains('exercise_submit_paper')));
+      expect(find.text('成绩报告'), findsOneWidget);
+    });
+
+    testWidgets(
+        'PersonalBank wrong tab renders wrong-redo and deletes single wrong question via pb_delete_wrong_question',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const Scaffold(body: PersonalBankPage()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('重刷错题'), findsOneWidget);
+      expect(find.byTooltip('删除错题'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('删除错题'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('pb_delete_wrong_question'));
+    });
+
+    testWidgets(
+        'LessonPlayerWidget emits onHeartbeat on dispose with consistent seconds',
+        (tester) async {
+      final heartbeats = <(int, int, int, double, bool)>[];
+      const info = LessonPlayInfo(
+        lessonId: 'L-HB',
+        title: '心跳测试课时',
+        fileId: '387702300000000111',
+        psign: 'jwt',
+        lastPlayPosition: 120,
+        durationSecs: 1800,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: Scaffold(
+              body: LessonPlayerWidget(
+                playInfo: info,
+                onHeartbeat: ({
+                  required positionSecs,
+                  required durationSecs,
+                  required playbackRate,
+                  required isPaused,
+                  required isEnded,
+                  required viewTimeMs,
+                }) {
+                  heartbeats.add((
+                    positionSecs,
+                    durationSecs,
+                    isPaused ? 0 : 1,
+                    playbackRate,
+                    isEnded,
+                  ));
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Unmount widget -> must trigger terminal heartbeat with pos=120, dur=1800
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      expect(heartbeats, isNotEmpty);
+      expect(heartbeats.last.$1, 120);
+      expect(heartbeats.last.$2, 1800);
+      expect(heartbeats.last.$5, isTrue);
+    });
+
+    testWidgets('SelectedCasePage guards Fashuo mode with clear Fakao-only notice',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      final container = ProviderContainer(
+        overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+      );
+      addTearDown(container.dispose);
+
+      // Force session to Fashuo
+      container.read(sessionProvider.notifier).state = const AuthSessionInfo(
+        isAuthenticated: true,
+        businessType: BusinessType.fashuo,
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const Scaffold(body: SelectedCasePage()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('精选案例仅适用于法考主观题'), findsOneWidget);
+      expect(find.text('切换至法考'), findsOneWidget);
     });
   });
 }

@@ -210,9 +210,24 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
         | "/api/office/question/list/selectCatalogByParentIdV2" => {
             raw_fixture("live_catalog_fakao_obj.json")
         }
+        "/api/office/question/list/questionType" => ok_json(json!([
+            { "id": 702, "name": "客观题真题", "catalogId": 267, "legalQuestionType": 0 }
+        ])),
         "/api/p3/question/list/appCatalog" => ok_json(json!([
-            { "id": 9001, "content": "2025年法考客观题卷一", "count": 100, "schedule": 40, "year": "2025" },
-            { "id": 9002, "content": "2024年法考客观题卷一", "count": 100, "schedule": 100, "year": "2024" }
+            {
+                "id": 9000,
+                "content": "2025年",
+                "subList": [
+                    { "id": 9001, "content": "法考客观题卷一", "count": 100, "schedule": 40 }
+                ]
+            },
+            {
+                "id": 9010,
+                "content": "2024年",
+                "subList": [
+                    { "id": 9002, "content": "法考客观题卷一", "count": 100, "schedule": 100 }
+                ]
+            }
         ])),
         "/api/intelligentTestPaper/getFilterCondition/104" => ok_json(json!({
             "typeDto": [{
@@ -307,21 +322,25 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
         "/api/office/student/grasp/emphasisGraspStatistics" => {
             ok_json(json!({ "emphasisNum": 48 }))
         }
-        "/api/student/grasp/save" => ok_json(Value::Null),
+        "/api/student/grasp/save" | "/api/question/answer/emphasis" => ok_json(Value::Null),
         // Domain 6: Courses
         "/api/course/page/myCourseProductTypeList" => {
-            ok_json(json!([{ "typeId": 1, "typeName": "精讲班", "count": 3 }]))
+            ok_json(json!([{ "typeId": 1, "typeTitle": "精讲班", "count": 3 }]))
         }
         "/api/course/page/mycourse" => ok_json(json!({
             "total": 1,
-            "records": [{ "productId": "p-100", "title": "2027刑法精讲", "totalLessons": 20, "learnedLessons": 5 }]
+            "records": [{ "productId": "p-100", "productName": "2027刑法精讲", "detailPage": "https://cdn.example.com/c.png", "totalLessons": 20, "studyLessons": 5, "expireTimeLabel": "2027-12-31到期" }]
         })),
         "/api/office/zhuma/emall/getOpenClass" => ok_json(json!({ "id": 108 })),
         "/api/office/zhuma/emall/listByTypeId" => ok_json(json!([
             { "propertyName": "科目分类", "propertyValueInfoList": [{ "id": 1, "propertyValue": "民法" }] },
             { "propertyName": "授课名师", "propertyValueInfoList": [{ "id": 59, "propertyValue": "孟献贵" }] }
         ])),
-        "/api/office/school/emall/listProductOpenClass" => raw_fixture("live_open_class_list.json"),
+        "/api/office/zhuma/emall/getOpenClassList"
+        | "/api/office/school/emall/listProductOpenClass" => raw_fixture("live_open_class_list.json"),
+        "/api/emall/product/detail/static" => ok_json(json!({ "skuId": "sku-p-100" })),
+        "/api/office/package/lesson/selectLessonsInfo" => ok_json(json!({ "videoMark": 0 })),
+        "/api/office/app/emall/getWareWithWatermarkV2" => ok_json(Value::Null),
         "/api/app/emall/product/coursePackage" => ok_json(json!({
             "product": { "productId": "p-100", "title": "2027刑法精讲", "teachers": [{ "id": 45, "name": "柏浪涛" }] },
             "packageProgressDTOList": [{ "cataId": "c-1", "cataName": "第一章 总则", "lessonCount": 4, "learnedCount": 1 }]
@@ -362,11 +381,14 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
         })),
         // Domain 7: Study Center
         "/api/office/today/task/taskDetail" => ok_json(json!({
-            "dailyTaskInfo": [{ "id": "t1", "lessonName": "今日民法任务", "studyStatus": 1 }]
+            "dailyTaskInfo": { "id": "t1", "practiceName": "今日民法任务", "taskStatus": 3 }
         })),
-        "/api/office/today/task/taskCalendar" => ok_json(json!([
-            { "date": "2026-12-30", "totalTasks": 3, "completedTasks": 2, "studyStatus": 2 }
-        ])),
+        "/api/today/task/taskCalendar" => ok_json(json!({
+            "yearMonthLabel": "2026-12",
+            "calendarDataList": [
+                { "taskDate": 1798560000000i64, "dayNum": 30, "taskStatus": 3 }
+            ]
+        })),
         "/api/course/table/list/course/table" | "/api/course/table/list/course/table/week" => {
             raw_fixture("synthetic_study_schedule_month.json")
         }
@@ -412,6 +434,9 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
         })),
         "/api/crmUserPushMessageUnread/updateRead" => ok_json(Value::Null),
         // Domain 8: Quiz, Experience & News
+        "/api/simulation/classroom/getTypeV2" => {
+            ok_json(json!([{ "id": "topic", "name": "随堂测试" }, { "id": "mokao", "name": "模考" }, { "id": "daily", "name": "每日打卡" }]))
+        }
         "/api/classroom/listUserSkuFromClassroom" => {
             ok_json(json!([{ "skuId": "sku-1", "title": "2027先锋全程班" }]))
         }
@@ -431,7 +456,7 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
         ])),
         "/api/experience/sharing/update" => ok_json(Value::Null),
         "/api/pcNews/getPcCategoryList" => raw_fixture("live_news_categories.json"),
-        "/api/pcNews/list" => raw_fixture("live_news_list.json"),
+        "/api/pcNews/list" | "/api/pcNews/getTagsNewsList" => raw_fixture("live_news_list.json"),
         "/api/pcNews/getNewsDetail" => raw_fixture("live_news_detail.json"),
         "/api/pcNews/getHotNews" => raw_fixture("live_news_hot_news.json"),
         "/api/pcNews/getHotTags" => raw_fixture("live_news_hot_tags.json"),
@@ -1926,7 +1951,7 @@ async fn lesson_player_live_zhuma_protocol_shapes_work_end_to_end() {
             "saleModel": 1,
             "validityPeriod": 0,
             "nowTime": 1767088800000i64,
-            "playTime": 185,
+            "lastPlayPosition": 185000,
             "duration": 3600,
             "videoId": "387702300000001234",
             "videoSign": {
@@ -2175,6 +2200,777 @@ async fn lesson_player_live_zhuma_protocol_shapes_work_end_to_end() {
     let my = rank.my_rank.unwrap();
     assert_eq!(my.rank, 0);
     assert_eq!(my.duration_secs, 40 * 60);
+
+    handle.abort();
+}
+
+/// Comprehensive regression test covering all 12 P0 and core P1 audit fixes:
+/// - P0-01: PersonalBankStats `faultNum`/`collectNum`/`noteNum`/`answerNum`
+/// - P0-02: `answerResule` nested `answerResult` + `listQuestionAnalysis` + `getQuestionAnalysisById`
+/// - P0-03: Past exams `appCatalog` unpacking `subList`
+/// - P0-04: `clear_records` `cleanUpType` ("0"/"1"/"2") + `userId`/`questionTypeId`/`includeSingleJudgeQuestions`
+/// - P0-05: Smart volumes `typeName`/`volumeName`, recursive catalog tree, free-drill vs AI mock split
+/// - P0-06: Recite card importance -> `/api/question/answer/emphasis` without mutating grasp status
+/// - P0-07: `taskCalendar` path `/api/today/task/taskCalendar` + ms timestamp + `calendarDataList`
+/// - P0-08: Quizzes `getTypeV2` dynamic type + integer status filters
+/// - P0-09: `qa_answer` `{ parentId, qaText, iconList, skuId }`
+/// - P0-10: `LessonPlayInfo::last_play_position` ms -> seconds conversion
+/// - P0-11: News tag filter -> `/api/pcNews/getTagsNewsList` numeric `tagId`
+/// - P0-12: Playback heartbeat -> `POST /api/heart/beat/jump` (ms `playPos`/`duration`, Beijing `moment`)
+/// - P1-01: `logout` unsigned (does NOT re-issue `/api/x/sgn/issue`)
+/// - P1-02: `switch_business_type` rejects non-200 without mutating local store
+/// - P1-10/11/13/14/16/18: `my_courses` (`typeTitle`/`detailPage`/`studyLessons`/`expireTimeLabel`),
+///   `studyStatus` (2=learned vs 1=recent), CDN `detail/static`, AI 500ms -> 0s, `watch_history` full-page
+///   `has_more`, Fashuo `90` experience posts.
+#[tokio::test]
+async fn p0_and_p1_audit_regression_suite_verified_end_to_end() {
+    use qingmei_shared::{LessonHeartbeatRequest, ScheduleStatus};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let sgn_issue_count = Arc::new(AtomicUsize::new(0));
+    let grasp_save_count = Arc::new(AtomicUsize::new(0));
+    let emphasis_count = Arc::new(AtomicUsize::new(0));
+
+    let issue_c = sgn_issue_count.clone();
+    let grasp_c = grasp_save_count.clone();
+    let emph_c = emphasis_count.clone();
+
+    let handler: MockHandler = Arc::new(move |req: &RecordedRequest| {
+        if req.path == "/api/office/student/businessType/insert" {
+            let env = json!({
+                "status": 1,
+                "code": 1,
+                "msg": "切换考种失败",
+                "data": null
+            });
+            return (200, "application/json", env.to_string().into_bytes());
+        }
+
+        let data: Value = match req.path.as_str() {
+            "/api/x/sgn/issue" => {
+                issue_c.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "sId": "sid-p0-reg",
+                    "sKey": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+                    "aId": "qingmei-test",
+                    "expireSeconds": 3600,
+                    "dateTime": chrono::Utc::now().timestamp_millis()
+                })
+            }
+            "/api/x/sgn/revoke" => json!({}),
+            "/api/office/userLogin/logout" => json!({}),
+            // P0-01: PersonalBankStats
+            "/api/common/question/bank/mineQuestionBankV2" => json!({
+                "faultNum": 42,
+                "collectNum": 18,
+                "noteNum": 9,
+                "answerNum": 256,
+                "accuracy": 81.5
+            }),
+            "/api/remove/config/queryUserRemoveConfig" => json!({ "id": "rc1", "times": 2 }),
+            // P0-02: answerResule nested answerResult + listQuestionAnalysis + getQuestionAnalysisById
+            "/api/question/answer/answerResule" => json!({
+                "answerResult": {
+                    "id": "ans-p0",
+                    "catalogId": "cat-p0",
+                    "catalogName": "刑法模考",
+                    "questionNum": 2,
+                    "faultNum": 1,
+                    "totalPoints": 15.5,
+                    "fullMark": 30.0,
+                    "elapsedTime": 120
+                }
+            }),
+            "/api/office/question/v2/listQuestionAnalysis" => json!([
+                {
+                    "questionId": "q-101",
+                    "answerRecordId": "rec-501",
+                    "userOptions": "A",
+                    "rightOptions": "A",
+                    "isRight": 1
+                },
+                {
+                    "questionId": "q-102",
+                    "answerRecordId": "rec-502",
+                    "userOptions": "B",
+                    "rightOptions": "C",
+                    "isRight": 0
+                }
+            ]),
+            "/api/office/question/v2/getQuestionAnalysisById" => json!({
+                "questionId": "q-102",
+                "userScore": 8.0,
+                "subScore": 12.0,
+                "aiComment": "踩分准确",
+                "subKeyWordList": [
+                    {
+                        "id": "kw-1",
+                        "text": "正当防卫",
+                        "score": 4.0,
+                        "userScore": 4.0,
+                        "isHit": true,
+                        "suggestionAnalysis": "阐述清晰"
+                    }
+                ]
+            }),
+            "/api/question/answer/record/answerV2" => json!({ "answerId": "ans-p0" }),
+            "/api/office/question/answer/aiSemanticScoreStatus" => json!({ "status": 2 }),
+            // P0-03: appCatalog subList unpacking
+            "/api/office/question/list/questionType" => json!([
+                { "id": "700", "catalogId": "900", "name": "客观真题" }
+            ]),
+            "/api/p3/question/list/appCatalog" => json!([
+                {
+                    "id": "yr-2025",
+                    "content": "2025年真题",
+                    "subList": [
+                        { "id": "paper-2025-1", "content": "2025年客观题卷一", "count": 100, "schedule": 20 },
+                        { "id": "paper-2025-2", "content": "2025年客观题卷二", "count": 100, "schedule": 0 }
+                    ]
+                }
+            ]),
+            // P0-04: clear_records
+            "/api/question/answer/record/delete" => json!({}),
+            // P0-05: smart volume filters + catalog + free-drill vs AI mock
+            "/api/intelligentTestPaper/getFilterCondition/104" => json!({
+                "typeDto": [
+                    {
+                        "testPaperType": 1,
+                        "typeName": "全真模拟",
+                        "volumeTypeDtoList": [
+                            { "volumeType": 11, "volumeName": "卷一" },
+                            { "volumeType": 12, "volumeName": "卷二" }
+                        ]
+                    }
+                ]
+            }),
+            "/api/question/catalog/listSmartGroupVolumesCatalog" => json!([
+                {
+                    "catalogId": "sv-root-1",
+                    "subjectCode": "xingfa",
+                    "name": "刑法",
+                    "children": [
+                        { "catalogId": "sv-leaf-1", "name": "犯罪构成", "count": 50 }
+                    ]
+                }
+            ]),
+            "/api/question/v2/selectByCatalogId" => json!({
+                "id": "ans-smart-free",
+                "catalogId": "sv-leaf-1",
+                "catalogName": "自由组卷",
+                "questions": [
+                    { "id": "q-sv-1", "kind": "00", "stem": "<p>测试题</p>", "options": [] }
+                ]
+            }),
+            "/api/intelligentTestPaper/getAiQuestionList" => json!({
+                "id": "ans-smart-ai",
+                "catalogId": "11",
+                "catalogName": "AI整卷模考",
+                "questions": [
+                    { "id": "q-ai-1", "kind": "01", "stem": "<p>AI题</p>", "options": [] }
+                ]
+            }),
+            // P0-06: recite emphasis vs grasp/save
+            "/api/question/answer/emphasis" => {
+                emph_c.fetch_add(1, Ordering::SeqCst);
+                json!({})
+            }
+            "/api/student/grasp/save" => {
+                grasp_c.fetch_add(1, Ordering::SeqCst);
+                json!({})
+            }
+            // P0-07: taskCalendar (without /office)
+            "/api/today/task/taskCalendar" => json!({
+                "calendarDataList": [
+                    { "taskDate": "2026-12-01", "taskStatus": 3, "totalTasks": 3, "completedTasks": 3 },
+                    { "taskDate": "2026-12-02", "taskStatus": 1, "totalTasks": 2, "completedTasks": 0 }
+                ]
+            }),
+            // P0-08: quiz getTypeV2 + pcClassroomList
+            "/api/simulation/classroom/getTypeV2" => json!([
+                { "id": "topic", "name": "随堂测试" },
+                { "id": "mokao", "name": "模考大赛" }
+            ]),
+            "/api/simulation/classroom/pcClassroomList" => json!({
+                "total": 1,
+                "list": [
+                    {
+                        "id": "quiz-1",
+                        "paperId": "p-quiz-1",
+                        "practiceAnswerId": "ans-quiz-1",
+                        "title": "刑法随堂测",
+                        "questionNum": 10,
+                        "doneNum": 10
+                    }
+                ]
+            }),
+            // P0-09: qaAnswer
+            "/api/office/professionalQa/qaAnswer" => json!({}),
+            // P0-10 & P1-13: detail/static + getLessonsInfoV3 (ms -> s)
+            "/api/emall/product/detail/static" => json!({
+                "product": { "productId": "prod-cdn-1" },
+                "productSku": { "skuId": "sku-cdn-1" }
+            }),
+            "/api/office/package/lesson/selectLessonsInfo" => json!({ "videoMark": 0 }),
+            "/api/office/emall/product/getLessonsInfoV3" => json!({
+                "lessonId": "L-MS",
+                "lessonName": "毫秒进度测试",
+                "hasBuy": true,
+                "duration": 1800,
+                "lastPlayPosition": 300000
+            }),
+            // P0-11: news getTagsNewsList
+            "/api/pcNews/getTagsNewsList" => json!({
+                "total": 1,
+                "list": [{ "id": "n-tag-1", "title": "民法典新规" }]
+            }),
+            // P0-12: heartbeat jump
+            "/api/heart/beat/jump" => json!({}),
+            // P1-10 & P1-11: my_course_types, my_courses, queryMainVideo
+            "/api/course/page/myCourseProductTypeList" => json!([
+                { "typeId": "1", "typeTitle": "系统班" }
+            ]),
+            "/api/course/page/mycourse" => json!({
+                "detailPage": {
+                    "total": 1,
+                    "records": [{
+                        "productId": "prod-1",
+                        "packageId": "pkg-1",
+                        "productName": "2026客观系统班",
+                        "lessonNum": 100,
+                        "studyLessons": 25,
+                        "expireTimeLabel": "2026-12-31到期",
+                        "whetherExpiration": 0
+                    }]
+                }
+            }),
+            "/api/app/emall/product/queryMainVideo" => json!([
+                { "lessonId": "L-DONE", "lessonName": "已学完课时", "studyStatus": 2, "duration": 1200 },
+                { "lessonId": "L-RECENT", "lessonName": "最近学习课时", "studyStatus": 1, "duration": 1200 }
+            ]),
+            // P1-14: AI summary 500ms -> 0s (not 500s!)
+            "/api/video/summery/node/vid-500ms" => json!({
+                "content": "总览",
+                "children": [
+                    { "content": "开场导学", "time": 500, "timeLong": 65000 }
+                ]
+            }),
+            "/api/crmKnowledgeVideo/queryVideoKnowledgeList" => json!({
+                "knowledge": [
+                    { "videoTime": 500, "knowledgeContent": ["第一句开场"] }
+                ]
+            }),
+            // P1-16: watch_history without total (full-page has_more)
+            "/api/course/history/page" => json!([
+                {
+                    "date": "2026-12-30",
+                    "userCourseVos": [
+                        {
+                            "productId": "prod-1",
+                            "productSpecId": "sku-1",
+                            "lessonId": "L1",
+                            "lessonName": "第1讲",
+                            "lastStudyRate": 0.5
+                        },
+                        {
+                            "productId": "prod-1",
+                            "productSpecId": "sku-1",
+                            "lessonId": "L2",
+                            "lessonName": "第2讲",
+                            "lastStudyRate": 0.8
+                        }
+                    ]
+                }
+            ]),
+            // P1-18: experience Fashuo 90
+            "/api/experience/sharing/queryPageList" => json!({
+                "total": 1,
+                "records": [{ "id": "exp-90", "postTitle": "法硕非法学一战上岸" }]
+            }),
+            other => panic!("unexpected path in regression suite: {other}"),
+        };
+
+        ok_json(data)
+    });
+
+    let (base_url, recorded, handle) = spawn_mock_server(handler).await;
+    let store = Arc::new(MemorySessionStore::default());
+    store
+        .save(&SessionCredentials {
+            mtoken: "tok-p0-reg".into(),
+            stoken: "tok-p0-reg".into(),
+            x_sld: String::new(),
+            user_id: Some("u-p0".into()),
+            nickname: Some("回归测试".into()),
+            masked_phone: Some("138****8000".into()),
+            avatar_url: None,
+            business_type: BusinessType::Fakao,
+        })
+        .unwrap();
+    let client = QingMeiClient::with_base_urls(store.clone(), base_url.clone(), base_url).unwrap();
+
+    // P0-01
+    let stats = client.personal_bank().stats(BusinessType::Fakao).await.unwrap();
+    assert_eq!(stats.wrong_count, 42);
+    assert_eq!(stats.favorite_count, 18);
+    assert_eq!(stats.note_count, 9);
+    assert_eq!(stats.history_count, 256);
+
+    // P0-02
+    let report = client.exercise().practice_report("ans-p0").await.unwrap();
+    assert_eq!(report.total_count, 2);
+    assert_eq!(report.wrong_count, 1);
+    assert_eq!(report.correct_count, 1);
+    assert_eq!(report.score, Some(15.5));
+    assert_eq!(report.max_score, Some(30.0));
+    assert_eq!(report.items.len(), 2);
+
+    let ai_score = client
+        .exercise()
+        .ai_score_subjective(&AiSubjectiveScoreRequest {
+            question_id: "q-102".into(),
+            sub_question_id: None,
+            user_answer: "构成正当防卫".into(),
+            paper_id: Some("cat-p0".into()),
+            record_id: Some("ans-p0".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(ai_score.earned_score, 8.0);
+    assert_eq!(ai_score.max_score, 12.0);
+    assert_eq!(ai_score.points.len(), 1);
+    assert!(ai_score.points[0].hit);
+
+    // P0-03
+    let past = client.question_bank().past_exams(BusinessType::Fakao, false).await.unwrap();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].papers.len(), 2);
+    assert_eq!(past[0].papers[0].paper_id, "paper-2025-1");
+
+    // P0-04
+    client
+        .question_bank()
+        .clear_records_full(
+            BusinessType::Fakao,
+            "1",
+            &["cat-1".into()],
+            Some("101"),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // P0-05
+    let sv_filters = client
+        .question_bank()
+        .smart_volume_filters(BusinessType::Fakao)
+        .await
+        .unwrap();
+    assert_eq!(sv_filters.question_types[0].label, "全真模拟");
+    assert_eq!(sv_filters.difficulties[0].label, "卷一");
+    let sv_tree = client
+        .question_bank()
+        .smart_volumes(BusinessType::Fakao)
+        .await
+        .unwrap();
+    assert_eq!(sv_tree[0].subject_code.as_deref(), Some("xingfa"));
+    assert_eq!(sv_tree[0].children.len(), 1);
+    let free_paper = client
+        .question_bank()
+        .generate_smart_volume_paper(&SmartVolumeRequest {
+            business_type: BusinessType::Fakao,
+            subject_ids: vec!["xingfa".into()],
+            years: vec![],
+            question_type_ids: vec![],
+            difficulty: None,
+            question_count: 10,
+            exclude_done: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(free_paper.paper_id, "sv-leaf-1");
+    let ai_paper = client
+        .question_bank()
+        .generate_smart_volume_paper(&SmartVolumeRequest {
+            business_type: BusinessType::Fakao,
+            subject_ids: vec![],
+            years: vec![],
+            question_type_ids: vec!["1".into()],
+            difficulty: Some("11".into()),
+            question_count: 100,
+            exclude_done: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ai_paper.paper_id, "11");
+
+    // P0-06: importance-only does NOT call grasp/save
+    client
+        .laws_recite()
+        .update_recite_card_full(
+            &UpdateReciteCardStatusRequest {
+                card_id: "card-9".into(),
+                grasp_status: None,
+                is_important: Some(true),
+            },
+            Some("ans-card-9"),
+            Some(BusinessType::Fashuo),
+        )
+        .await
+        .unwrap();
+    assert_eq!(emphasis_count.load(Ordering::SeqCst), 1);
+    assert_eq!(grasp_save_count.load(Ordering::SeqCst), 0);
+
+    // P0-07
+    let cal = client
+        .study_center()
+        .task_calendar_for_course(Some("prod-1"), Some("sku-1"), "2026-12", 2)
+        .await
+        .unwrap();
+    assert_eq!(cal.len(), 2);
+    assert_eq!(cal[0].status, ScheduleStatus::Learned);
+
+    // P0-08
+    let qtypes = client.quiz_news().quiz_types(BusinessType::Fakao).await.unwrap();
+    assert_eq!(qtypes.len(), 2);
+    let quizzes = client
+        .quiz_news()
+        .quizzes_full(
+            &QuizFilterParams {
+                business_type: BusinessType::Fakao,
+                category: QuizCategory::Classroom,
+                sku_id: None,
+                subject_id: None,
+                status: Some("2".into()),
+                completion: Some("1".into()),
+                page_num: 1,
+                page_size: 10,
+            },
+            Some("topic"),
+            Some("刑法"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(quizzes.records[0].practice_answer_id.as_deref(), Some("ans-quiz-1"));
+
+    // P0-09
+    client
+        .study_center()
+        .qa_answer_full(
+            &QaAnswerRequest {
+                qa_id: "qa-88".into(),
+                content: "补充追问内容".into(),
+            },
+            Some("sku-1"),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // P0-10 & P1-13
+    let play = client
+        .courses()
+        .lesson_play_info_full("L-MS", Some("prod-cdn-1"), None, false)
+        .await
+        .unwrap();
+    assert_eq!(play.last_play_position, 300);
+
+    // P0-11
+    let tagged_news = client
+        .quiz_news()
+        .news_list(BusinessType::Fakao, None, Some("888"), 1, 10)
+        .await
+        .unwrap();
+    assert_eq!(tagged_news.records[0].id, "n-tag-1");
+
+    // P0-12
+    client
+        .courses()
+        .report_heartbeat(&LessonHeartbeatRequest {
+            lesson_id: "L-MS".into(),
+            product_id: "prod-cdn-1".into(),
+            sku_id: Some("sku-cdn-1".into()),
+            play_pos_secs: 120.0,
+            duration_secs: 1800.0,
+            playback_rate: 1.5,
+            is_paused: false,
+            is_ended: false,
+            is_live: false,
+            whether_audition: false,
+            view_time_ms: 60_000,
+            tips: None,
+        })
+        .await
+        .unwrap();
+
+    // P1-10 & P1-11
+    let c_types = client.courses().my_course_types(BusinessType::Fakao).await.unwrap();
+    assert_eq!(c_types[0].name, "系统班");
+    let my_c = client
+        .courses()
+        .my_courses(BusinessType::Fakao, CourseFilterTab::All, Some("1"), 1, 10)
+        .await
+        .unwrap();
+    assert_eq!(my_c.records[0].learned_lessons, 25);
+    assert_eq!(my_c.records[0].expire_date.as_deref(), Some("2026-12-31到期"));
+
+    // P1-14: 500ms -> 0s (not 500s)
+    let ai_500 = client.courses().ai_video_summary("vid-500ms").await.unwrap();
+    assert_eq!(ai_500.knowledge_nodes[0].start_secs, 0);
+
+    // P1-16: watch_history has_more heuristic when total omitted
+    let wh = client.study_center().watch_history(1, 2).await.unwrap();
+    assert_eq!(wh.records.len(), 2);
+    assert!(wh.has_more);
+    assert_eq!(wh.records[0].spec_id.as_deref(), Some("sku-1"));
+
+    // P1-18: Fashuo 90 experience posts
+    let exp90 = client
+        .quiz_news()
+        .experience_posts_for(BusinessType::Fashuo, None, 1, 10)
+        .await
+        .unwrap();
+    assert_eq!(exp90.records[0].id, "exp-90");
+
+    // P1-02: switch_business_type rejects 30007 without mutating local store
+    assert!(client
+        .switch_business_type(BusinessType::Fashuo)
+        .await
+        .is_err());
+    assert_eq!(
+        store.load().unwrap().unwrap().business_type,
+        BusinessType::Fakao
+    );
+
+    // P1-01: logout is unsigned (does NOT trigger another /api/x/sgn/issue)
+    let issues_before_logout = sgn_issue_count.load(Ordering::SeqCst);
+    client.logout().await.unwrap();
+    assert_eq!(sgn_issue_count.load(Ordering::SeqCst), issues_before_logout);
+
+    // Verify wire request payloads captured by mock server
+    let log = recorded.lock().unwrap();
+    let parse_body = |path: &str| -> Value {
+        let req = log
+            .iter()
+            .find(|r| r.path == path)
+            .unwrap_or_else(|| panic!("missing recorded request for {path}"));
+        serde_json::from_str(&req.body).unwrap_or_else(|_| json!({}))
+    };
+
+    let clear_req = parse_body("/api/question/answer/record/delete");
+    assert_eq!(clear_req["cleanUpType"], "1");
+    assert_eq!(clear_req["userId"], "u-p0");
+    assert_eq!(clear_req["questionTypeId"], 101);
+    assert_eq!(clear_req["includeSingleJudgeQuestions"], true);
+
+    let ai_save_req = parse_body("/api/question/answer/record/answerV2");
+    assert_eq!(ai_save_req["answerStatus"], "0");
+
+    let qa_req = parse_body("/api/office/professionalQa/qaAnswer");
+    assert_eq!(qa_req["parentId"], "qa-88");
+    assert_eq!(qa_req["qaText"], "补充追问内容");
+    assert_eq!(qa_req["skuId"], "sku-1");
+
+    let hb_req = parse_body("/api/heart/beat/jump");
+    assert_eq!(hb_req["playPos"], 120_000);
+    assert_eq!(hb_req["duration"], 1_800_000);
+    assert_eq!(hb_req["moment"].as_str().unwrap_or("").len(), 19);
+
+    let news_tag_req = parse_body("/api/pcNews/getTagsNewsList");
+    assert_eq!(news_tag_req["tagId"], 888);
+
+    let exp_req = parse_body("/api/experience/sharing/queryPageList");
+    assert_eq!(exp_req["businessType"], 90);
+
+    handle.abort();
+}
+
+/// P1-05 regression: offline sync queue coalescing key distinguishes distinct
+/// `sub_question_id` values under the same subjective `question_id`.
+#[test]
+fn sync_queue_coalesces_distinct_sub_questions_separately() {
+    let db = QingMeiDatabase::open_in_memory().unwrap();
+    let store = Arc::new(MemorySessionStore::default());
+    let client = Arc::new(
+        QingMeiClient::with_base_urls(store, "http://127.0.0.1:9", "http://127.0.0.1:9").unwrap(),
+    );
+    let sync = SyncEngine::new(db.clone(), client);
+
+    sync.enqueue_answer_draft(&SaveAnswerRequest {
+        paper_id: "p-subj-1".into(),
+        record_id: Some("rec-1".into()),
+        item: AnswerItemPayload {
+            question_id: "q-subj-1".into(),
+            sub_question_id: Some("sub-1".into()),
+            answer: "第一问答案".into(),
+            elapsed_ms: 1000,
+            is_marked: false,
+        },
+    })
+    .unwrap();
+    sync.enqueue_answer_draft(&SaveAnswerRequest {
+        paper_id: "p-subj-1".into(),
+        record_id: Some("rec-1".into()),
+        item: AnswerItemPayload {
+            question_id: "q-subj-1".into(),
+            sub_question_id: Some("sub-2".into()),
+            answer: "第二问答案".into(),
+            elapsed_ms: 2000,
+            is_marked: false,
+        },
+    })
+    .unwrap();
+    // Updating sub-1 again should coalesce sub-1 without affecting sub-2
+    sync.enqueue_answer_draft(&SaveAnswerRequest {
+        paper_id: "p-subj-1".into(),
+        record_id: Some("rec-1".into()),
+        item: AnswerItemPayload {
+            question_id: "q-subj-1".into(),
+            sub_question_id: Some("sub-1".into()),
+            answer: "第一问修改版".into(),
+            elapsed_ms: 3000,
+            is_marked: false,
+        },
+    })
+    .unwrap();
+
+    let pending = db.list_pending_drafts().unwrap();
+    assert_eq!(pending.len(), 2);
+}
+
+#[tokio::test]
+async fn module1_data_report_overview_chapters_and_drilldown_fakao_and_fashuo() {
+    use qingmei_shared::DataReportPeriod;
+
+    let handler: MockHandler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        "/api/office/question/answer/record/graspingOrder" => ok_json(json!({
+            "userName": "青梅考生",
+            "headimgurl": "https://img.example/u.png",
+            "intervalDayNum": 45,
+            "masterOrder": 128,
+            "allOrder": 5000,
+            "dayCount": 30,
+            "exCount": 62,
+            "times": 5430
+        })),
+        "/api/objective/question/statistics/report/indexImpAnswerStatistics" => ok_json(json!({
+            "sumAnswerNum": 1200,
+            "masteryDegreePercent": 0.68,
+            "accuracy": 0.79,
+            "surpassPercent": 0.84,
+            "titleHonour": { "name": "法考进阶" }
+        })),
+        "/api/office/question/answer/indexImpAnswerStatistics" => ok_json(json!({
+            "sumAnswerNum": 480,
+            "masteryDegreePercent": 0.52,
+            "accuracy": 0.71,
+            "surpassPercent": 0.66,
+            "titleHonour": { "name": "法硕启航" }
+        })),
+        "/api/objective/question/statistics/report/selectCatalogStatistics"
+        | "/api/office/question/selectCatalogStatisticsByParentId" => ok_json(json!({
+            "sumAnswerNum": 80,
+            "correctNum": 64,
+            "falseNum": 16,
+            "accuracy": 0.8,
+            "crmQuestionCatalogs": [
+                { "id": "cat-1", "content": "正当防卫", "proficiency": 4, "schedule": 20, "count": 25 }
+            ]
+        })),
+        "/api/objective/question/statistics/report/graspingState"
+        | "/api/office/question/answer/record/graspingState" => ok_json(json!({
+            "radarData": [
+                { "catalogName": "刑法", "masteryDegree": 0.82 },
+                { "catalogName": "民法", "masteryDegree": 0.64 }
+            ]
+        })),
+        "/api/objective/question/statistics/report/selectTopThreeCatalog"
+        | "/api/question/selectTopThreeCatalogByParentId" => ok_json(json!([
+            { "id": "weak-1", "content": "共同犯罪", "schedule": 5, "count": 40 },
+            { "id": "weak-2", "content": "担保物权", "schedule": 10, "count": 50 }
+        ])),
+        "/api/office/question/list/questionType" => ok_json(json!([
+            { "id": "qt-104", "catalogId": "root-104", "name": "客观题卷一" }
+        ])),
+        "/api/objective/question/statistics/report/selectStatisticsCatalogByParentId"
+        | "/api/question/selectStatisticsCatalogByParentId" => ok_json(json!([
+            {
+                "id": "ch-1",
+                "questionTypeId": "qt-104",
+                "content": "刑法总则",
+                "sumAnswerNum": 320,
+                "masteryDegree": 0.72,
+                "accuracy": 0.81,
+                "crmTitleHonour": { "name": "刑法能手", "surpassPercent": 0.88 }
+            }
+        ])),
+        "/api/objective/question/statistics/report/catalogImpAnswerStatistics"
+        | "/api/office/question/answer/catalogImpAnswerStatistics" => ok_json(json!({
+            "catalogName": "刑法总则",
+            "sumAnswerNum": 320,
+            "masteryDegreePercent": 0.72,
+            "accuracy": 0.81,
+            "crmTitleHonour": { "name": "刑法能手", "surpassPercent": 0.88 }
+        })),
+        other => panic!("unexpected data report path: {other}"),
+    });
+
+    let (base_url, recorded, handle) = spawn_mock_server(handler).await;
+    let client =
+        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+
+    // Fakao 104 V2 paths
+    let ov104 = client
+        .question_bank()
+        .data_report_overview(BusinessType::Fakao, DataReportPeriod::Week)
+        .await
+        .unwrap();
+    assert_eq!(ov104.user.user_name, "青梅考生");
+    assert_eq!(ov104.user.total_answered, 1200);
+    assert!((ov104.user.accuracy_percent - 79.0).abs() < 0.01);
+    assert_eq!(ov104.period_stats.correct_count, 64);
+    assert_eq!(ov104.period_stats.proficiency_top3[0].proficiency, 4);
+    assert_eq!(ov104.mastery_top10.len(), 2);
+    assert_eq!(ov104.distribution_top3[0].title, "共同犯罪");
+    assert_eq!(ov104.chapter_tabs[0].catalog_id, "root-104");
+
+    let chapters = client
+        .question_bank()
+        .data_report_chapters(BusinessType::Fakao, "qt-104", "root-104")
+        .await
+        .unwrap();
+    assert_eq!(chapters.len(), 1);
+    assert_eq!(chapters[0].title, "刑法总则");
+    assert!((chapters[0].surpass_percent - 88.0).abs() < 0.01);
+
+    let detail = client
+        .question_bank()
+        .data_report_chapter_detail(BusinessType::Fakao, "ch-1", Some("qt-104"), DataReportPeriod::Month)
+        .await
+        .unwrap();
+    assert_eq!(detail.catalog_name, "刑法总则");
+    assert_eq!(detail.distribution_top3.len(), 2);
+    assert_eq!(detail.period_stats.period, DataReportPeriod::Month);
+
+    // Fashuo 90 paths
+    let ov90 = client
+        .question_bank()
+        .data_report_overview(BusinessType::Fashuo, DataReportPeriod::Today)
+        .await
+        .unwrap();
+    assert_eq!(ov90.user.total_answered, 480);
+
+    let log = recorded.lock().unwrap();
+    assert!(log
+        .iter()
+        .any(|r| r.path == "/api/objective/question/statistics/report/indexImpAnswerStatistics"));
+    assert!(log
+        .iter()
+        .any(|r| r.path == "/api/office/question/answer/indexImpAnswerStatistics"));
+    assert!(log
+        .iter()
+        .any(|r| r.path == "/api/objective/question/statistics/report/catalogImpAnswerStatistics"));
 
     handle.abort();
 }

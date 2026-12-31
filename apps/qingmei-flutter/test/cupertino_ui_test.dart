@@ -9,6 +9,7 @@ import 'package:qingmei/core/ffi/qingmei_ffi.dart';
 import 'package:qingmei/core/models/models.dart';
 import 'package:qingmei/core/state/app_providers.dart';
 import 'package:qingmei/core/theme/cupertino_theme.dart';
+import 'package:qingmei/core/theme/qingmei_theme.dart';
 import 'package:qingmei/cupertino/pages/auth/cupertino_login_page.dart';
 import 'package:qingmei/cupertino/widgets/cupertino_app_shell.dart';
 
@@ -512,5 +513,140 @@ void main() {
       expect(find.textContaining('重发'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+  });
+
+  group('UI Performance, Theme Caching & Zero-Ghosting Tab Switching Tests', () {
+    test('Material & Cupertino theme factories return cached identical instances', () {
+      expect(identical(QingMeiTheme.light(), QingMeiTheme.light()), isTrue);
+      expect(identical(QingMeiTheme.dark(), QingMeiTheme.dark()), isTrue);
+      expect(
+        identical(
+          QingMeiCupertinoTheme.build(UiThemeMode.system),
+          QingMeiCupertinoTheme.build(UiThemeMode.system),
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          QingMeiCupertinoTheme.build(UiThemeMode.light),
+          QingMeiCupertinoTheme.build(UiThemeMode.light),
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          QingMeiCupertinoTheme.build(UiThemeMode.dark),
+          QingMeiCupertinoTheme.build(UiThemeMode.dark),
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets(
+      'Cupertino desktop tab switching preserves visited tab state without re-fetching FFI',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final fake = _CupertinoFakeTransport();
+        final container = ProviderContainer(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+        await container
+            .read(preferencesProvider.notifier)
+            .setUiDesignStyle(UiDesignStyle.cupertino);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const QingMeiApp(skipBootstrap: true, initialLocation: '/'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final initialExpressCalls = fake.invokedMethods
+            .where((m) => m == 'session_navbar_express')
+            .length;
+        expect(initialExpressCalls, 1);
+
+        // Switch to 题库 (/question-bank)
+        await tester.tap(find.text('题库').first);
+        await tester.pumpAndSettle();
+        final qbLobbyCallsAfterFirstVisit =
+            fake.invokedMethods.where((m) => m == 'qb_lobby').length;
+
+        // Switch back to 工作台 (/) -> must reuse cached Home branch (zero extra express calls)
+        await tester.tap(find.text('工作台').first);
+        await tester.pumpAndSettle();
+        expect(
+          fake.invokedMethods.where((m) => m == 'session_navbar_express').length,
+          initialExpressCalls,
+        );
+
+        // Switch back to 题库 -> must reuse cached QuestionBank branch (zero extra qb_lobby calls)
+        await tester.tap(find.text('题库').first);
+        await tester.pumpAndSettle();
+        expect(
+          fake.invokedMethods.where((m) => m == 'qb_lobby').length,
+          qbLobbyCallsAfterFirstVisit,
+        );
+
+        // Ensure opaque surfaces are rendered and zero BackdropFilter remains in shell chrome
+        expect(find.byType(BackdropFilter), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Material 3 desktop tab switching preserves visited tab state cleanly',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final fake = _CupertinoFakeTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.material,
+          ),
+        );
+        final container = ProviderContainer(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const QingMeiApp(skipBootstrap: true, initialLocation: '/'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final initialExpressCalls = fake.invokedMethods
+            .where((m) => m == 'session_navbar_express')
+            .length;
+        expect(initialExpressCalls, 1);
+
+        // Switch to 题库 then back to 工作台
+        await tester.tap(find.text('题库').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('工作台').first);
+        await tester.pumpAndSettle();
+
+        expect(
+          fake.invokedMethods.where((m) => m == 'session_navbar_express').length,
+          initialExpressCalls,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
