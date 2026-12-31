@@ -235,6 +235,137 @@ impl QingMeiDatabase {
         self.get_cached_entity(NS_LAW_TREE, "root")
     }
 
+    /// Lists stored statute articles for a given `law_id` (optionally filtered by `chapter_title`).
+    pub fn list_statutes_by_law(
+        &self,
+        law_id: &str,
+        chapter_title: Option<&str>,
+        offset: u32,
+        limit: u32,
+    ) -> QingMeiResult<Vec<LawArticle>> {
+        let limit = if limit == 0 { 100 } else { limit.min(500) };
+        let chapter_filter = chapter_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        self.with_conn(|conn| {
+            let mut articles = Vec::new();
+            if let Some(ch) = chapter_filter {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT id, law_id, law_title, chapter_title, article_no, title, content, content_html, sort_order
+                    FROM statutes
+                    WHERE law_id = ?1 AND (chapter_title = ?2 OR chapter_title LIKE ?3)
+                    ORDER BY sort_order ASC, id ASC
+                    LIMIT ?4 OFFSET ?5
+                    "#,
+                )?;
+                let like = format!("%{ch}%");
+                let rows = stmt.query_map(params![law_id, ch, like, limit, offset], |row| {
+                    Ok(LawArticle {
+                        id: row.get(0)?,
+                        law_id: row.get(1)?,
+                        law_title: row.get(2)?,
+                        chapter_title: row.get(3)?,
+                        article_no: row.get(4)?,
+                        title: row.get(5)?,
+                        content: row.get(6)?,
+                        content_html: row.get(7)?,
+                        sort_order: row.get(8)?,
+                    })
+                })?;
+                for r in rows {
+                    articles.push(r?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    r#"
+                    SELECT id, law_id, law_title, chapter_title, article_no, title, content, content_html, sort_order
+                    FROM statutes
+                    WHERE law_id = ?1
+                    ORDER BY sort_order ASC, id ASC
+                    LIMIT ?2 OFFSET ?3
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![law_id, limit, offset], |row| {
+                    Ok(LawArticle {
+                        id: row.get(0)?,
+                        law_id: row.get(1)?,
+                        law_title: row.get(2)?,
+                        chapter_title: row.get(3)?,
+                        article_no: row.get(4)?,
+                        title: row.get(5)?,
+                        content: row.get(6)?,
+                        content_html: row.get(7)?,
+                        sort_order: row.get(8)?,
+                    })
+                })?;
+                for r in rows {
+                    articles.push(r?);
+                }
+            }
+            Ok(articles)
+        })
+    }
+
+    /// Builds a fallback `Law -> Chapter` tree directly from local `statutes` rows when no
+    /// cached `laws/listV2` tree is stored yet.
+    pub fn build_fallback_law_tree(&self) -> QingMeiResult<Vec<LawTreeNode>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT law_id, law_title, COALESCE(chapter_title, ''), COUNT(*)
+                FROM statutes
+                GROUP BY law_id, law_title, COALESCE(chapter_title, '')
+                ORDER BY MIN(sort_order) ASC, law_id ASC
+                "#,
+            )?;
+            let mut law_order: Vec<String> = Vec::new();
+            let mut law_map: std::collections::HashMap<String, LawTreeNode> =
+                std::collections::HashMap::new();
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                ))
+            })?;
+            for r in rows {
+                let (law_id, law_title, chapter_title, cnt) = r?;
+                let entry = law_map.entry(law_id.clone()).or_insert_with(|| {
+                    law_order.push(law_id.clone());
+                    LawTreeNode {
+                        id: law_id.clone(),
+                        parent_id: None,
+                        title: law_title,
+                        category: Some("本地已同步法条".to_owned()),
+                        node_type: 1,
+                        article_count: 0,
+                        children: Vec::new(),
+                    }
+                });
+                entry.article_count += cnt;
+                if !chapter_title.is_empty() {
+                    let ch_id = format!("{}::{}", law_id, chapter_title);
+                    entry.children.push(LawTreeNode {
+                        id: ch_id,
+                        parent_id: Some(law_id),
+                        title: chapter_title,
+                        category: entry.category.clone(),
+                        node_type: 2,
+                        article_count: cnt,
+                        children: Vec::new(),
+                    });
+                }
+            }
+            Ok(law_order
+                .into_iter()
+                .filter_map(|id| law_map.remove(&id))
+                .collect())
+        })
+    }
+
     /// Returns the stored local statute version string, if any.
     pub fn get_statute_version(&self) -> QingMeiResult<Option<String>> {
         self.with_conn(|conn| {
