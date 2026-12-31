@@ -84,6 +84,7 @@ struct RawSimpleUserV2 {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawBusinessTypeItem {
+    #[serde(deserialize_with = "qingmei_shared::flex::de_flex_i32")]
     business_type_id: i32,
 }
 
@@ -387,16 +388,12 @@ impl QingMeiClient {
             BusinessType::Fashuo => [BusinessType::Fashuo.id(), BusinessType::Fakao.id()],
         };
         let body = json!({ "businessTypeIds": ordered });
-        let _ = self
-            .request_envelope::<Value>(
-                ApiHost::Main,
-                Method::POST,
-                "/api/office/student/businessType/insert",
-                &[],
-                Some(&body),
-                &[],
-            )
-            .await?;
+        crate::api::post_main_unit(
+            self,
+            "/api/office/student/businessType/insert",
+            &body,
+        )
+        .await?;
 
         if let Some(mut creds) = self.session_store().load()? {
             creds.business_type = business_type;

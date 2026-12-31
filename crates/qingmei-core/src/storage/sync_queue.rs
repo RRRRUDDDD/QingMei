@@ -50,13 +50,24 @@ impl SyncEngine {
 
     /// Saves an answer draft locally first, marking it `Pending` for replay.
     ///
-    /// Coalesces repeated updates per `(paper_id, question_id, is_final_submit = false)`.
+    /// Coalesces repeated updates per `(paper_id, question_id[#sub_question_id], is_final_submit = false)`
+    /// so multiple sub-questions under the same subjective question never overwrite each other.
     pub fn enqueue_answer_draft(&self, request: &SaveAnswerRequest) -> QingMeiResult<i64> {
         let payload = serde_json::to_string(request)?;
+        let coalesce_question_key = match request
+            .item
+            .sub_question_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sub_id) => format!("{}#{}", request.item.question_id, sub_id),
+            None => request.item.question_id.clone(),
+        };
         let item = OfflineDraftItem {
             id: 0,
             paper_id: request.paper_id.clone(),
-            question_id: request.item.question_id.clone(),
+            question_id: coalesce_question_key,
             question_type: None,
             answer_payload: payload,
             elapsed_ms: request.item.elapsed_ms,

@@ -57,6 +57,18 @@ pub(crate) async fn get_main_opt<T: DeserializeOwned>(
     unwrap_envelope_opt(client, envelope).await
 }
 
+/// Sends a `GET` request to `CDN` and returns `Ok(Option<T>)` (accepting `data: null`).
+pub(crate) async fn get_cdn_opt<T: DeserializeOwned>(
+    client: &QingMeiClient,
+    api_path: &str,
+    query: &[(&str, String)],
+) -> QingMeiResult<Option<T>> {
+    let envelope: ApiEnvelope<T> = client
+        .request_envelope(ApiHost::Cdn, Method::GET, api_path, query, None, &[])
+        .await?;
+    unwrap_envelope_opt(client, envelope).await
+}
+
 async fn unwrap_envelope_opt<T>(
     client: &QingMeiClient,
     envelope: ApiEnvelope<T>,

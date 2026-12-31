@@ -27,60 +27,124 @@ impl<'a> StudyCenterApi<'a> {
 
     /// Fetches today's scheduled learning tasks (`POST /api/office/today/task/taskDetail`).
     pub async fn today_tasks(&self, date: Option<&str>) -> QingMeiResult<Vec<TodayTaskItem>> {
-        let task_date = date
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+        self.today_tasks_for_course(None, None, date).await
+    }
+
+    /// Fetches course-scoped today tasks (`POST /api/office/today/task/taskDetail`) using a
+    /// 13-digit millisecond `taskDate` timestamp and parsing both `dailyTaskInfo` (object or array),
+    /// `courseTaskList`, and `exerciseTaskList`.
+    pub async fn today_tasks_for_course(
+        &self,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
+        date: Option<&str>,
+    ) -> QingMeiResult<Vec<TodayTaskItem>> {
+        let task_date_ms = date
+            .filter(|s| !s.trim().is_empty())
+            .and_then(parse_beijing_date_to_ms)
+            .unwrap_or_else(beijing_today_start_ms);
 
         let raw: Value = post_main_opt(
             self.client,
             "/api/office/today/task/taskDetail",
             &json!({
-                "productId": "",
-                "skuId": "",
-                "taskDate": task_date
+                "productId": product_id.unwrap_or(""),
+                "skuId": sku_id.unwrap_or(""),
+                "taskDate": task_date_ms
+            }),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        let mut items = Vec::new();
+        let pid_opt = product_id.filter(|s| !s.is_empty()).map(str::to_owned);
+        let sku_opt = sku_id.filter(|s| !s.is_empty()).map(str::to_owned);
+
+        // 1. Upstream `dailyTaskInfo` is a single object (`{ practiceName, practiceId, taskStatus, ... }`),
+        //    while older mock fixtures may send an array.
+        if let Some(dti) = raw.get("dailyTaskInfo") {
+            if let Some(arr) = dti.as_array() {
+                for t in arr {
+                    items.push(parse_today_task_item(t, pid_opt.clone(), sku_opt.clone(), None));
+                }
+            } else if dti.is_object()
+                && val_str(dti, &["practiceName", "title", "taskName", "practiceId"]).is_some()
+            {
+                items.push(parse_today_task_item(
+                    dti,
+                    pid_opt.clone(),
+                    sku_opt.clone(),
+                    Some("daily"),
+                ));
+            }
+        }
+
+        // 2. Course tasks & exercise tasks arrays.
+        for (key, default_type) in [
+            ("courseTaskList", Some("course")),
+            ("exerciseTaskList", Some("exercise")),
+            ("tasks", None),
+            ("list", None),
+        ] {
+            if let Some(arr) = raw.get(key).and_then(Value::as_array) {
+                for t in arr {
+                    items.push(parse_today_task_item(
+                        t,
+                        pid_opt.clone(),
+                        sku_opt.clone(),
+                        default_type,
+                    ));
+                }
+            }
+        }
+
+        if items.is_empty() {
+            if let Some(arr) = raw.as_array() {
+                for t in arr {
+                    items.push(parse_today_task_item(t, pid_opt.clone(), sku_opt.clone(), None));
+                }
+            }
+        }
+
+        Ok(items)
+    }
+
+    /// Fetches task calendar summary for a month (`POST /api/today/task/taskCalendar`).
+    pub async fn task_calendar(&self, year_month: &str) -> QingMeiResult<Vec<TaskCalendarDay>> {
+        self.task_calendar_for_course(None, None, year_month, 2)
+            .await
+    }
+
+    /// Fetches task calendar (`POST /api/today/task/taskCalendar`, no `/office` prefix) with
+    /// `productId`, `skuId`, 13-digit ms `taskDate`, and `calendarType` (`1` = week, `2` = month),
+    /// parsing `data.calendarDataList`.
+    pub async fn task_calendar_for_course(
+        &self,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
+        year_month: &str,
+        calendar_type: i32,
+    ) -> QingMeiResult<Vec<TaskCalendarDay>> {
+        let task_date_ms =
+            parse_beijing_date_to_ms(year_month).unwrap_or_else(beijing_today_start_ms);
+
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/today/task/taskCalendar",
+            &json!({
+                "productId": product_id.unwrap_or(""),
+                "skuId": sku_id.unwrap_or(""),
+                "taskDate": task_date_ms,
+                "calendarType": if calendar_type == 1 { 1 } else { 2 }
             }),
         )
         .await?
         .unwrap_or(Value::Null);
 
         let arr = raw
-            .get("dailyTaskInfo")
+            .get("calendarDataList")
             .and_then(Value::as_array)
-            .or_else(|| raw.get("tasks").and_then(Value::as_array))
-            .or_else(|| raw.get("list").and_then(Value::as_array))
             .or_else(|| raw.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        Ok(arr
-            .iter()
-            .map(|t| TodayTaskItem {
-                id: val_str(t, &["id", "taskId", "lessonId"]).unwrap_or_default(),
-                title: val_str(t, &["title", "taskName", "lessonName"]).unwrap_or_default(),
-                course_id: val_str(t, &["productId", "courseId"]),
-                course_title: val_str(t, &["productName", "courseTitle"]),
-                lesson_id: val_str(t, &["lessonId"]),
-                task_type: val_str(t, &["taskType", "type"]),
-                status: parse_schedule_status(val_u64(t, &["studyStatus", "status"])),
-                scheduled_time: val_str(t, &["scheduledTime", "startTime", "taskDate"]),
-                duration_secs: val_u64(t, &["duration", "durationSecs"]),
-            })
-            .collect())
-    }
-
-    /// Fetches task calendar summary for a month (`POST /api/office/today/task/taskCalendar`).
-    pub async fn task_calendar(&self, year_month: &str) -> QingMeiResult<Vec<TaskCalendarDay>> {
-        let raw: Value = post_main_opt(
-            self.client,
-            "/api/office/today/task/taskCalendar",
-            &json!({ "taskDate": year_month, "yearMonth": year_month }),
-        )
-        .await?
-        .unwrap_or(Value::Array(Vec::new()));
-
-        let arr = raw
-            .as_array()
             .or_else(|| raw.get("days").and_then(Value::as_array))
             .or_else(|| raw.get("list").and_then(Value::as_array))
             .cloned()
@@ -88,14 +152,34 @@ impl<'a> StudyCenterApi<'a> {
 
         Ok(arr
             .iter()
-            .map(|d| TaskCalendarDay {
-                date: val_str(d, &["date", "taskDate"]).unwrap_or_default(),
-                total_tasks: val_u64(d, &["totalTasks", "courseCount", "total"]).unwrap_or(0)
-                    as u32,
-                completed_tasks: val_u64(d, &["completedTasks", "finishCount", "doneCount"])
-                    .unwrap_or(0) as u32,
-                has_live: val_bool(d, &["hasLive", "liveFlag"]).unwrap_or(false),
-                status: parse_schedule_status(val_u64(d, &["studyStatus", "status"])),
+            .map(|d| {
+                let date = format_task_calendar_date(d);
+                // Upstream `taskStatus`: 1 = not started, 2 = missed/unchecked, 3 = checked-in, 4 = makeup checked-in
+                let (status, default_total, default_done) =
+                    if let Some(ts) = val_u64(d, &["taskStatus"]) {
+                        match ts {
+                            3 | 4 => (ScheduleStatus::Learned, 1, 1),
+                            2 => (ScheduleStatus::Pending, 1, 0),
+                            _ => (ScheduleStatus::Unlearned, 0, 0),
+                        }
+                    } else {
+                        (
+                            parse_schedule_status(val_u64(d, &["studyStatus", "status"])),
+                            0,
+                            0,
+                        )
+                    };
+                TaskCalendarDay {
+                    date,
+                    total_tasks: val_u64(d, &["totalTasks", "courseCount", "total"])
+                        .map(|n| n as u32)
+                        .unwrap_or(default_total),
+                    completed_tasks: val_u64(d, &["completedTasks", "finishCount", "doneCount"])
+                        .map(|n| n as u32)
+                        .unwrap_or(default_done),
+                    has_live: val_bool(d, &["hasLive", "liveFlag"]).unwrap_or(false),
+                    status,
+                }
             })
             .collect())
     }
@@ -201,8 +285,21 @@ impl<'a> StudyCenterApi<'a> {
             }
         }
 
-        let total = val_u64(&raw, &["total"]).unwrap_or(records.len() as u64);
-        let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
+        let explicit_total = val_u64(&raw, &["total"]);
+        let (total, has_more) = match explicit_total {
+            Some(t) => (t, (u64::from(page_num) * u64::from(page_size)) < t),
+            None => {
+                // Upstream `course/history/page` omits `total`; pagination continues while a full page is returned.
+                let full_page = !records.is_empty() && (records.len() as u32) >= page_size;
+                let estimated_total = if full_page {
+                    u64::from(page_num) * u64::from(page_size) + 1
+                } else {
+                    u64::from(page_num.saturating_sub(1)) * u64::from(page_size)
+                        + (records.len() as u64)
+                };
+                (estimated_total, full_page)
+            }
+        };
         Ok(PageResult {
             records,
             total,
@@ -322,7 +419,7 @@ impl<'a> StudyCenterApi<'a> {
             .flat_map(|a| a.selected_values.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(",");
-        let select_date = Utc::now().format("%Y-%m-%d").to_string();
+        let select_date = beijing_today_str();
 
         let raw = post_main_opt::<Value>(
             self.client,
@@ -427,9 +524,26 @@ impl<'a> StudyCenterApi<'a> {
         page_num: u32,
         page_size: u32,
     ) -> QingMeiResult<PageResult<QaItem>> {
+        let biz = current_business_type(self.client);
+        self.qa_list_full(biz, tab, subject_id, None, None, None, page_num, page_size)
+            .await
+    }
+
+    /// Lists Q&A threads with explicit `business_type`, `productId`, `skuId`, and `word` search.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn qa_list_full(
+        &self,
+        business_type: BusinessType,
+        tab: QaTab,
+        subject_id: Option<&str>,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
+        keyword: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<PageResult<QaItem>> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 10 } else { page_size };
-        let biz = current_business_type(self.client);
 
         let (path, body) = match tab {
             QaTab::Collected => (
@@ -437,7 +551,7 @@ impl<'a> StudyCenterApi<'a> {
                 json!({
                     "pageSize": page_size,
                     "pageNum": page_num,
-                    "businessTypeId": biz.id().to_string(),
+                    "businessTypeId": business_type.id().to_string(),
                 }),
             ),
             QaTab::MyQuestions | QaTab::MyAnswers => (
@@ -446,11 +560,11 @@ impl<'a> StudyCenterApi<'a> {
                     "pageSize": page_size,
                     "pageNum": page_num,
                     "type": if tab == QaTab::MyQuestions { 1 } else { 2 },
-                    "businessType": biz.id().to_string(),
+                    "businessType": business_type.id().to_string(),
                     "subject": subject_id.unwrap_or(""),
-                    "productId": "",
-                    "skuId": "",
-                    "word": "",
+                    "productId": product_id.unwrap_or(""),
+                    "skuId": sku_id.unwrap_or(""),
+                    "word": keyword.unwrap_or(""),
                 }),
             ),
         };
@@ -467,7 +581,10 @@ impl<'a> StudyCenterApi<'a> {
             .cloned()
             .unwrap_or_default();
 
-        let records: Vec<QaItem> = arr.iter().map(|q| parse_qa_item(q, biz)).collect();
+        let records: Vec<QaItem> = arr
+            .iter()
+            .map(|q| parse_qa_item(q, business_type))
+            .collect();
         let total = val_u64(&raw, &["total"]).unwrap_or(records.len() as u64);
         let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
 
@@ -482,20 +599,35 @@ impl<'a> StudyCenterApi<'a> {
 
     /// Submits a new Q&A question (`POST /api/office/professionalQa/qaAsk`).
     pub async fn qa_ask(&self, request: &QaAskRequest) -> QingMeiResult<QaItem> {
+        self.qa_ask_full(request, None, None, None, &[]).await
+    }
+
+    /// Submits a new Q&A question with optional course/lesson context and image URLs.
+    pub async fn qa_ask_full(
+        &self,
+        request: &QaAskRequest,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
+        lesson_id: Option<&str>,
+        icon_list: &[String],
+    ) -> QingMeiResult<QaItem> {
         let qa_text = if request.title.trim().is_empty() {
             request.content.clone()
         } else {
             format!("{}\n{}", request.title.trim(), request.content)
         };
-        let body = json!({
+        let mut body = json!({
             "businessTypeId": request.business_type.id(),
-            "productId": "",
-            "skuId": "",
+            "productId": product_id.unwrap_or(""),
+            "skuId": sku_id.unwrap_or(""),
             "subject": request.subject_id,
             "qaText": qa_text,
-            "iconList": [],
+            "iconList": icon_list,
             "categoryId": 2,
         });
+        if let Some(lid) = lesson_id.filter(|s| !s.trim().is_empty()) {
+            body["lessonId"] = json!(lid);
+        }
 
         let raw = post_main_opt::<Value>(self.client, "/api/office/professionalQa/qaAsk", &body)
             .await?
@@ -520,13 +652,27 @@ impl<'a> StudyCenterApi<'a> {
     }
 
     /// Submits an answer to a Q&A thread (`POST /api/office/professionalQa/qaAnswer`).
+    ///
+    /// Upstream `chunk.courseQuizDetail.js` requires `{ parentId, qaText, iconList, skuId }`.
     pub async fn qa_answer(&self, request: &QaAnswerRequest) -> QingMeiResult<()> {
+        self.qa_answer_full(request, None, &[]).await
+    }
+
+    /// Submits an answer to a Q&A thread with optional `skuId` and `iconList`.
+    pub async fn qa_answer_full(
+        &self,
+        request: &QaAnswerRequest,
+        sku_id: Option<&str>,
+        icon_list: &[String],
+    ) -> QingMeiResult<()> {
         post_main_unit(
             self.client,
             "/api/office/professionalQa/qaAnswer",
             &json!({
-                "qaId": request.qa_id,
-                "answerText": request.content
+                "parentId": request.qa_id,
+                "qaText": request.content,
+                "iconList": icon_list,
+                "skuId": sku_id.unwrap_or(""),
             }),
         )
         .await
@@ -674,8 +820,21 @@ impl<'a> StudyCenterApi<'a> {
             })
             .collect();
 
-        let total = val_u64(&raw, &["total"]).unwrap_or(records.len() as u64);
-        let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
+        let explicit_total = val_u64(&raw, &["total"]);
+        let (total, has_more) = match explicit_total {
+            Some(t) => (t, (u64::from(page_num) * u64::from(page_size)) < t),
+            None => {
+                // Upstream `course/history/page` omits `total`; pagination continues while a full page is returned.
+                let full_page = !records.is_empty() && (records.len() as u32) >= page_size;
+                let estimated_total = if full_page {
+                    u64::from(page_num) * u64::from(page_size) + 1
+                } else {
+                    u64::from(page_num.saturating_sub(1)) * u64::from(page_size)
+                        + (records.len() as u64)
+                };
+                (estimated_total, full_page)
+            }
+        };
         Ok(PageResult {
             records,
             total,
@@ -826,6 +985,113 @@ fn parse_schedule_item(l: &Value, fallback_date: &str) -> ScheduleItem {
     }
 }
 
+fn beijing_today_str() -> String {
+    (Utc::now() + chrono::Duration::hours(8))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+fn beijing_today_start_ms() -> i64 {
+    let cn = Utc::now() + chrono::Duration::hours(8);
+    let date_str = cn.format("%Y-%m-%d").to_string();
+    parse_beijing_date_to_ms(&date_str).unwrap_or_else(|| Utc::now().timestamp_millis())
+}
+
+fn parse_beijing_date_to_ms(input: &str) -> Option<i64> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ms) = trimmed.parse::<i64>() {
+        if ms > 1_000_000_000_000 {
+            return Some(ms);
+        } else if ms > 1_000_000_000 {
+            return Some(ms * 1000);
+        }
+    }
+    let normalized = if trimmed.len() == 7 && trimmed.chars().nth(4) == Some('-') {
+        format!("{trimmed}-01")
+    } else {
+        trimmed.to_owned()
+    };
+    let naive = chrono::NaiveDate::parse_from_str(&normalized, "%Y-%m-%d").ok()?;
+    let dt_cn = naive.and_hms_opt(0, 0, 0)?;
+    // Convert Beijing midnight (UTC+8) to UTC epoch milliseconds.
+    Some((dt_cn - chrono::Duration::hours(8)).and_utc().timestamp_millis())
+}
+
+fn format_task_calendar_date(d: &Value) -> String {
+    if let Some(s) = d.get("date").and_then(Value::as_str) {
+        if !s.is_empty() {
+            return s.to_owned();
+        }
+    }
+    if let Some(td) = d.get("taskDate") {
+        if let Some(s) = td.as_str() {
+            if let Ok(ms) = s.parse::<i64>() {
+                if ms > 1_000_000_000_000 {
+                    if let Some(dt) = chrono::DateTime::from_timestamp_millis(ms) {
+                        return (dt + chrono::Duration::hours(8))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                    }
+                }
+            }
+            return s.to_owned();
+        }
+        if let Some(ms) = td.as_i64() {
+            if let Some(dt) = chrono::DateTime::from_timestamp_millis(ms) {
+                return (dt + chrono::Duration::hours(8))
+                    .format("%Y-%m-%d")
+                    .to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn parse_today_task_item(
+    t: &Value,
+    fallback_course_id: Option<String>,
+    fallback_sku_id: Option<String>,
+    default_type: Option<&str>,
+) -> TodayTaskItem {
+    let status = if let Some(ts) = val_u64(t, &["taskStatus"]) {
+        match ts {
+            3 | 4 => ScheduleStatus::Learned,
+            2 => ScheduleStatus::Pending,
+            _ => ScheduleStatus::Unlearned,
+        }
+    } else if let Some(ss) = val_u64(t, &["studyStatus"]) {
+        match ss {
+            2 | 1 => ScheduleStatus::Learned,
+            3 => ScheduleStatus::Pending,
+            _ => ScheduleStatus::Unlearned,
+        }
+    } else {
+        parse_schedule_status(val_u64(t, &["status"]))
+    };
+    let scheduled_time = val_str(t, &["scheduledTime", "startTime"]).or_else(|| {
+        let d = format_task_calendar_date(t);
+        if d.is_empty() { None } else { Some(d) }
+    });
+    TodayTaskItem {
+        id: val_str(t, &["id", "taskId", "practiceId", "lessonId"]).unwrap_or_default(),
+        title: val_str(t, &["practiceName", "title", "taskName", "lessonName"]).unwrap_or_default(),
+        course_id: val_str(t, &["productId", "courseId"]).or(fallback_course_id),
+        sku_id: val_str(t, &["skuId", "productSpecId"]).or(fallback_sku_id),
+        course_title: val_str(t, &["productName", "courseTitle"]),
+        lesson_id: val_str(t, &["lessonId"]),
+        paper_id: val_str(t, &["practiceId", "catalogId", "paperId"]),
+        practice_answer_id: val_str(t, &["practiceAnswerId", "answerId"]),
+        task_type: val_str(t, &["taskType", "type"])
+            .or_else(|| default_type.map(str::to_owned)),
+        status,
+        scheduled_time,
+        duration_secs: val_u64(t, &["duration", "durationSecs"]),
+    }
+}
+
 fn parse_watch_history_item(c: &Value, fallback_day: &str) -> WatchHistoryItem {
     let base_course = val_str(c, &["productName", "courseTitle", "title"]).unwrap_or_default();
     let course_title = match val_str(c, &["productSpecName"]) {
@@ -834,16 +1100,25 @@ fn parse_watch_history_item(c: &Value, fallback_day: &str) -> WatchHistoryItem {
         }
         _ => base_course,
     };
+    let raw_pos = val_u64(c, &["lastPlayPosition", "playPosition", "playTime"]).unwrap_or(0);
+    // Upstream `lastPlayPosition` is milliseconds; preserve small direct-seconds values from legacy fixtures.
+    let last_play_position = if raw_pos >= 1000 && c.get("lastPlayPosition").is_some() {
+        raw_pos / 1000
+    } else {
+        raw_pos
+    };
     WatchHistoryItem {
         id: val_str(c, &["id", "lessonId"]).unwrap_or_default(),
         course_id: val_str(c, &["productId", "courseId"]).unwrap_or_default(),
+        spec_id: val_str(c, &["productSpecId", "skuId", "specId"]),
         course_title,
         lesson_id: val_str(c, &["lessonId"]).unwrap_or_default(),
         lesson_title: val_str(c, &["lessonName", "lessonTitle"]).unwrap_or_default(),
         cover_url: val_str(c, &["detailPage", "thumbnail", "coverUrl"]),
-        last_play_position: val_u64(c, &["lastPlayPosition", "playPosition", "playTime"])
-            .unwrap_or(0),
+        last_play_position,
         duration_secs: val_u64(c, &["duration", "durationSecs", "videoDuration"]).unwrap_or(0),
+        last_study_rate: val_f32(c, &["lastStudyRate", "studyRate"]),
+        is_expired: val_bool(c, &["whetherExpiration", "isExpired", "expired"]).unwrap_or(false),
         watched_at: val_str(c, &["watchedAt", "updateTime", "updatedAt"])
             .unwrap_or_else(|| fallback_day.to_owned()),
     }

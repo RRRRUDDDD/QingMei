@@ -1,17 +1,18 @@
 use std::path::Path;
 
+use chrono::Utc;
 use serde_json::{json, Value};
 use qingmei_shared::{
     AfterClassExerciseItem, AiKnowledgeNode, AiVideoSummary, BusinessType, CourseChapterNode,
     CourseDurationRankBoard, CourseDurationRankEntry, CourseFilterTab, CourseLessonNode,
     CourseNoteItem, CoursePackageDetail, CourseProductType, CourseSummary, CourseTeacherInfo,
-    LessonPlayInfo, LessonWareItem, OpenCourseFilterChoice, OpenCourseFilterOptions,
-    OpenCourseQuery, PageResult, RankPeriod, SaveCourseNoteRequest,
+    LessonHeartbeatRequest, LessonPlayInfo, LessonWareItem, LiveEntryInfo, OpenCourseFilterChoice,
+    OpenCourseFilterOptions, OpenCourseQuery, PageResult, RankPeriod, SaveCourseNoteRequest,
 };
 
 use crate::api::{
-    current_user_id, get_main_opt, json_id_value, post_main_opt, post_main_unit, val_bool, val_f32,
-    val_str, val_u64,
+    current_user_id, get_cdn_opt, get_main_opt, json_id_value, post_main_opt, post_main_unit,
+    val_bool, val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
 use crate::error::{QingMeiError, QingMeiResult};
@@ -50,7 +51,7 @@ impl<'a> CoursesApi<'a> {
             .iter()
             .map(|t| CourseProductType {
                 id: val_str(t, &["typeId", "id", "productTypeId"]).unwrap_or_default(),
-                name: val_str(t, &["typeName", "name", "title"]).unwrap_or_default(),
+                name: val_str(t, &["typeTitle", "typeName", "name", "title"]).unwrap_or_default(),
                 count: val_u64(t, &["count", "courseCount"]).unwrap_or(0) as u32,
             })
             .collect())
@@ -80,18 +81,25 @@ impl<'a> CoursesApi<'a> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 10 } else { page_size };
 
+        let resolved_product_type = if let Some(pt) = product_type_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(pt.to_owned())
+        } else {
+            self.my_course_types(business_type)
+                .await
+                .ok()
+                .and_then(|types| types.into_iter().find(|t| !t.id.is_empty()).map(|t| t.id))
+        };
+
         let mut body = json!({
             "pageNum": page_num,
             "pageSize": page_size,
             "businessTypeId": business_type.id(),
         });
-        if let Some(pt) = product_type_id.filter(|s| !s.is_empty()) {
+        if let Some(ref pt) = resolved_product_type {
             body["productType"] = json_id_value(pt);
-        }
-        match tab {
-            CourseFilterTab::Active => body["isExpired"] = json!(0),
-            CourseFilterTab::Expired => body["isExpired"] = json!(1),
-            _ => {}
         }
 
         let raw: Value = self
@@ -99,19 +107,33 @@ impl<'a> CoursesApi<'a> {
             .post_main("/api/course/page/mycourse", &body)
             .await?;
 
-        let arr = raw
+        let page_obj = raw
+            .get("detailPage")
+            .filter(|v| v.is_object())
+            .unwrap_or(&raw);
+
+        let arr = page_obj
             .get("records")
             .and_then(Value::as_array)
+            .or_else(|| page_obj.get("list").and_then(Value::as_array))
+            .or_else(|| raw.get("records").and_then(Value::as_array))
             .or_else(|| raw.get("list").and_then(Value::as_array))
             .or_else(|| raw.as_array())
             .cloned()
             .unwrap_or_default();
 
-        let records: Vec<CourseSummary> = arr
+        let mut records: Vec<CourseSummary> = arr
             .iter()
             .map(|c| parse_course_summary(c, business_type, false))
             .collect();
-        let total = val_u64(&raw, &["total"]).unwrap_or(records.len() as u64);
+        match tab {
+            CourseFilterTab::Active => records.retain(|c| !c.is_expired),
+            CourseFilterTab::Expired => records.retain(|c| c.is_expired),
+            _ => {}
+        }
+        let total = val_u64(page_obj, &["total"])
+            .or_else(|| val_u64(&raw, &["total"]))
+            .unwrap_or(records.len() as u64);
         let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
 
         Ok(PageResult {
@@ -179,8 +201,7 @@ impl<'a> CoursesApi<'a> {
         })
     }
 
-    /// Lists open courses matching the given filters
-    /// (`listProductOpenClass` for public unfiltered list, `getOpenClassList` when filtered).
+    /// Lists open courses matching the given filters (`getOpenClass` -> `getOpenClassList` with `productTypeId`).
     pub async fn open_courses(
         &self,
         query: &OpenCourseQuery,
@@ -192,31 +213,47 @@ impl<'a> CoursesApi<'a> {
             query.page_size
         };
 
-        let raw: Value = if query.category_id.is_some() || query.teacher_id.is_some() {
-            self.client
-                .post_main(
-                    "/api/office/zhuma/emall/getOpenClassList",
-                    &json!({
-                        "propertyId": query.category_id.as_deref().map(json_id_value).unwrap_or(Value::Null),
-                        "secondPropertyId": query.teacher_id.as_deref().map(json_id_value).unwrap_or(Value::Null),
-                        "businessTypeId": query.business_type.id(),
-                        "pageFlag": true,
-                        "pageNum": page_num,
-                        "pageSize": page_size,
-                    }),
-                )
-                .await?
-        } else {
-            self.client
-                .post_main(
-                    "/api/office/school/emall/listProductOpenClass",
-                    &json!({
-                        "businessTypeId": query.business_type.id(),
-                        "pageNum": page_num,
-                        "pageSize": page_size,
-                    }),
-                )
-                .await?
+        let open_meta: Value = post_main_opt(
+            self.client,
+            "/api/office/zhuma/emall/getOpenClass",
+            &json!({ "businessTypeId": query.business_type.id() }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+        let product_type_id =
+            val_str(&open_meta, &["id", "productTypeId"]).unwrap_or_else(|| "108".to_owned());
+
+        let req_body = json!({
+            "propertyId": query.category_id.as_deref().filter(|s| !s.is_empty()).map(json_id_value).unwrap_or(Value::Null),
+            "secondPropertyId": query.teacher_id.as_deref().filter(|s| !s.is_empty()).map(json_id_value).unwrap_or(Value::Null),
+            "productTypeId": json_id_value(&product_type_id),
+            "businessTypeId": query.business_type.id(),
+            "pageFlag": true,
+            "pageNum": page_num,
+            "pageSize": page_size,
+        });
+
+        let raw: Value = match self
+            .client
+            .post_main::<Value>("/api/office/zhuma/emall/getOpenClassList", &req_body)
+            .await
+        {
+            Ok(v) => v,
+            Err(_) if query.category_id.is_none() && query.teacher_id.is_none() => {
+                self.client
+                    .post_main(
+                        "/api/office/school/emall/listProductOpenClass",
+                        &json!({
+                            "businessTypeId": query.business_type.id(),
+                            "pageNum": page_num,
+                            "pageSize": page_size,
+                        }),
+                    )
+                    .await?
+            }
+            Err(err) => return Err(err),
         };
 
         let arr = raw
@@ -245,7 +282,7 @@ impl<'a> CoursesApi<'a> {
     }
 
     /// Resolves `skuId` for a course product when not provided by the caller (e.g. Open Courses)
-    /// by querying `GET /api/emall/product/detail/static?productId=...&appname=zhuma&channel=zhumaWeb`.
+    /// by querying `CDN GET /api/emall/product/detail/static?productId=...&appname=zhuma&channel=zhumaWeb`.
     async fn resolve_static_product_and_sku(
         &self,
         product_id: &str,
@@ -257,7 +294,7 @@ impl<'a> CoursesApi<'a> {
         if product_id.trim().is_empty() {
             return (None, None);
         }
-        let static_val = get_main_opt::<Value>(
+        let static_val = get_cdn_opt::<Value>(
             self.client,
             "/api/emall/product/detail/static",
             &[
@@ -417,7 +454,7 @@ impl<'a> CoursesApi<'a> {
         node: &mut CourseChapterNode,
         depth: u8,
     ) {
-        if depth >= 2 {
+        if depth >= 4 {
             return;
         }
         let cat_flag = val_bool(raw_node, &["catFlag"]).unwrap_or(false);
@@ -488,7 +525,7 @@ impl<'a> CoursesApi<'a> {
                 .or_else(|| v.get("list").and_then(Value::as_array))
                 .cloned()
                 .unwrap_or_default();
-            for child_raw in arr.iter().take(24) {
+            for child_raw in arr.iter() {
                 let mut child_node = parse_chapter_node(child_raw, Some(node.id.clone()));
                 if child_node.lessons.is_empty() && child_node.children.is_empty() {
                     Box::pin(self.expand_course_node(
@@ -622,7 +659,11 @@ impl<'a> CoursesApi<'a> {
         Ok(arr
             .iter()
             .enumerate()
-            .map(|(i, l)| parse_lesson_node(l, i as i32))
+            .map(|(i, l)| {
+                let mut node = parse_lesson_node(l, i as i32);
+                node.is_sub_video = true;
+                node
+            })
             .collect())
     }
 
@@ -712,6 +753,12 @@ impl<'a> CoursesApi<'a> {
         }
 
         let mut info: LessonPlayInfo = serde_json::from_value(raw)?;
+        // Upstream `getLessonsInfoV3` / `getSubLessonsInfoV2` returns `lastPlayPosition` in milliseconds.
+        // Convert to seconds here so all downstream consumers (FFI, Flutter TCPlayer `startTime`, UI)
+        // share unified seconds semantics.
+        if info.last_play_position > 0 {
+            info.last_play_position /= 1000;
+        }
         if info.lesson_id.is_empty() {
             info.lesson_id = lesson_id.to_owned();
         }
@@ -742,6 +789,100 @@ impl<'a> CoursesApi<'a> {
             || info.audio_url.as_deref().is_some_and(|s| !s.is_empty());
 
         Ok(info)
+    }
+
+    /// Reports lesson playback progress & study duration heartbeat (`POST /api/heart/beat/jump`).
+    ///
+    /// Mirrors `chunk.LessonsVideo.js` (`yt`): converts seconds to milliseconds for `playPos` / `duration`,
+    /// formats `moment` in Beijing time (`UTC+8`), and sends `playStatus` (`0` paused / `1` playing).
+    pub async fn report_heartbeat(&self, req: &LessonHeartbeatRequest) -> QingMeiResult<()> {
+        let now_cn = Utc::now() + chrono::Duration::hours(8);
+        let moment = now_cn.format("%Y-%m-%d %H:%M:%S").to_string();
+        let play_pos_ms = (req.play_pos_secs.max(0.0) * 1000.0).floor() as u64;
+        let duration_ms = (req.duration_secs.max(0.0) * 1000.0).floor() as u64;
+        let view_time = if req.view_time_ms == 0 {
+            60_000
+        } else {
+            req.view_time_ms
+        };
+        let playback_rate = if req.playback_rate <= 0.0 {
+            1.0
+        } else {
+            req.playback_rate
+        };
+
+        let body = json!({
+            "tips": req.tips.as_deref().unwrap_or(""),
+            "playbackRate": playback_rate,
+            "duration": duration_ms,
+            "playStatus": if req.is_paused { 0 } else { 1 },
+            "clientType": "PC",
+            "productId": req.product_id,
+            "playPos": play_pos_ms,
+            "viewTime": view_time,
+            "playStats": if req.is_live { "live" } else { "vod" },
+            "lessonId": req.lesson_id,
+            "skuId": req.sku_id.as_deref().unwrap_or(""),
+            "moment": moment,
+            "whetherAudition": i32::from(req.whether_audition),
+            "isTerminus": i32::from(req.is_ended),
+        });
+        post_main_unit(self.client, "/api/heart/beat/jump", &body).await
+    }
+
+    /// Fetches TalkCloud live classroom entry parameters (`POST /api/office/live/tencent/entryParams`).
+    pub async fn live_entry_params(
+        &self,
+        serial: &str,
+        product_id: &str,
+        sku_id: Option<&str>,
+    ) -> QingMeiResult<LiveEntryInfo> {
+        let uid = current_user_id(self.client).unwrap_or_default();
+        let resolved_sku = if sku_id.map(str::trim).is_none_or(str::is_empty)
+            && !product_id.trim().is_empty()
+        {
+            self.resolve_static_product_and_sku(product_id, None).await.0
+        } else {
+            sku_id.map(str::to_owned)
+        };
+        let raw: Value = self
+            .client
+            .post_main(
+                "/api/office/live/tencent/entryParams",
+                &json!({
+                    "serial": serial,
+                    "productId": product_id,
+                    "skuId": resolved_sku.as_deref().unwrap_or(""),
+                    "userType": "2",
+                }),
+            )
+            .await?;
+
+        let domain = val_str(&raw, &["domain"]);
+        let ts = val_str(&raw, &["ts"]).unwrap_or_default();
+        let auth = val_str(&raw, &["auth"]).unwrap_or_default();
+        let username = val_str(&raw, &["username"]).unwrap_or_default();
+        let userpassword = val_str(&raw, &["userpassword"]).unwrap_or_default();
+        let extradata = val_str(&raw, &["extradata"]).unwrap_or_default();
+
+        let encoded_user = crate::signer::encode_component_qingmei(&username);
+        let entry_url = if let Some(ref d) = domain {
+            let mut url = format!(
+                "https://global.talk-cloud.net/WebAPI/entry/domain/{d}/serial/{serial}/username/{encoded_user}/usertype/2/pid/{uid}/ts/{ts}/auth/{auth}/userpassword/{userpassword}"
+            );
+            if !extradata.is_empty() {
+                url.push_str(&format!("/extradata/{extradata}"));
+            }
+            url
+        } else {
+            val_str(&raw, &["url", "entryUrl"]).unwrap_or_default()
+        };
+
+        Ok(LiveEntryInfo {
+            serial: serial.to_owned(),
+            domain,
+            entry_url,
+        })
     }
 
     /// Lists downloadable handouts / PDF wares (`POST /api/office/emall/product/getLessonWareListV2`).
@@ -953,11 +1094,13 @@ impl<'a> CoursesApi<'a> {
             .or_else(|| knowledge_raw.as_array())
         {
             for (group_idx, node) in arr.iter().enumerate() {
-                let start_secs = parse_video_time_secs(
-                    node.get("videoTime")
-                        .or_else(|| node.get("startSecs"))
-                        .or_else(|| node.get("startTime")),
-                );
+                let start_secs = if let Some(vt) = node.get("videoTime") {
+                    parse_video_time_ms_to_secs(Some(vt))
+                } else {
+                    parse_video_time_secs(
+                        node.get("startSecs").or_else(|| node.get("startTime")),
+                    )
+                };
                 let end_secs = node
                     .get("endSecs")
                     .or_else(|| node.get("endTime"))
@@ -1185,18 +1328,48 @@ impl<'a> CoursesApi<'a> {
             )
             .await?;
 
-            let records = match raw {
+            let mut records = match raw {
                 Some(ref v)
                     if v.is_object() && val_str(v, &["id", "noteContent", "content"]).is_some() =>
                 {
                     let mut note = parse_course_note(v, Some(cid), Some(lid));
                     if note.spec_id.is_none() {
-                        note.spec_id = resolved_spec;
+                        note.spec_id = resolved_spec.clone();
                     }
                     vec![note]
                 }
                 _ => Vec::new(),
             };
+            // Fallback to paginated course notes filtered by `lessonId` when `/api/mynote/one` is empty
+            // (matches `docs/ipc-contract.md`).
+            if records.is_empty() {
+                if let Ok(Some(page_raw)) = post_main_opt::<Value>(
+                    self.client,
+                    "/api/mynote/my/note/list/page",
+                    &json!({
+                        "productId": cid,
+                        "productSpecId": resolved_spec.as_deref().unwrap_or(""),
+                        "pageSize": 50,
+                        "pageNum": 1,
+                    }),
+                )
+                .await
+                {
+                    let page_arr = page_raw
+                        .get("records")
+                        .and_then(Value::as_array)
+                        .or_else(|| page_raw.get("list").and_then(Value::as_array))
+                        .or_else(|| page_raw.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    for item in &page_arr {
+                        let parsed = parse_course_note(item, Some(cid), None);
+                        if parsed.lesson_id == lid {
+                            records.push(parsed);
+                        }
+                    }
+                }
+            }
             let total = records.len() as u64;
             return Ok(PageResult {
                 records,
@@ -1345,7 +1518,6 @@ impl<'a> CoursesApi<'a> {
                         "id": note_id,
                         "noteContent": request.content,
                         "noteStatus": 0,
-                        "videoPosition": request.video_position_secs,
                     }),
                 )
             } else {
@@ -1357,7 +1529,6 @@ impl<'a> CoursesApi<'a> {
                         "productSpecId": resolved_spec.as_deref().unwrap_or(""),
                         "lessonId": request.lesson_id,
                         "noteStatus": 0,
-                        "videoPosition": request.video_position_secs,
                     }),
                 )
             };
@@ -1474,8 +1645,16 @@ fn parse_course_summary(c: &Value, default_biz: BusinessType, is_open: bool) -> 
 
     let total_lessons =
         val_u64(c, &["totalLessons", "lessonCount", "videoCount"]).unwrap_or(0) as u32;
-    let learned_lessons =
-        val_u64(c, &["learnedLessons", "studyLessonCount", "finishCount"]).unwrap_or(0) as u32;
+    let learned_lessons = val_u64(
+        c,
+        &[
+            "studyLessons",
+            "learnedLessons",
+            "studyLessonCount",
+            "finishCount",
+        ],
+    )
+    .unwrap_or(0) as u32;
     let progress_percent = val_f32(c, &["progressPercent", "studyRate", "progress"])
         .unwrap_or_else(|| {
             if total_lessons > 0 {
@@ -1494,16 +1673,19 @@ fn parse_course_summary(c: &Value, default_biz: BusinessType, is_open: bool) -> 
         package_id: val_str(c, &["packageId", "productId", "id"]).unwrap_or_default(),
         spec_id: val_str(c, &["skuId", "productSpecId", "specId"]),
         title: val_str(c, &["title", "productName", "courseName", "name"]).unwrap_or_default(),
-        cover_url: val_str(c, &["thumbnail", "coverUrl", "imgUrl"]),
+        cover_url: val_str(c, &["detailPage", "thumbnail", "coverUrl", "imgUrl"]),
         teacher_names,
         business_type,
-        category_name: val_str(c, &["productTypeTitle", "categoryName", "sellPoint"]),
+        category_name: val_str(
+            c,
+            &["productTypeTitle", "productSpecName", "categoryName", "sellPoint"],
+        ),
         total_lessons,
         learned_lessons,
         progress_percent,
-        is_expired: val_bool(c, &["isExpired", "expired"]).unwrap_or(false),
+        is_expired: val_bool(c, &["whetherExpiration", "isExpired", "expired"]).unwrap_or(false),
         is_open_course: is_open || val_u64(c, &["saleModel"]) == Some(0),
-        expire_date: val_str(c, &["expireDate", "validityTime"]),
+        expire_date: val_str(c, &["expireTimeLabel", "expireDate", "validityTime"]),
         last_lesson_id: val_str(c, &["lastLessonId"]),
         last_lesson_title: val_str(c, &["lastLessonTitle", "lastLessonName"]),
     }
@@ -1575,15 +1757,45 @@ fn parse_chapter_node(c: &Value, parent_id: Option<String>) -> CourseChapterNode
 }
 
 fn parse_lesson_node(l: &Value, default_sort: i32) -> CourseLessonNode {
+    // Upstream `chunk.LessonsVideo.js`: studyStatus 0 = not learned, 1 = recently studied, 2 = learned.
+    let raw_study_status = val_u64(l, &["studyStatus"]).map(|n| n as i32);
+    let is_learned = match raw_study_status {
+        Some(2) => true,
+        Some(0 | 1) => false,
+        _ => val_bool(l, &["isLearned"]).unwrap_or(false),
+    };
+    let study_status = raw_study_status.unwrap_or(if is_learned { 2 } else { 0 });
+
+    let learned_secs = if let Some(lp_ms) = l
+        .get("courseInfo")
+        .and_then(|ci| val_u64(ci, &["learningProgress"]))
+        .or_else(|| val_u64(l, &["learningProgress"]))
+    {
+        lp_ms / 1000
+    } else if let Some(pos_ms) = val_u64(l, &["lastPlayPosition"]) {
+        pos_ms / 1000
+    } else {
+        val_u64(l, &["learnedSecs", "playTime"]).unwrap_or(0)
+    };
+
+    let has_sub_video = val_bool(l, &["hasGradeSubVideo", "hasSubVideo"]).unwrap_or(false)
+        || val_u64(l, &["videoMark"]) == Some(1);
+    let is_live = val_bool(l, &["isLive"]).unwrap_or(false)
+        || val_u64(l, &["type"]) == Some(1)
+        || val_u64(l, &["videoType"]) == Some(4);
+
     CourseLessonNode {
         lesson_id: val_str(l, &["lessonId", "lessonsId", "id"]).unwrap_or_default(),
         video_id: val_str(l, &["videoId"]),
         file_id: val_str(l, &["fileId", "videoId"]),
         title: val_str(l, &["lessonName", "title", "name"]).unwrap_or_default(),
         duration_secs: val_u64(l, &["duration", "durationSecs", "videoDuration"]).unwrap_or(0),
-        learned_secs: val_u64(l, &["learnedSecs", "lastPlayPosition", "playTime"]).unwrap_or(0),
-        is_learned: val_bool(l, &["isLearned", "studyStatus"]).unwrap_or(false),
-        is_live: val_bool(l, &["isLive"]).unwrap_or(false),
+        learned_secs,
+        is_learned,
+        study_status,
+        is_live,
+        has_sub_video,
+        is_sub_video: false,
         has_ware: val_bool(l, &["hasWare", "wareFlag"]).unwrap_or(false),
         has_exercise: val_bool(l, &["hasExercise", "exerciseFlag"]).unwrap_or(false),
         ai_knowledge_count: val_u64(l, &["aiKnowledgeCount", "knowledgeCount"]).unwrap_or(0) as u32,
@@ -1679,6 +1891,36 @@ fn parse_hms_to_secs(raw: &str) -> Option<u64> {
     }
 }
 
+/// Converts a millisecond timestamp (`videoTime`, `timeLong`) unconditionally to seconds (`val / 1000`).
+/// Supports `HH:MM:SS` / `MM:SS` strings as well.
+fn parse_video_time_ms_to_secs(val: Option<&Value>) -> u64 {
+    let Some(v) = val else {
+        return 0;
+    };
+    match v {
+        Value::String(s) => {
+            if let Some(secs) = parse_hms_to_secs(s) {
+                return secs;
+            }
+            let n = s.trim().parse::<f64>().unwrap_or(0.0);
+            if n > 0.0 {
+                (n / 1000.0).floor() as u64
+            } else {
+                0
+            }
+        }
+        Value::Number(n) => {
+            let f = n.as_f64().unwrap_or(0.0);
+            if f > 0.0 {
+                (f / 1000.0).floor() as u64
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
 fn parse_video_time_secs(val: Option<&Value>) -> u64 {
     let Some(v) = val else {
         return 0;
@@ -1689,9 +1931,7 @@ fn parse_video_time_secs(val: Option<&Value>) -> u64 {
                 return secs;
             }
             let n = s.trim().parse::<f64>().unwrap_or(0.0);
-            if n > 1000.0 {
-                (n / 1000.0).floor() as u64
-            } else if n > 0.0 {
+            if n > 0.0 {
                 n.floor() as u64
             } else {
                 0
@@ -1699,9 +1939,7 @@ fn parse_video_time_secs(val: Option<&Value>) -> u64 {
         }
         Value::Number(n) => {
             let f = n.as_f64().unwrap_or(0.0);
-            if f > 1000.0 {
-                (f / 1000.0).floor() as u64
-            } else if f > 0.0 {
+            if f > 0.0 {
                 f.floor() as u64
             } else {
                 0
@@ -1732,8 +1970,11 @@ fn collect_summery_tree(
         .and_then(parse_hms_to_secs)
         .or_else(|| {
             node.get("timeLong")
-                .or_else(|| node.get("startTime"))
                 .or_else(|| node.get("videoTime"))
+                .map(|v| parse_video_time_ms_to_secs(Some(v)))
+        })
+        .or_else(|| {
+            node.get("startTime")
                 .or_else(|| node.get("startSecs"))
                 .map(|v| parse_video_time_secs(Some(v)))
         })

@@ -18,6 +18,8 @@ pub struct LawTreeNode {
     pub parent_id: Option<String>,
     pub title: String,
     pub category: Option<String>,
+    /// Upstream node type: 0 = category, 1 = law, 2/3 = book/chapter/section, 4 = leaf articles.
+    pub node_type: i32,
     pub article_count: u32,
     pub children: Vec<LawTreeNode>,
 }
@@ -82,6 +84,8 @@ pub struct ReciteGraspStats {
     pub unlearned_count: u32,
     pub important_count: u32,
     pub today_reviewed: u32,
+    /// Weekly Mon..Sun grasped card counts (`weekGraspStatistics`).
+    pub week_trend: Vec<u32>,
 }
 
 /// Subject grouping for 985 recite cards.
@@ -90,9 +94,11 @@ pub struct ReciteGraspStats {
 pub struct ReciteSubjectGroup {
     pub subject_id: String,
     pub subject_name: String,
+    pub question_type_id: Option<String>,
     pub total_cards: u32,
     pub grasped_count: u32,
     pub important_count: u32,
+    pub children: Vec<ReciteSubjectGroup>,
 }
 
 /// Single 985 recite flashcard.
@@ -100,6 +106,8 @@ pub struct ReciteSubjectGroup {
 #[serde(rename_all = "camelCase", default)]
 pub struct ReciteCardItem {
     pub id: String,
+    pub answer_id: Option<String>,
+    pub business_type: Option<crate::common::BusinessType>,
     pub subject_id: String,
     pub subject_name: String,
     pub chapter_name: Option<String>,

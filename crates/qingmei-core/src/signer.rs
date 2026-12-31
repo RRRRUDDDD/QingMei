@@ -12,11 +12,12 @@ use crate::error::{QingMeiError, QingMeiResult};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Exact unsigned endpoint exclusion set `U` from module `15866`.
+/// Exact unsigned endpoint exclusion set `U` from module `15866` (plus logout post-revoke passthrough).
 pub const UNSIGNED_PATHS: &[&str] = &[
     "/api/x/sgn/issue",
     "/api/office/userLogin/sendSmsLoginCode",
     "/api/office/userLogin/userLogin",
+    "/api/office/userLogin/logout",
     "/api/userLogin/userLogin",
     "/api/zmweb/v1/user/login",
     "/api/zmweb/v1/user/qrLoginImage",
@@ -401,6 +402,7 @@ mod tests {
         assert!(!should_sign_path("/api/x/sgn/issue"));
         assert!(!should_sign_path("/api/userLogin/userLogin"));
         assert!(!should_sign_path("/api/office/userLogin/sendSmsLoginCode"));
+        assert!(!should_sign_path("/api/office/userLogin/logout"));
         assert!(!should_sign_path("/api/x/sgn/revoke"));
         assert!(should_sign_path("/api/office/user/getSimpleUserByTokenV2"));
         assert!(should_sign_path(

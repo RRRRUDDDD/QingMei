@@ -20,7 +20,11 @@ use crate::error::{QingMeiError, QingMeiResult};
 struct RawLawTreeNode {
     #[serde(deserialize_with = "qingmei_shared::flex::de_flex_string")]
     id: String,
-    #[serde(rename = "type", default)]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "qingmei_shared::flex::de_flex_i32"
+    )]
     node_type: i32,
     #[serde(default)]
     title: String,
@@ -37,7 +41,7 @@ struct RawLawDetailItem {
     id: String,
     #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_string")]
     parent_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_i32")]
     position: i32,
     #[serde(default)]
     title: String,
@@ -135,10 +139,16 @@ impl<'a> LawsReciteApi<'a> {
 
     /// Fetches 985 recite card grasp statistics (`selectIndexGraspStatistics` + `emphasisGraspStatistics`).
     pub async fn recite_stats(&self) -> QingMeiResult<ReciteGraspStats> {
+        let active_biz = current_business_type(self.client);
+        let stats_biz = if active_biz == BusinessType::Fashuo {
+            BusinessType::Fashuo
+        } else {
+            BusinessType::Fashuo
+        };
         let main_raw: Value = post_main_opt(
             self.client,
             "/api/student/grasp/selectIndexGraspStatistics",
-            &json!({ "businessTypeId": BusinessType::Fashuo.id() }),
+            &json!({ "businessTypeId": stats_biz.id() }),
         )
         .await?
         .unwrap_or(Value::Null);
@@ -146,17 +156,41 @@ impl<'a> LawsReciteApi<'a> {
         let emphasis_raw = post_main_opt::<Value>(
             self.client,
             "/api/office/student/grasp/emphasisGraspStatistics",
-            &json!({ "businessTypeId": BusinessType::Fashuo.id(), "kindId": 4 }),
+            &json!({ "businessTypeId": stats_biz.id(), "kindId": 4 }),
         )
         .await
         .ok()
         .flatten()
         .unwrap_or(Value::Null);
 
-        let grasped_count =
-            val_u64(&main_raw, &["graspNum", "graspedCount", "graspCount"]).unwrap_or(0) as u32;
-        let not_grasped_count =
-            val_u64(&main_raw, &["notGraspNum", "notGraspedCount"]).unwrap_or(0) as u32;
+        let week_raw = post_main_opt::<Value>(
+            self.client,
+            "/api/office/student/grasp/weekGraspStatistics",
+            &json!({ "businessTypeId": stats_biz.id() }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+
+        let week_trend: Vec<u32> = week_raw
+            .as_array()
+            .or_else(|| week_raw.get("list").and_then(Value::as_array))
+            .map(|arr| {
+                arr.iter()
+                    .map(|item| val_u64(item, &["graspNum", "count", "num"]).unwrap_or(0) as u32)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // `emphasisGraspStatistics` returns cumulative totals (`graspNum`, `notGraspNum`, `emphasisNum`);
+        // `selectIndexGraspStatistics` returns `reciteNum`, `notGraspNum`, and weekly `graspNum`.
+        let grasped_count = val_u64(&emphasis_raw, &["graspNum", "graspedCount", "graspCount"])
+            .or_else(|| val_u64(&main_raw, &["graspNum", "graspedCount", "graspCount"]))
+            .unwrap_or(0) as u32;
+        let not_grasped_count = val_u64(&emphasis_raw, &["notGraspNum", "notGraspedCount"])
+            .or_else(|| val_u64(&main_raw, &["notGraspNum", "notGraspedCount"]))
+            .unwrap_or(0) as u32;
         let total_cards = val_u64(
             &main_raw,
             &["totalCount", "reciteNum", "totalNum", "allCount"],
@@ -171,8 +205,11 @@ impl<'a> LawsReciteApi<'a> {
         )
         .or_else(|| val_u64(&main_raw, &["importantCount", "emphasisNum"]))
         .unwrap_or(0) as u32;
-        let today_reviewed =
-            val_u64(&main_raw, &["todayReviewed", "todayNum", "todayGraspNum"]).unwrap_or(0) as u32;
+        let today_reviewed = val_u64(
+            &main_raw,
+            &["todayReviewed", "todayNum", "todayGraspNum", "graspNum"],
+        )
+        .unwrap_or(0) as u32;
 
         Ok(ReciteGraspStats {
             total_cards,
@@ -181,31 +218,101 @@ impl<'a> LawsReciteApi<'a> {
             unlearned_count,
             important_count,
             today_reviewed,
+            week_trend,
         })
     }
 
-    /// Lists recite card subject groups (`questionTypeV2` with `businessType=90&kindId=4`).
+    /// Lists recite card subject groups (expands level-1 subjects & chapters for Fashuo `kindId=4`
+    /// or Fakao `kindId=3` so the UI always presents selectable subjects).
     pub async fn recite_subjects(&self) -> QingMeiResult<Vec<ReciteSubjectGroup>> {
+        let biz = current_business_type(self.client);
+        self.recite_subjects_for(biz).await
+    }
+
+    /// Lists recite card subject groups for a specific business type.
+    pub async fn recite_subjects_for(
+        &self,
+        business_type: BusinessType,
+    ) -> QingMeiResult<Vec<ReciteSubjectGroup>> {
+        let kind_id = if business_type == BusinessType::Fashuo {
+            4
+        } else {
+            3
+        };
         let raw: Vec<Value> = self
             .client
             .get_main(
                 "/api/p3/question/list/questionTypeV2",
                 &[
                     ("parentTypeId", "0".to_owned()),
-                    ("businessType", BusinessType::Fashuo.id().to_string()),
-                    ("kindId", "4".to_owned()),
+                    ("businessType", business_type.id().to_string()),
+                    ("kindId", kind_id.to_string()),
                 ],
             )
-            .await?;
+            .await
+            .unwrap_or_default();
 
-        Ok(raw
+        // If Fakao has no kindId=3 entries or Fashuo fallback is needed, try Fashuo kindId=4.
+        let (effective_biz, effective_kind, roots) = if raw.is_empty() && kind_id == 3 {
+            let fallback: Vec<Value> = self
+                .client
+                .get_main(
+                    "/api/p3/question/list/questionTypeV2",
+                    &[
+                        ("parentTypeId", "0".to_owned()),
+                        ("businessType", BusinessType::Fashuo.id().to_string()),
+                        ("kindId", "4".to_owned()),
+                    ],
+                )
+                .await
+                .unwrap_or_default();
+            (BusinessType::Fashuo, 4, fallback)
+        } else {
+            (business_type, kind_id, raw)
+        };
+
+        // When `questionTypeV2` returns a single wrapper root (e.g. "985背诵卡片" or "法考速记"),
+        // expand its level-1 catalog children as selectable subjects.
+        if roots.len() == 1 {
+            let root = &roots[0];
+            let qt_id = val_str(root, &["id"]).unwrap_or_default();
+            let root_cat_id = val_str(root, &["catalogId", "id"]).unwrap_or_default();
+            if !root_cat_id.is_empty() {
+                let level1 = self
+                    .fetch_catalog_children(&root_cat_id, &qt_id, effective_biz, effective_kind)
+                    .await;
+                if !level1.is_empty() {
+                    return Ok(level1
+                        .iter()
+                        .map(|v| ReciteSubjectGroup {
+                            subject_id: val_str(v, &["id", "catalogId"]).unwrap_or_default(),
+                            subject_name: val_str(v, &["content", "name", "catalogName", "title"])
+                                .unwrap_or_default(),
+                            question_type_id: val_str(v, &["questionTypeId"])
+                                .or_else(|| Some(qt_id.clone())),
+                            total_cards: val_u64(v, &["count", "totalCards", "totalCount"])
+                                .unwrap_or(0) as u32,
+                            grasped_count: val_u64(v, &["graspNum", "graspedCount", "schedule"])
+                                .unwrap_or(0) as u32,
+                            important_count: val_u64(v, &["emphasisNum", "importantCount"])
+                                .unwrap_or(0) as u32,
+                            children: Vec::new(),
+                        })
+                        .collect());
+                }
+            }
+        }
+
+        Ok(roots
             .iter()
             .map(|v| ReciteSubjectGroup {
                 subject_id: val_str(v, &["catalogId", "id"]).unwrap_or_default(),
                 subject_name: val_str(v, &["name", "catalogName", "title"]).unwrap_or_default(),
+                question_type_id: val_str(v, &["id"]),
                 total_cards: val_u64(v, &["count", "totalCards", "totalCount"]).unwrap_or(0) as u32,
                 grasped_count: val_u64(v, &["graspNum", "graspedCount"]).unwrap_or(0) as u32,
                 important_count: val_u64(v, &["emphasisNum", "importantCount"]).unwrap_or(0) as u32,
+                children: Vec::new(),
             })
             .collect())
     }
@@ -371,6 +478,7 @@ impl<'a> LawsReciteApi<'a> {
             &raw,
             &target_catalog_id,
             &resolved_subject_name,
+            BusinessType::Fashuo,
         ))
     }
 
@@ -403,7 +511,7 @@ impl<'a> LawsReciteApi<'a> {
             level1.first()
         };
 
-        let mut target_catalog_id = requested_id.to_owned();
+        let mut target_catalog_ids: Vec<String> = Vec::new();
         let mut subject_name = root_type.name.clone();
         if let Some(subj) = chosen_subject {
             if let Some(sid) = val_str(subj, &["id", "catalogId"]) {
@@ -413,52 +521,98 @@ impl<'a> LawsReciteApi<'a> {
                 let level2 = self
                     .fetch_catalog_children(&sid, &qt_id, BusinessType::Fakao, 3)
                     .await;
-                target_catalog_id = level2
-                    .first()
-                    .and_then(|c| val_str(c, &["id", "catalogId"]))
-                    .unwrap_or(sid);
+                if level2.is_empty() {
+                    target_catalog_ids.push(sid);
+                } else {
+                    for ch in level2.iter().take(3) {
+                        if let Some(cid) = val_str(ch, &["id", "catalogId"]) {
+                            target_catalog_ids.push(cid);
+                        }
+                    }
+                }
             }
+        } else if !requested_id.is_empty() {
+            target_catalog_ids.push(requested_id.to_owned());
         }
-        if target_catalog_id.is_empty() {
+        if target_catalog_ids.is_empty() {
             return Ok(Vec::new());
         }
 
-        let body = json!({
-            "catalogId": json_id_value(&target_catalog_id),
-            "questionTypeId": json_id_value(&qt_id),
-            "businessTypeId": BusinessType::Fakao.id(),
-            "kindId": 3,
-        });
-        let raw: Value = self
-            .client
-            .post_main("/api/question/bank/shorthandQuestionList", &body)
-            .await?;
-
-        Ok(parse_recite_cards_response(
-            &raw,
-            &target_catalog_id,
-            &subject_name,
-        ))
+        let mut all_cards = Vec::new();
+        for cat_id in target_catalog_ids {
+            let body = json!({
+                "catalogId": json_id_value(&cat_id),
+                "questionTypeId": json_id_value(&qt_id),
+                "businessTypeId": BusinessType::Fakao.id(),
+                "kindId": 3,
+            });
+            if let Ok(raw) = self
+                .client
+                .post_main::<Value>("/api/question/bank/shorthandQuestionList", &body)
+                .await
+            {
+                let mut batch = parse_recite_cards_response(
+                    &raw,
+                    &cat_id,
+                    &subject_name,
+                    BusinessType::Fakao,
+                );
+                let base_idx = all_cards.len() as u32;
+                for (i, c) in batch.iter_mut().enumerate() {
+                    c.order_index = base_idx + (i as u32) + 1;
+                }
+                all_cards.extend(batch);
+            }
+        }
+        Ok(all_cards)
     }
 
-    /// Updates mastery status or importance flag on a recite card (`POST /api/student/grasp/save`).
+    /// Updates mastery status (`POST /api/student/grasp/save`) and/or importance flag
+    /// (`POST /api/question/answer/emphasis`) on a recite card without overwriting mastery
+    /// when only toggling importance.
     pub async fn update_recite_card(
         &self,
         request: &UpdateReciteCardStatusRequest,
     ) -> QingMeiResult<()> {
-        let grasp_type = match request.grasp_status {
-            Some(ReciteGraspStatus::Grasped) => 1,
-            _ => 0,
-        };
-        let mut body = json!({
-            "questionId": request.card_id,
-            "graspType": grasp_type,
-            "businessTypeId": BusinessType::Fashuo.id(),
-        });
-        if let Some(imp) = request.is_important {
-            body["isEmphasis"] = json!(i32::from(imp));
+        let biz = current_business_type(self.client);
+        self.update_recite_card_full(request, None, Some(biz)).await
+    }
+
+    /// Updates recite card mastery and/or importance with explicit `answerId` and `businessType`.
+    pub async fn update_recite_card_full(
+        &self,
+        request: &UpdateReciteCardStatusRequest,
+        answer_id: Option<&str>,
+        business_type: Option<BusinessType>,
+    ) -> QingMeiResult<()> {
+        let biz = business_type.unwrap_or_else(|| current_business_type(self.client));
+
+        if let Some(status) = request.grasp_status {
+            let grasp_type = match status {
+                ReciteGraspStatus::Grasped => 1,
+                ReciteGraspStatus::NotGrasped | ReciteGraspStatus::Unlearned => 0,
+            };
+            let mut body = json!({
+                "questionId": request.card_id,
+                "graspType": grasp_type,
+                "businessTypeId": biz.id(),
+            });
+            if let Some(aid) = answer_id.filter(|s| !s.trim().is_empty()) {
+                body["answerId"] = json!(aid);
+            }
+            post_main_unit(self.client, "/api/student/grasp/save", &body).await?;
         }
-        post_main_unit(self.client, "/api/student/grasp/save", &body).await
+
+        if request.is_important.is_some() {
+            let body = json!({
+                "questionId": request.card_id,
+                "businessTypeId": biz.id(),
+                "kindId": 4,
+            });
+            post_main_unit(self.client, "/api/question/answer/emphasis", &body).await?;
+        }
+
+        Ok(())
     }
 
     /// Lists Suji quick-memory catalog nodes (`questionTypeV2` with `kindId=3`).
@@ -489,19 +643,27 @@ impl<'a> LawsReciteApi<'a> {
             .collect())
     }
 
-    /// Fetches Suji quick-memory items for a catalog node (`POST /api/question/v2/selectByCatalogId`, `kindId=3`).
+    /// Fetches Suji quick-memory items for a catalog node
+    /// (`POST /api/question/bank/shorthandQuestionList`, `kindId=3`).
     pub async fn suji_cards(&self, catalog_id: &str) -> QingMeiResult<Vec<SujiCardItem>> {
         let biz = current_business_type(self.client);
-        let body = json!({
+        let qt_id = QuestionBankApi::new(self.client)
+            .question_types(biz, 3, None)
+            .await
+            .ok()
+            .and_then(|types| types.first().map(|t| t.id.clone()));
+
+        let mut body = json!({
             "catalogId": json_id_value(catalog_id),
             "businessTypeId": biz.id(),
             "kindId": 3,
-            "code": 3,
-            "isKnowledgePointsRepeat": true,
         });
+        if let Some(ref qt) = qt_id {
+            body["questionTypeId"] = json_id_value(qt);
+        }
         let raw: Value = self
             .client
-            .post_main("/api/question/v2/selectByCatalogId", &body)
+            .post_main("/api/question/bank/shorthandQuestionList", &body)
             .await?;
 
         let arr = raw
@@ -542,7 +704,9 @@ fn parse_recite_cards_response(
     raw: &Value,
     catalog_id: &str,
     default_subject_name: &str,
+    business_type: BusinessType,
 ) -> Vec<ReciteCardItem> {
+    let answer_id = val_str(raw, &["id", "answerId"]);
     let subject_name = val_str(raw, &["catalogName", "subjectName"])
         .unwrap_or_else(|| default_subject_name.to_owned());
     let arr = raw
@@ -601,6 +765,8 @@ fn parse_recite_cards_response(
 
             ReciteCardItem {
                 id: val_str(c, &["id", "questionId", "cardId"]).unwrap_or_default(),
+                answer_id: val_str(c, &["answerId"]).or_else(|| answer_id.clone()),
+                business_type: Some(business_type),
                 subject_id: catalog_id.to_owned(),
                 subject_name: val_str(c, &["subjectName", "parentName"])
                     .unwrap_or_else(|| subject_name.clone()),
@@ -635,6 +801,7 @@ fn convert_law_tree_node(raw: &RawLawTreeNode, category: Option<String>) -> LawT
         parent_id: raw.parent_id.clone().filter(|p| p != "0"),
         title: raw.title.trim().to_owned(),
         category,
+        node_type: raw.node_type,
         article_count: children.len() as u32,
         children,
     }

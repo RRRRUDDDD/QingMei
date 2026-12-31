@@ -8,7 +8,7 @@ use crate::error::QingMeiResult;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawBusinessItem {
-    #[serde(alias = "id")]
+    #[serde(alias = "id", deserialize_with = "qingmei_shared::flex::de_flex_i32")]
     business_type_id: i32,
 }
 
@@ -29,6 +29,7 @@ struct RawExpressBanner {
     documents: Option<String>,
     #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_string")]
     front_color: Option<String>,
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_i64")]
     days: Option<i64>,
     #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_string")]
     exam_date: Option<String>,
@@ -39,7 +40,7 @@ struct RawExpressBanner {
 struct RawNavbarItem {
     #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_string")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_i32")]
     idx: i32,
     #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_string")]
     cover_url: Option<String>,
@@ -127,9 +128,27 @@ impl<'a> SessionApi<'a> {
         &self,
         business_type: BusinessType,
     ) -> QingMeiResult<NavbarExpressInfo> {
-        let (ad_location, legal_q_type) = match business_type {
-            BusinessType::Fakao => ("07", "0"),
-            BusinessType::Fashuo => ("08", ""),
+        self.navbar_express_with_options(business_type, "07", false)
+            .await
+    }
+
+    /// Fetches `getNavbarExpressV2` with explicit `adLocation` (`"07"` home / `"08"` question bank)
+    /// and subjective flag (`legalQuestionType = 1` for Fakao subjective).
+    pub async fn navbar_express_with_options(
+        &self,
+        business_type: BusinessType,
+        ad_location: &str,
+        is_subjective: bool,
+    ) -> QingMeiResult<NavbarExpressInfo> {
+        let legal_q_type = match business_type {
+            BusinessType::Fakao => {
+                if is_subjective {
+                    "1"
+                } else {
+                    "0"
+                }
+            }
+            BusinessType::Fashuo => "",
         };
         let raw: RawNavbarExpressData = self
             .client

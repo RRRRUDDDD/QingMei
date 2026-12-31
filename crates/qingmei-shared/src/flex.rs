@@ -141,3 +141,34 @@ where
         _ => None,
     })
 }
+
+/// Deserializes an optional JSON number or numeric string into `Option<i64>`.
+pub fn de_flex_opt_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|v| i64::try_from(v).ok()))
+            .or_else(|| n.as_f64().map(|v| v as i64)),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    })
+}
+
+/// Deserializes an optional JSON number or numeric string into `Option<u64>`.
+pub fn de_flex_opt_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|&v| v >= 0.0).map(|v| v as u64)),
+        Some(Value::String(s)) => s.trim_end_matches('+').trim().parse::<u64>().ok(),
+        _ => None,
+    })
+}

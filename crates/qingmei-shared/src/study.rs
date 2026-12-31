@@ -9,8 +9,11 @@ pub struct TodayTaskItem {
     pub id: String,
     pub title: String,
     pub course_id: Option<String>,
+    pub sku_id: Option<String>,
     pub course_title: Option<String>,
     pub lesson_id: Option<String>,
+    pub paper_id: Option<String>,
+    pub practice_answer_id: Option<String>,
     pub task_type: Option<String>,
     pub status: ScheduleStatus,
     pub scheduled_time: Option<String>,
@@ -74,17 +77,20 @@ pub struct ScheduleDayCard {
 }
 
 /// Recently watched lesson record (`course/history/page`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WatchHistoryItem {
     pub id: String,
     pub course_id: String,
+    pub spec_id: Option<String>,
     pub course_title: String,
     pub lesson_id: String,
     pub lesson_title: String,
     pub cover_url: Option<String>,
     pub last_play_position: u64,
     pub duration_secs: u64,
+    pub last_study_rate: Option<f32>,
+    pub is_expired: bool,
     pub watched_at: String,
 }
 
@@ -262,6 +268,14 @@ pub enum QuizCategory {
     DailyCheckin,
 }
 
+/// Dynamic quiz type option returned by `POST /api/simulation/classroom/getTypeV2`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QuizTypeOption {
+    pub id: String,
+    pub name: String,
+}
+
 /// SKU / course filter choice for classroom quizzes (`listUserSkuFromClassroom`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -290,6 +304,8 @@ pub struct QuizFilterParams {
 pub struct QuizItem {
     pub id: String,
     pub paper_id: Option<String>,
+    pub practice_answer_id: Option<String>,
+    pub quiz_type: Option<String>,
     pub category: QuizCategory,
     pub title: String,
     pub sku_name: Option<String>,

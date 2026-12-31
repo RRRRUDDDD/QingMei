@@ -28,8 +28,18 @@ impl<'a> PersonalBankApi<'a> {
 
     /// Fetches personal bank overview stats (`mineQuestionBankV2` / `mineQuestionBank`).
     pub async fn stats(&self, business_type: BusinessType) -> QingMeiResult<PersonalBankStats> {
-        let (path, body) = match business_type {
-            BusinessType::Fakao => (
+        self.stats_with_subjective(business_type, false).await
+    }
+
+    /// Fetches personal bank overview stats with optional Fakao subjective (`legalQuestionType: 1`) routing.
+    pub async fn stats_with_subjective(
+        &self,
+        business_type: BusinessType,
+        is_subjective: bool,
+    ) -> QingMeiResult<PersonalBankStats> {
+        let use_v2 = business_type == BusinessType::Fakao && !is_subjective;
+        let (path, body) = if use_v2 {
+            (
                 "/api/common/question/bank/mineQuestionBankV2",
                 json!({
                     "channel": "zhumaWeb",
@@ -39,17 +49,19 @@ impl<'a> PersonalBankApi<'a> {
                     "legalQuestionType": 0,
                     "isHomeworkVersion": true
                 }),
-            ),
-            BusinessType::Fashuo => (
-                "/api/p3/question/answer/mineQuestionBank",
-                json!({
-                    "channel": "zhumaWeb",
-                    "isNew": 1,
-                    "businessTypeId": 90,
-                    "includeSingleJudgeQuestions": true,
-                    "isHomeworkVersion": true
-                }),
-            ),
+            )
+        } else {
+            let mut b = json!({
+                "channel": "zhumaWeb",
+                "isNew": 1,
+                "businessTypeId": business_type.id(),
+                "includeSingleJudgeQuestions": true,
+                "isHomeworkVersion": true
+            });
+            if business_type == BusinessType::Fakao {
+                b["legalQuestionType"] = json!(1);
+            }
+            ("/api/p3/question/answer/mineQuestionBank", b)
         };
 
         let raw: Value = self.client.post_main(path, &body).await?;
@@ -61,12 +73,17 @@ impl<'a> PersonalBankApi<'a> {
 
         Ok(PersonalBankStats {
             business_type,
-            wrong_count: val_u64(&raw, &["errorCount", "wrongCount"]).unwrap_or(0) as u32,
-            favorite_count: val_u64(&raw, &["collectCount", "favoriteCount"]).unwrap_or(0) as u32,
-            note_count: val_u64(&raw, &["noteCount"]).unwrap_or(0) as u32,
-            history_count: val_u64(&raw, &["historyCount"]).unwrap_or(0) as u32,
-            total_done_count: val_u64(&raw, &["totalDoneCount", "doQuestionCount"]).unwrap_or(0)
+            wrong_count: val_u64(&raw, &["faultNum", "errorCount", "wrongCount"]).unwrap_or(0)
                 as u32,
+            favorite_count: val_u64(&raw, &["collectNum", "collectCount", "favoriteCount"])
+                .unwrap_or(0) as u32,
+            note_count: val_u64(&raw, &["noteNum", "noteCount"]).unwrap_or(0) as u32,
+            history_count: val_u64(&raw, &["answerNum", "historyCount"]).unwrap_or(0) as u32,
+            total_done_count: val_u64(
+                &raw,
+                &["totalDoneCount", "doQuestionCount", "answerQuestionNum"],
+            )
+            .unwrap_or(0) as u32,
             accuracy_rate: val_f32(&raw, &["accuracyRate", "accuracy"]).unwrap_or(0.0),
             wrong_removal_rule,
         })
@@ -83,17 +100,24 @@ impl<'a> PersonalBankApi<'a> {
     }
 
     /// Lists groups for Wrong (`"01"`), Favorite (`"02"`), or Note (`"03"`).
-    ///
-    /// Matches Zhuma's web client (`chunk.My`):
-    /// - Fakao Objective chapter (`kindId=1`) uses V2 endpoints with `catId`, `questionTypeId`,
-    ///   `kindId=1`, `depthType=0`, `recursionFlag=false`, `isKnowledgePointsRepeat=true`,
-    ///   `isHomeworkVersion=true`.
-    /// - By-paper (`kindId=2`) or Fashuo uses `/api/office/question/list/selectCatalogByUserId`.
     pub async fn section_groups(
         &self,
         business_type: BusinessType,
         section: PersonalBankSection,
         mode: PersonalBankGroupMode,
+    ) -> QingMeiResult<Vec<PersonalBankGroupNode>> {
+        self.section_groups_with_options(business_type, section, mode, false)
+            .await
+    }
+
+    /// Lists groups for Wrong (`"01"`), Favorite (`"02"`), or Note (`"03"`) with explicit
+    /// Fakao subjective (`legalQuestionType: 1`) support.
+    pub async fn section_groups_with_options(
+        &self,
+        business_type: BusinessType,
+        section: PersonalBankSection,
+        mode: PersonalBankGroupMode,
+        is_subjective: bool,
     ) -> QingMeiResult<Vec<PersonalBankGroupNode>> {
         let mine_type = match section {
             PersonalBankSection::Wrong => "01",
@@ -104,7 +128,7 @@ impl<'a> PersonalBankApi<'a> {
             PersonalBankGroupMode::ByKnowledgePoint => 1,
             PersonalBankGroupMode::ByPaper => 2,
         };
-        let use_v2 = business_type == BusinessType::Fakao && kind_id == 1;
+        let use_v2 = business_type == BusinessType::Fakao && !is_subjective && kind_id == 1;
 
         let path = if use_v2 {
             match section {
@@ -116,10 +140,8 @@ impl<'a> PersonalBankApi<'a> {
             "/api/office/question/list/selectCatalogByUserId"
         };
 
-        // Fetch valid (questionTypeId, catId) roots via questionTypeV2 so `kindId`/`catId`/`questionTypeId`
-        // match backend validation (otherwise backend rejects with "只能查询章节练习的错题记录").
         let lqt = if business_type == BusinessType::Fakao {
-            Some(0)
+            Some(if is_subjective { 1 } else { 0 })
         } else {
             None
         };
@@ -151,7 +173,7 @@ impl<'a> PersonalBankApi<'a> {
                 "isKnowledgePointsRepeat": use_v2,
             });
             if business_type == BusinessType::Fakao {
-                body["legalQuestionType"] = json!(0);
+                body["legalQuestionType"] = json!(if is_subjective { 1 } else { 0 });
                 body["isHomeworkVersion"] = json!(true);
             }
             if !use_v2 {
@@ -175,7 +197,7 @@ impl<'a> PersonalBankApi<'a> {
                         .unwrap_or_default();
 
                     for n in &arr {
-                        let parsed = parse_personal_group_node(n, None);
+                        let parsed = parse_personal_group_node(n, None, qt_id.clone());
                         if parsed.id.is_empty() || seen_ids.insert(parsed.id.clone()) {
                             nodes.push(parsed);
                         }
@@ -223,9 +245,41 @@ impl<'a> PersonalBankApi<'a> {
         page_num: u32,
         page_size: u32,
     ) -> QingMeiResult<PageResult<QuestionItem>> {
+        self.section_group_questions_full(
+            business_type,
+            section,
+            PersonalBankGroupMode::ByKnowledgePoint,
+            group_id,
+            None,
+            false,
+            page_num,
+            page_size,
+        )
+        .await
+    }
+
+    /// Fetches detailed questions for a personal bank group with full `mode`, `questionTypeId`,
+    /// and `is_subjective` routing (`ByPaper` -> `kindId=2`, non-V2 -> `getQuestionSetFromKnowledgeList`
+    /// / `mineQuestionList`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn section_group_questions_full(
+        &self,
+        business_type: BusinessType,
+        section: PersonalBankSection,
+        mode: PersonalBankGroupMode,
+        group_id: &str,
+        question_type_id: Option<&str>,
+        is_subjective: bool,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<PageResult<QuestionItem>> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 20 } else { page_size };
-        let use_v2 = business_type == BusinessType::Fakao;
+        let kind_id = match mode {
+            PersonalBankGroupMode::ByKnowledgePoint => 1,
+            PersonalBankGroupMode::ByPaper => 2,
+        };
+        let use_v2 = business_type == BusinessType::Fakao && !is_subjective && kind_id == 1;
 
         let (path, mine_type) = if use_v2 {
             match section {
@@ -239,17 +293,37 @@ impl<'a> PersonalBankApi<'a> {
                 PersonalBankSection::Note => ("/api/note/question/mineQuestionListV2", "03"),
             }
         } else {
-            let mt = match section {
-                PersonalBankSection::Wrong => "01",
-                PersonalBankSection::Favorite => "02",
-                PersonalBankSection::Note => "03",
-            };
-            ("/api/question/bank/mineQuestionList", mt)
+            match section {
+                PersonalBankSection::Wrong => (
+                    "/api/question/v2/getQuestionSetFromKnowledgeList",
+                    "01",
+                ),
+                PersonalBankSection::Favorite => ("/api/question/bank/mineQuestionList", "02"),
+                PersonalBankSection::Note => ("/api/question/bank/mineQuestionList", "03"),
+            }
         };
+
+        let mut resolved_qt = question_type_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if resolved_qt.is_none() && (!use_v2 || section == PersonalBankSection::Wrong) {
+            let lqt = if business_type == BusinessType::Fakao {
+                Some(if is_subjective { 1 } else { 0 })
+            } else {
+                None
+            };
+            if let Ok(types) = QuestionBankApi::new(self.client)
+                .question_types(business_type, kind_id, lqt)
+                .await
+            {
+                resolved_qt = types.first().map(|t| t.id.clone());
+            }
+        }
 
         let mut body = json!({
             "businessTypeId": business_type.id(),
-            "kindId": 1,
+            "kindId": kind_id,
             "catalogId": json_id_value(group_id),
             "knowledgePointId": json_id_value(group_id),
             "mineType": mine_type,
@@ -258,7 +332,11 @@ impl<'a> PersonalBankApi<'a> {
             "pageNum": page_num,
             "pageSize": page_size,
         });
+        if let Some(ref qt) = resolved_qt {
+            body["questionTypeId"] = json_id_value(qt);
+        }
         if business_type == BusinessType::Fakao {
+            body["legalQuestionType"] = json!(if is_subjective { 1 } else { 0 });
             body["isHomeworkVersion"] = json!(true);
         }
 
@@ -283,6 +361,139 @@ impl<'a> PersonalBankApi<'a> {
             page_size,
             has_more,
         })
+    }
+
+    /// Loads a dedicated wrong-question redo paper (`getQuestionSetFromKnowledgeListV2` /
+    /// `getQuestionSetFromKnowledgeList`) instead of normal catalog practice (`selectByCatalogId`).
+    pub async fn load_wrong_redo_paper(
+        &self,
+        business_type: BusinessType,
+        mode: PersonalBankGroupMode,
+        group_id: &str,
+        question_type_id: Option<&str>,
+        is_subjective: bool,
+    ) -> QingMeiResult<qingmei_shared::ExercisePaper> {
+        let kind_id = match mode {
+            PersonalBankGroupMode::ByKnowledgePoint => 1,
+            PersonalBankGroupMode::ByPaper => 2,
+        };
+        let use_v2 = business_type == BusinessType::Fakao && !is_subjective && kind_id == 1;
+        let path = if use_v2 {
+            "/api/error/question/getQuestionSetFromKnowledgeListV2"
+        } else {
+            "/api/question/v2/getQuestionSetFromKnowledgeList"
+        };
+
+        let mut resolved_qt = question_type_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if resolved_qt.is_none() {
+            let lqt = if business_type == BusinessType::Fakao {
+                Some(if is_subjective { 1 } else { 0 })
+            } else {
+                None
+            };
+            if let Ok(types) = QuestionBankApi::new(self.client)
+                .question_types(business_type, kind_id, lqt)
+                .await
+            {
+                resolved_qt = types.first().map(|t| t.id.clone());
+            }
+        }
+
+        let mut body = json!({
+            "mineType": "01",
+            "kindId": kind_id,
+            "catalogId": json_id_value(group_id),
+            "businessTypeId": business_type.id(),
+            "includeSingleJudgeQuestions": true,
+            "isKnowledgePointsRepeat": use_v2,
+            "pageNum": 1,
+            "pageSize": 100,
+        });
+        if let Some(ref qt) = resolved_qt {
+            body["questionTypeId"] = json_id_value(qt);
+        }
+        if business_type == BusinessType::Fakao {
+            body["legalQuestionType"] = json!(if is_subjective { 1 } else { 0 });
+            body["isHomeworkVersion"] = json!(true);
+        }
+
+        let raw: Value = self.client.post_main(path, &body).await?;
+        let mut paper =
+            crate::api::exercise::parse_exercise_paper(&raw, business_type, group_id);
+        if paper.title.is_empty() {
+            paper.title = "错题重做".to_owned();
+        }
+        if is_subjective {
+            paper.is_subjective = true;
+        }
+        Ok(paper)
+    }
+
+    /// Submits a wrong-question redo answer (`POST /api/question/answer/record/answerErrorQuestion`).
+    pub async fn submit_wrong_answer(
+        &self,
+        error_answer_id: &str,
+        catalog_id: Option<&str>,
+        item: &qingmei_shared::AnswerItemPayload,
+        answer_status: &str,
+        answer_type: Option<&str>,
+        unique_answer_terminal: Option<&str>,
+    ) -> QingMeiResult<Value> {
+        let elapsed_secs = (item.elapsed_ms.max(0) + 999) / 1000;
+        let q_obj = if let Some(ref sub_id) = item.sub_question_id {
+            json!({
+                "id": item.question_id,
+                "questionId": item.question_id,
+                "kind": "05",
+                "elapsedTime": elapsed_secs,
+                "subList": [{
+                    "id": sub_id,
+                    "subId": sub_id,
+                    "userAnswer": item.answer,
+                    "elapsedTime": elapsed_secs,
+                }]
+            })
+        } else {
+            let letters: Vec<String> = item
+                .answer
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .collect();
+            json!({
+                "id": item.question_id,
+                "questionId": item.question_id,
+                "kind": if letters.len() > 1 { "02" } else { "01" },
+                "userOptions": letters,
+                "elapsedTime": elapsed_secs,
+            })
+        };
+
+        let mut body = json!({
+            "id": error_answer_id,
+            "skip": 0,
+            "question": q_obj,
+            "answerStatus": answer_status,
+            "answerType": answer_type.filter(|s| !s.is_empty()).unwrap_or("0"),
+        });
+        if let Some(cid) = catalog_id.filter(|s| !s.trim().is_empty()) {
+            body["catalogId"] = json_id_value(cid);
+        }
+        if let Some(term) = unique_answer_terminal.filter(|s| !s.trim().is_empty()) {
+            body["uniqueAnswerTerminal"] = json!(term);
+        }
+
+        Ok(post_main_opt(
+            self.client,
+            "/api/question/answer/record/answerErrorQuestion",
+            &body,
+        )
+        .await?
+        .unwrap_or(Value::Null))
     }
 
     /// Queries the user's 4-tier wrong-question auto-removal rule (`queryUserRemoveConfig`).
@@ -339,47 +550,96 @@ impl<'a> PersonalBankApi<'a> {
         .await
     }
 
-    /// Removes a question from the wrong book (`POST /api/question/answer/record/deleteAnswerRcord`).
+    /// Removes a question from the wrong book (`deleteErrorAnswerRecord` for Fakao objective V2,
+    /// `deleteAnswerRcord` otherwise).
     pub async fn delete_wrong_question(&self, question_id: &str) -> QingMeiResult<()> {
-        post_main_unit(
-            self.client,
-            "/api/question/answer/record/deleteAnswerRcord",
-            &json!({
-                "questionId": question_id,
-                "questionType": ""
-            }),
-        )
-        .await
+        let biz = current_business_type(self.client);
+        self.delete_wrong_question_full(question_id, biz, None, false)
+            .await
+    }
+
+    /// Removes a question from the wrong book with explicit business type & `questionTypeId`.
+    pub async fn delete_wrong_question_full(
+        &self,
+        question_id: &str,
+        business_type: BusinessType,
+        question_type_id: Option<&str>,
+        is_subjective: bool,
+    ) -> QingMeiResult<()> {
+        let use_v2 = business_type == BusinessType::Fakao && !is_subjective;
+        let path = if use_v2 {
+            "/api/office/question/answer/record/deleteErrorAnswerRecord"
+        } else {
+            "/api/question/answer/record/deleteAnswerRcord"
+        };
+        let qt = question_type_id.map(str::trim).unwrap_or("");
+        let mut body = json!({
+            "questionId": question_id,
+            "questionType": if qt.is_empty() { Value::String(String::new()) } else { json_id_value(qt) },
+        });
+        if !qt.is_empty() {
+            body["questionTypeId"] = json_id_value(qt);
+        }
+        post_main_unit(self.client, path, &body).await
     }
 
     /// Toggles favorite status for a question (`student/collect/insert` or `student/collect/delete`).
     pub async fn set_favorite(&self, question_id: &str, favorited: bool) -> QingMeiResult<()> {
+        let biz = current_business_type(self.client);
+        self.set_favorite_full(question_id, favorited, biz, None, Some(1))
+            .await
+    }
+
+    /// Toggles favorite status with full upstream `collectStatus`, `questionTypeId`, and `kindId`.
+    pub async fn set_favorite_full(
+        &self,
+        question_id: &str,
+        favorited: bool,
+        business_type: BusinessType,
+        question_type_id: Option<&str>,
+        kind_id: Option<i32>,
+    ) -> QingMeiResult<()> {
+        let qt = question_type_id.map(str::trim).unwrap_or("");
         if favorited {
-            post_main_unit(
-                self.client,
-                "/api/student/collect/insert",
-                &json!({
-                    "questionId": question_id,
-                    "businessTypeId": current_business_type(self.client).id(),
-                    "questionType": ""
-                }),
-            )
-            .await
+            let mut body = json!({
+                "questionId": question_id,
+                "collectStatus": "1",
+                "businessTypeId": business_type.id(),
+                "kindId": kind_id.unwrap_or(1),
+            });
+            if !qt.is_empty() {
+                body["questionTypeId"] = json_id_value(qt);
+                body["questionType"] = json_id_value(qt);
+            } else {
+                body["questionType"] = json!("");
+            }
+            post_main_unit(self.client, "/api/student/collect/insert", &body).await
         } else {
-            post_main_unit(
-                self.client,
-                "/api/student/collect/delete",
-                &json!({
-                    "questionId": question_id,
-                    "questionType": ""
-                }),
-            )
-            .await
+            let body = json!({
+                "questionId": question_id,
+                "questionType": if qt.is_empty() { Value::String(String::new()) } else { json_id_value(qt) },
+            });
+            post_main_unit(self.client, "/api/student/collect/delete", &body).await
         }
     }
 
     /// Saves a question bank note (validated to <= 1000 characters via `student/note/insertNotes`).
     pub async fn save_note(&self, request: &SaveQuestionNoteRequest) -> QingMeiResult<QuestionNote> {
+        let biz = current_business_type(self.client);
+        self.save_note_full(request, biz, None, None, None, false)
+            .await
+    }
+
+    /// Creates or updates a question bank note (`insertNotes` vs `updateNotes`) with full context.
+    pub async fn save_note_full(
+        &self,
+        request: &SaveQuestionNoteRequest,
+        business_type: BusinessType,
+        catalog_id: Option<&str>,
+        kind_id: Option<i32>,
+        answer_id: Option<&str>,
+        is_update: bool,
+    ) -> QingMeiResult<QuestionNote> {
         if !request.is_valid_len() {
             return Err(QingMeiError::InvalidInput(format!(
                 "笔记不能超过 {} 字",
@@ -387,15 +647,32 @@ impl<'a> PersonalBankApi<'a> {
             )));
         }
 
-        let biz = current_business_type(self.client);
-        let body = json!({
-            "businessTypeId": biz.id(),
-            "questionId": request.question_id,
-            "notesValue": request.content,
-            "subList": []
-        });
+        let (path, body) = if is_update {
+            (
+                "/api/student/note/updateNotes",
+                json!({
+                    "questionId": request.question_id,
+                    "notesValue": request.content,
+                }),
+            )
+        } else {
+            let mut b = json!({
+                "businessTypeId": business_type.id(),
+                "questionId": request.question_id,
+                "notesValue": request.content,
+                "kindId": kind_id.unwrap_or(1),
+                "subList": []
+            });
+            if let Some(cid) = catalog_id.filter(|s| !s.trim().is_empty()) {
+                b["catalogId"] = json_id_value(cid);
+            }
+            if let Some(aid) = answer_id.filter(|s| !s.trim().is_empty()) {
+                b["answerId"] = json!(aid);
+            }
+            ("/api/student/note/insertNotes", b)
+        };
 
-        let raw = post_main_opt::<Value>(self.client, "/api/student/note/insertNotes", &body)
+        let raw = post_main_opt::<Value>(self.client, path, &body)
             .await?
             .unwrap_or(Value::Null);
 
@@ -408,7 +685,8 @@ impl<'a> PersonalBankApi<'a> {
         })
     }
 
-    /// Lists practice history entries (`allPracticeHistoryList` / `practiceHistoryList` / `afterClassPracticeHistoryListByPage`).
+    /// Lists practice history entries (`allPracticeHistoryList` / `afterClassPracticeHistoryListByPage`
+    /// / `selectHistoryAnswerByQuestionTypeId`).
     pub async fn practice_history(
         &self,
         business_type: BusinessType,
@@ -416,36 +694,63 @@ impl<'a> PersonalBankApi<'a> {
         page_num: u32,
         page_size: u32,
     ) -> QingMeiResult<PageResult<PracticeHistoryItem>> {
-        let page_num = page_num.max(1);
-        let page_size = if page_size == 0 { 10 } else { page_size };
+        self.practice_history_full(business_type, tab, None, page_num, page_size)
+            .await
+    }
 
-        let (path, kind_id, lqt) = match tab {
-            PracticeHistoryTab::AfterClass => (
-                "/api/question/history/afterClassPracticeHistoryListByPage",
-                3,
-                None,
-            ),
-            PracticeHistoryTab::SelectedCase => (
-                "/api/office/question/history/practiceHistoryList",
-                6,
-                Some(1),
-            ),
-            PracticeHistoryTab::Subjective => (
-                "/api/office/question/history/practiceHistoryList",
-                1,
-                Some(1),
-            ),
-            PracticeHistoryTab::Paper | PracticeHistoryTab::SubjectPastExam => (
-                "/api/office/question/history/practiceHistoryList",
-                2,
-                Some(0),
-            ),
+    /// Lists practice history entries with optional explicit `questionTypeId`.
+    pub async fn practice_history_full(
+        &self,
+        business_type: BusinessType,
+        tab: PracticeHistoryTab,
+        question_type_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<PageResult<PracticeHistoryItem>> {
+        let page_num = page_num.max(1);
+        let page_size = if page_size == 0 { 12 } else { page_size };
+
+        let (kind_id, lqt) = match tab {
+            PracticeHistoryTab::AfterClass => (3, None),
+            PracticeHistoryTab::SelectedCase => (6, Some(1)),
+            PracticeHistoryTab::Subjective => (1, Some(1)),
+            PracticeHistoryTab::Paper | PracticeHistoryTab::SubjectPastExam => (2, Some(0)),
             PracticeHistoryTab::All
             | PracticeHistoryTab::Chapter
-            | PracticeHistoryTab::Objective => {
-                ("/api/question/history/allPracticeHistoryList", 1, Some(0))
-            }
+            | PracticeHistoryTab::Objective => (1, Some(0)),
         };
+
+        let is_fakao_obj_chapter = business_type == BusinessType::Fakao
+            && lqt == Some(0)
+            && kind_id == 1;
+
+        let path = if is_fakao_obj_chapter {
+            "/api/question/history/allPracticeHistoryList"
+        } else if kind_id == 3 {
+            "/api/question/history/afterClassPracticeHistoryListByPage"
+        } else {
+            "/api/office/p3/question/answer/selectHistoryAnswerByQuestionTypeId"
+        };
+
+        let mut resolved_qt = question_type_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if resolved_qt.is_none() && business_type == BusinessType::Fashuo && kind_id != 3 {
+            if let Ok(types) = QuestionBankApi::new(self.client)
+                .question_types(business_type, kind_id, None)
+                .await
+            {
+                let chosen = match tab {
+                    PracticeHistoryTab::Subjective => types
+                        .iter()
+                        .find(|t| t.is_subjective || t.name.contains("主观"))
+                        .or_else(|| types.first()),
+                    _ => types.first(),
+                };
+                resolved_qt = chosen.map(|t| t.id.clone());
+            }
+        }
 
         let mut body = json!({
             "businessTypeId": business_type.id(),
@@ -459,6 +764,9 @@ impl<'a> PersonalBankApi<'a> {
             if let Some(l) = lqt {
                 body["legalQuestionType"] = json!(l);
             }
+        }
+        if let Some(ref qt) = resolved_qt {
+            body["questionTypeId"] = json_id_value(qt);
         }
 
         let raw: Value = post_main_opt(self.client, path, &body)
@@ -476,12 +784,20 @@ impl<'a> PersonalBankApi<'a> {
         let records: Vec<PracticeHistoryItem> = arr
             .iter()
             .map(|item| {
-                let total_count =
-                    val_u64(item, &["totalCount", "count", "questionCount"]).unwrap_or(0) as u32;
-                let done_count =
-                    val_u64(item, &["doneCount", "schedule", "answerCount"]).unwrap_or(0) as u32;
+                let total_count = val_u64(
+                    item,
+                    &["questionNum", "totalCount", "count", "questionCount"],
+                )
+                .unwrap_or(0) as u32;
+                let done_count = val_u64(
+                    item,
+                    &["doneCount", "schedule", "answerCount", "answerQuestionNum"],
+                )
+                .unwrap_or(0) as u32;
                 let correct_count =
                     val_u64(item, &["correctCount", "rightNum", "correctNum"]).unwrap_or(0) as u32;
+                let score = val_f32(item, &["totalPoints", "score", "userScore"]);
+                let max_score = val_f32(item, &["fullMark", "maxScore", "totalScore"]);
                 PracticeHistoryItem {
                     record_id: val_str(item, &["answerId", "id", "recordId"]).unwrap_or_default(),
                     paper_id: val_str(item, &["catalogId", "paperId", "id"]).unwrap_or_default(),
@@ -492,6 +808,8 @@ impl<'a> PersonalBankApi<'a> {
                     done_count,
                     correct_count,
                     accuracy: val_f32(item, &["accuracy", "correctRate"]),
+                    score,
+                    max_score,
                     is_finished: val_bool(item, &["answerStatus", "isFinished"]).unwrap_or(false),
                     updated_at: val_str(item, &["updatedAt", "updateTime", "createdAt"])
                         .unwrap_or_default(),
@@ -560,8 +878,13 @@ impl<'a> PersonalBankApi<'a> {
     }
 }
 
-fn parse_personal_group_node(v: &Value, parent_id: Option<String>) -> PersonalBankGroupNode {
+fn parse_personal_group_node(
+    v: &Value,
+    parent_id: Option<String>,
+    default_qt_id: Option<String>,
+) -> PersonalBankGroupNode {
     let id = val_str(v, &["id", "catalogId", "knowledgePointId"]).unwrap_or_default();
+    let question_type_id = val_str(v, &["questionTypeId"]).or(default_qt_id);
     let name = val_str(v, &["content", "name", "title", "catalogName"]).unwrap_or_default();
     let count =
         val_u64(v, &["count", "questionCount", "errorCount", "totalCount"]).unwrap_or(0) as u32;
@@ -570,7 +893,9 @@ fn parse_personal_group_node(v: &Value, parent_id: Option<String>) -> PersonalBa
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|c| parse_personal_group_node(c, Some(id.clone())))
+                .map(|c| {
+                    parse_personal_group_node(c, Some(id.clone()), question_type_id.clone())
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -578,6 +903,7 @@ fn parse_personal_group_node(v: &Value, parent_id: Option<String>) -> PersonalBa
     PersonalBankGroupNode {
         id,
         parent_id,
+        question_type_id,
         name,
         count,
         children,

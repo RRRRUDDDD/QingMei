@@ -93,7 +93,10 @@ pub struct CourseLessonNode {
     pub duration_secs: u64,
     pub learned_secs: u64,
     pub is_learned: bool,
+    pub study_status: i32,
     pub is_live: bool,
+    pub has_sub_video: bool,
+    pub is_sub_video: bool,
     pub has_ware: bool,
     pub has_exercise: bool,
     pub ai_knowledge_count: u32,
@@ -335,4 +338,31 @@ pub struct CourseDurationRankBoard {
     pub period: RankPeriod,
     pub my_rank: Option<CourseDurationRankEntry>,
     pub entries: Vec<CourseDurationRankEntry>,
+}
+
+/// Playback progress and study duration heartbeat payload (`POST /api/heart/beat/jump`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LessonHeartbeatRequest {
+    pub lesson_id: String,
+    pub product_id: String,
+    pub sku_id: Option<String>,
+    pub play_pos_secs: f64,
+    pub duration_secs: f64,
+    pub playback_rate: f32,
+    pub is_paused: bool,
+    pub is_ended: bool,
+    pub is_live: bool,
+    pub whether_audition: bool,
+    pub view_time_ms: u64,
+    pub tips: Option<String>,
+}
+
+/// Live classroom entry parameters (`POST /api/office/live/tencent/entryParams`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiveEntryInfo {
+    pub serial: String,
+    pub domain: Option<String>,
+    pub entry_url: String,
 }

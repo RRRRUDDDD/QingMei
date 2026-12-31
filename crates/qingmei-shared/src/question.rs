@@ -201,7 +201,7 @@ pub struct SmartVolumeRequest {
     pub exclude_done: bool,
 }
 
-/// Item in the generated/saved smart group volume list.
+/// Item in the smart group volume catalog tree (`listSmartGroupVolumesCatalog`) or generated volume metadata.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SmartVolumeCatalogItem {
@@ -211,6 +211,8 @@ pub struct SmartVolumeCatalogItem {
     pub done_count: u32,
     pub accuracy: Option<f32>,
     pub created_at: Option<String>,
+    pub subject_code: Option<String>,
+    pub children: Vec<SmartVolumeCatalogItem>,
 }
 
 /// Past exam paper entry (历年真题).
@@ -311,6 +313,9 @@ pub struct ExercisePaper {
     pub elapsed_secs: u64,
     pub questions: Vec<QuestionItem>,
     pub is_submitted: bool,
+    pub answer_type: Option<String>,
+    pub unique_answer_terminal: Option<String>,
+    pub pending_question_ids: Vec<String>,
 }
 
 /// Single answer payload submitted in real-time auto-save or final submission.
@@ -444,6 +449,7 @@ pub enum PersonalBankGroupMode {
 pub struct PersonalBankGroupNode {
     pub id: String,
     pub parent_id: Option<String>,
+    pub question_type_id: Option<String>,
     pub name: String,
     pub count: u32,
     pub children: Vec<PersonalBankGroupNode>,
@@ -502,6 +508,8 @@ pub struct PracticeHistoryItem {
     pub done_count: u32,
     pub correct_count: u32,
     pub accuracy: Option<f32>,
+    pub score: Option<f32>,
+    pub max_score: Option<f32>,
     pub is_finished: bool,
     pub updated_at: String,
 }
@@ -549,13 +557,154 @@ pub struct TeacherVideoSignRequest {
 pub struct TeacherVideoSignInfo {
     #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub app_id: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub file_id: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub t: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub us: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_string")]
     pub sign: String,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub psign: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub license_url: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub video_url: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_string")]
     pub title: Option<String>,
+    #[serde(deserialize_with = "crate::flex::de_flex_opt_u64")]
     pub duration_secs: Option<u64>,
+}
+
+/// Time window selector for the Practice Data Report (`dateFlag`: 0=today, 1=week, 2=month).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DataReportPeriod {
+    #[default]
+    Today,
+    Week,
+    Month,
+}
+
+impl DataReportPeriod {
+    pub const fn date_flag(self) -> i32 {
+        match self {
+            Self::Today => 0,
+            Self::Week => 1,
+            Self::Month => 2,
+        }
+    }
+}
+
+/// User-level aggregate summary in the Practice Data Report (`graspingOrder` + `indexImpAnswerStatistics`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportUserSummary {
+    pub user_name: String,
+    pub avatar_url: Option<String>,
+    pub joined_days: u32,
+    pub master_order: u64,
+    pub total_users: u64,
+    pub study_days: u32,
+    pub practice_count: u32,
+    pub total_duration_secs: u64,
+    pub total_answered: u64,
+    pub mastery_percent: f32,
+    pub accuracy_percent: f32,
+    pub surpass_percent: f32,
+    pub title_name: Option<String>,
+}
+
+/// Knowledge proficiency change item (TOP3) for a given period (`crmQuestionCatalogs`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportProficiencyItem {
+    pub catalog_id: Option<String>,
+    pub title: String,
+    pub proficiency: u8,
+    pub done_count: u32,
+    pub total_count: u32,
+}
+
+/// Period statistics (Today / Week / Month) returned by `selectCatalogStatistics`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportPeriodStats {
+    pub period: DataReportPeriod,
+    pub total_answered: u64,
+    pub correct_count: u64,
+    pub wrong_count: u64,
+    pub accuracy_percent: f32,
+    pub proficiency_top3: Vec<DataReportProficiencyItem>,
+}
+
+/// Mastery ranking item (`graspingState.radarData`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportMasteryItem {
+    pub catalog_name: String,
+    pub mastery_percent: f32,
+}
+
+/// Top-3 practice distribution / weak chapter item (`selectTopThreeCatalog`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportTopCatalogItem {
+    pub catalog_id: Option<String>,
+    pub title: String,
+    pub done_count: u32,
+    pub total_count: u32,
+}
+
+/// Subject/type tab for chapter reports (`questionType`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportChapterTab {
+    pub question_type_id: String,
+    pub catalog_id: String,
+    pub name: String,
+}
+
+/// Chapter-level practice report row (`selectStatisticsCatalogByParentId`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportChapterItem {
+    pub catalog_id: String,
+    pub question_type_id: String,
+    pub title: String,
+    pub total_answered: u64,
+    pub mastery_percent: f32,
+    pub accuracy_percent: f32,
+    pub surpass_percent: f32,
+    pub title_name: Option<String>,
+}
+
+/// Full Practice Data Report overview payload.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportOverview {
+    pub business_type: BusinessType,
+    pub user: DataReportUserSummary,
+    pub period_stats: DataReportPeriodStats,
+    pub mastery_top10: Vec<DataReportMasteryItem>,
+    pub distribution_top3: Vec<DataReportTopCatalogItem>,
+    pub chapter_tabs: Vec<DataReportChapterTab>,
+}
+
+/// Chapter drill-down report detail (`catalogImpAnswerStatistics` + top3 + period stats).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DataReportChapterDetail {
+    pub business_type: BusinessType,
+    pub catalog_id: String,
+    pub question_type_id: String,
+    pub catalog_name: String,
+    pub total_answered: u64,
+    pub mastery_percent: f32,
+    pub accuracy_percent: f32,
+    pub surpass_percent: f32,
+    pub title_name: Option<String>,
+    pub distribution_top3: Vec<DataReportTopCatalogItem>,
+    pub period_stats: DataReportPeriodStats,
 }

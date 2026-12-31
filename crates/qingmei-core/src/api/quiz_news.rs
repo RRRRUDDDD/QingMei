@@ -3,12 +3,12 @@ use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, ExperienceCategoryTab, ExperiencePostDetail, ExperiencePostSummary, HotTagItem,
     NewsCategory, NewsDetail, NewsSummary, PageResult, QuizCategory, QuizFilterParams, QuizItem,
-    QuizSkuOption,
+    QuizSkuOption, QuizTypeOption,
 };
 
 use crate::api::{
-    current_user_id, json_id_value, post_main_opt, post_main_unit, val_bool, val_f32, val_str,
-    val_u64,
+    current_business_type, current_user_id, json_id_value, post_main_opt, post_main_unit,
+    val_bool, val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
 use crate::error::QingMeiResult;
@@ -77,14 +77,52 @@ impl<'a> QuizNewsApi<'a> {
         Self { client }
     }
 
+    /// Lists dynamic learning-effect quiz types (`POST /api/simulation/classroom/getTypeV2`).
+    pub async fn quiz_types(
+        &self,
+        business_type: BusinessType,
+    ) -> QingMeiResult<Vec<QuizTypeOption>> {
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/simulation/classroom/getTypeV2",
+            &json!({ "businessTypeId": business_type.id() }),
+        )
+        .await?
+        .unwrap_or(Value::Array(Vec::new()));
+
+        let arr = raw
+            .as_array()
+            .or_else(|| raw.get("list").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+
+        Ok(arr
+            .iter()
+            .filter_map(|v| {
+                let id = val_str(v, &["id", "type", "code"])?;
+                let name = val_str(v, &["name", "title"]).unwrap_or_else(|| id.clone());
+                Some(QuizTypeOption { id, name })
+            })
+            .collect())
+    }
+
     /// Lists user classroom SKUs for quiz filtering (`POST /api/classroom/listUserSkuFromClassroom`).
     pub async fn quiz_skus(&self, business_type: BusinessType) -> QingMeiResult<Vec<QuizSkuOption>> {
+        self.quiz_skus_for_type(business_type, "").await
+    }
+
+    /// Lists user classroom SKUs scoped to a specific `testType` from `getTypeV2`.
+    pub async fn quiz_skus_for_type(
+        &self,
+        business_type: BusinessType,
+        test_type: &str,
+    ) -> QingMeiResult<Vec<QuizSkuOption>> {
         let raw: Value = post_main_opt(
             self.client,
             "/api/classroom/listUserSkuFromClassroom",
             &json!({
                 "businessTypeId": business_type.id(),
-                "testType": "",
+                "testType": test_type,
                 "skuId": ""
             }),
         )
@@ -106,8 +144,20 @@ impl<'a> QuizNewsApi<'a> {
             .collect())
     }
 
-    /// Lists learning effect quizzes (`simulation/classroom/pcClassroomList` or `getTaskList`).
+    /// Lists learning effect quizzes (`simulation/classroom/pcClassroomList` or `getTaskList`),
+    /// resolving dynamic `type` codes via `POST /api/simulation/classroom/getTypeV2` and
+    /// encoding `exerciseStatus` / `completedStatus` / `taskStatus` as integers.
     pub async fn quizzes(&self, params: &QuizFilterParams) -> QingMeiResult<PageResult<QuizItem>> {
+        self.quizzes_full(params, None, None).await
+    }
+
+    /// Lists learning effect quizzes with optional explicit `quiz_type_id` (from `getTypeV2`) and `keyword`.
+    pub async fn quizzes_full(
+        &self,
+        params: &QuizFilterParams,
+        explicit_type_id: Option<&str>,
+        keyword: Option<&str>,
+    ) -> QingMeiResult<PageResult<QuizItem>> {
         let page_num = params.page_num.max(1);
         let page_size = if params.page_size == 0 {
             10
@@ -115,24 +165,40 @@ impl<'a> QuizNewsApi<'a> {
             params.page_size
         };
 
-        let (path, quiz_type) = match params.category {
-            QuizCategory::DailyCheckin => ("/api/simulation/classroom/getTaskList", "daily"),
-            QuizCategory::Classroom => ("/api/simulation/classroom/pcClassroomList", "classroom"),
-            QuizCategory::Subject => ("/api/simulation/classroom/pcClassroomList", "subject"),
-            QuizCategory::MockExam => ("/api/simulation/classroom/pcClassroomList", "mock"),
+        let resolved_type: String = if let Some(et) = explicit_type_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            et.to_owned()
+        } else {
+            let dynamic_types = self
+                .quiz_types(params.business_type)
+                .await
+                .unwrap_or_default();
+            resolve_quiz_type_code(params.category, &dynamic_types)
         };
+
+        let is_daily = resolved_type == "daily" || params.category == QuizCategory::DailyCheckin;
+        let path = if is_daily {
+            "/api/simulation/classroom/getTaskList"
+        } else {
+            "/api/simulation/classroom/pcClassroomList"
+        };
+
+        let exercise_status = parse_opt_int_filter(params.status.as_deref());
+        let completed_status = parse_opt_int_filter(params.completion.as_deref());
 
         let body = json!({
             "businessTypeId": params.business_type.id(),
-            "subject": params.subject_id,
-            "exerciseStatus": params.status,
-            "completedStatus": params.completion,
-            "taskStatus": params.status,
-            "type": quiz_type,
+            "subject": params.subject_id.as_deref().filter(|s| !s.trim().is_empty()),
+            "exerciseStatus": exercise_status,
+            "completedStatus": completed_status,
+            "taskStatus": exercise_status,
+            "type": resolved_type,
             "pageSize": page_size,
             "pageNum": page_num,
             "skuId": params.sku_id.as_deref().unwrap_or(""),
-            "keyword": "",
+            "keyword": keyword.unwrap_or(""),
         });
 
         let raw: Value = post_main_opt(self.client, path, &body)
@@ -156,6 +222,8 @@ impl<'a> QuizNewsApi<'a> {
                     item,
                     &["paperId", "catalogId", "classroomPracticeId", "practiceId"],
                 ),
+                practice_answer_id: val_str(item, &["practiceAnswerId", "answerId"]),
+                quiz_type: Some(resolved_type.clone()),
                 category: params.category,
                 title: val_str(
                     item,
@@ -166,7 +234,13 @@ impl<'a> QuizNewsApi<'a> {
                 subject_name: val_str(item, &["subjectName"]),
                 status: val_str(
                     item,
-                    &["status", "exerciseStatus", "taskStatus", "answerButtonStatus"],
+                    &[
+                        "examinationStatus",
+                        "status",
+                        "exerciseStatus",
+                        "taskStatus",
+                        "answerButtonStatus",
+                    ],
                 )
                 .unwrap_or_else(|| "open".to_owned()),
                 question_count: val_u64(
@@ -178,9 +252,9 @@ impl<'a> QuizNewsApi<'a> {
                     .unwrap_or(0) as u32,
                 score: val_f32(item, &["userScore", "score"]),
                 max_score: val_f32(item, &["maxScore", "totalScore"]),
-                start_time: val_str(item, &["startTime", "taskDate"]),
+                start_time: val_str(item, &["examStartTime", "startTime", "taskDate"]),
                 end_time: val_str(item, &["endTime"]),
-                can_export_checkin: params.category == QuizCategory::DailyCheckin
+                can_export_checkin: is_daily
                     || val_bool(item, &["canExport"]).unwrap_or(false),
             })
             .collect();
@@ -197,13 +271,22 @@ impl<'a> QuizNewsApi<'a> {
         })
     }
 
-    /// Lists the Fakao experience post category tabs (`GET /api/experience/category/getCategoryTab`).
+    /// Lists experience post category tabs (`GET /api/experience/category/getCategoryTab`) for the current exam.
     pub async fn experience_categories(&self) -> QingMeiResult<Vec<ExperienceCategoryTab>> {
+        self.experience_categories_for(current_business_type(self.client))
+            .await
+    }
+
+    /// Lists experience post category tabs for an explicit business type (Fakao 104 / Fashuo 90).
+    pub async fn experience_categories_for(
+        &self,
+        business_type: BusinessType,
+    ) -> QingMeiResult<Vec<ExperienceCategoryTab>> {
         let raw: Vec<RawExperienceCategory> = self
             .client
             .get_main(
                 "/api/experience/category/getCategoryTab",
-                &[("businessTypeId", BusinessType::Fakao.id().to_string())],
+                &[("businessTypeId", business_type.id().to_string())],
             )
             .await?;
         Ok(raw
@@ -222,6 +305,16 @@ impl<'a> QuizNewsApi<'a> {
         &self,
         experience_id: Option<&str>,
     ) -> QingMeiResult<Vec<ExperiencePostSummary>> {
+        self.experience_recommended_for(current_business_type(self.client), experience_id)
+            .await
+    }
+
+    /// Lists recommended experience posts for an explicit business type (Fakao 104 / Fashuo 90).
+    pub async fn experience_recommended_for(
+        &self,
+        business_type: BusinessType,
+        experience_id: Option<&str>,
+    ) -> QingMeiResult<Vec<ExperiencePostSummary>> {
         let uid = current_user_id(self.client).unwrap_or_default();
         let exp_id = experience_id
             .and_then(|s| s.parse::<i64>().ok())
@@ -232,7 +325,7 @@ impl<'a> QuizNewsApi<'a> {
             &json!({
                 "userId": uid,
                 "deviceId": self.client.device_id(),
-                "businessTypeId": BusinessType::Fakao.id(),
+                "businessTypeId": business_type.id(),
                 "experienceId": exp_id
             }),
         )
@@ -255,6 +348,23 @@ impl<'a> QuizNewsApi<'a> {
         page_num: u32,
         page_size: u32,
     ) -> QingMeiResult<PageResult<ExperiencePostSummary>> {
+        self.experience_posts_for(
+            current_business_type(self.client),
+            category_id,
+            page_num,
+            page_size,
+        )
+        .await
+    }
+
+    /// Lists experience posts for an explicit business type (Fakao 104 / Fashuo 90).
+    pub async fn experience_posts_for(
+        &self,
+        business_type: BusinessType,
+        category_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<PageResult<ExperiencePostSummary>> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 12 } else { page_size };
         let cat_id: i64 = category_id.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
@@ -266,7 +376,7 @@ impl<'a> QuizNewsApi<'a> {
                 &json!({
                     "pageSize": page_size,
                     "pageNum": page_num,
-                    "businessType": BusinessType::Fakao.id(),
+                    "businessType": business_type.id(),
                     "categoryId": cat_id
                 }),
             )
@@ -358,7 +468,8 @@ impl<'a> QuizNewsApi<'a> {
             .collect())
     }
 
-    /// Lists exam news articles (`POST /api/pcNews/list`).
+    /// Lists exam news articles (`POST /api/pcNews/list`, or `POST /api/pcNews/getTagsNewsList`
+    /// with numeric `tagId` when filtering by tag).
     pub async fn news_list(
         &self,
         business_type: BusinessType,
@@ -367,18 +478,34 @@ impl<'a> QuizNewsApi<'a> {
         page_num: u32,
         page_size: u32,
     ) -> QingMeiResult<PageResult<NewsSummary>> {
-        let cat_id: i64 = category_id.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-        let mut body = json!({
-            "businessTypeId": business_type.id(),
-            "categoryId": cat_id,
-            "pageNum": page_num.max(1),
-            "pageSize": page_size.max(1)
-        });
-        if let Some(t) = tag.filter(|s| !s.is_empty()) {
-            body["tag"] = json!(t);
-        }
+        let page_num = page_num.max(1);
+        let page_size = page_size.max(1);
 
-        let raw: RawNewsListPage = self.client.post_main("/api/pcNews/list", &body).await?;
+        let raw: RawNewsListPage = if let Some(t) = tag.map(str::trim).filter(|s| !s.is_empty()) {
+            self.client
+                .post_main(
+                    "/api/pcNews/getTagsNewsList",
+                    &json!({
+                        "tagId": json_id_value(t),
+                        "pageNum": page_num,
+                        "pageSize": page_size,
+                    }),
+                )
+                .await?
+        } else {
+            let cat_id: i64 = category_id.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            self.client
+                .post_main(
+                    "/api/pcNews/list",
+                    &json!({
+                        "businessTypeId": business_type.id(),
+                        "categoryId": cat_id,
+                        "pageNum": page_num,
+                        "pageSize": page_size,
+                    }),
+                )
+                .await?
+        };
 
         let records: Vec<NewsSummary> = raw
             .list
@@ -396,8 +523,6 @@ impl<'a> QuizNewsApi<'a> {
             })
             .collect();
 
-        let page_num = page_num.max(1);
-        let page_size = page_size.max(1);
         let has_more = (u64::from(page_num) * u64::from(page_size)) < raw.total;
 
         Ok(PageResult {
@@ -491,6 +616,51 @@ impl<'a> QuizNewsApi<'a> {
                 count: t.news_count,
             })
             .collect())
+    }
+}
+
+fn parse_opt_int_filter(raw: Option<&str>) -> Option<i32> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.parse::<i32>() {
+        return Some(n);
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "not_started" | "upcoming" | "unstarted" => Some(1),
+        "ongoing" | "in_progress" | "open" => Some(2),
+        "ended" | "finished" | "closed" => Some(3),
+        "completed" | "done" | "true" => Some(1),
+        "incomplete" | "undone" | "false" => Some(0),
+        _ => None,
+    }
+}
+
+fn resolve_quiz_type_code(category: QuizCategory, dynamic_types: &[QuizTypeOption]) -> String {
+    match category {
+        QuizCategory::DailyCheckin => dynamic_types
+            .iter()
+            .find(|t| t.id == "daily" || t.name.contains("打卡") || t.name.contains("每日"))
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "daily".to_owned()),
+        QuizCategory::MockExam => dynamic_types
+            .iter()
+            .find(|t| t.id == "mokao" || t.name.contains("模考"))
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "mokao".to_owned()),
+        QuizCategory::Subject => dynamic_types
+            .iter()
+            .find(|t| t.name.contains("分科") || t.name.contains("学科") || t.id == "subject")
+            .or_else(|| dynamic_types.iter().find(|t| t.id == "topic"))
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "topic".to_owned()),
+        QuizCategory::Classroom => dynamic_types
+            .iter()
+            .find(|t| t.id == "topic" || t.name.contains("随堂") || t.name.contains("专题"))
+            .or_else(|| dynamic_types.first())
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "topic".to_owned()),
     }
 }
 
