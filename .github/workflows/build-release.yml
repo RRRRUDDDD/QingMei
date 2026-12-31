@@ -50,7 +50,7 @@ jobs:
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
 
-      - name: Setup NuGet (required by webview_windows)
+      - name: Setup NuGet (required by flutter_inappwebview_windows)
         uses: nuget/setup-nuget@v2
 
       - name: Setup Flutter Stable

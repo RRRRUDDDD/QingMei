@@ -40,6 +40,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   late final TabController _tabController;
   final QingMeiLessonPlayerController _playerController =
       QingMeiLessonPlayerController();
+  final GlobalKey _playerWidgetKey = GlobalKey();
   final TextEditingController _noteController = TextEditingController();
 
   late String _activeLessonId;
@@ -438,10 +439,25 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;
+    final isPlayerFullscreen = ref.watch(playerFullscreenProvider);
     final width = MediaQuery.sizeOf(context).width;
     final isDualPane = QingMeiBreakpoints.supportsMasterDetail(width);
     final isPhone = QingMeiBreakpoints.isPhone(width);
     final padH = isPhone ? 12.0 : 20.0;
+
+    if (isPlayerFullscreen && _playInfo != null) {
+      return LessonPlayerWidget(
+        key: _playerWidgetKey,
+        playInfo: _playInfo!,
+        controller: _playerController,
+        onPositionChanged: (secs) {
+          if (mounted && secs != _currentPositionSecs) {
+            setState(() => _currentPositionSecs = secs);
+          }
+        },
+        onInsertTimestamp: _insertTimestampToNote,
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -607,11 +623,18 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LessonPlayerWidget(
+          key: _playerWidgetKey,
           playInfo: info,
           controller: _playerController,
           onPositionChanged: (secs) {
             if (mounted && secs != _currentPositionSecs) {
               setState(() => _currentPositionSecs = secs);
+            }
+          },
+          onInsertTimestamp: () {
+            _insertTimestampToNote();
+            if (_tabController.index != 2) {
+              _tabController.animateTo(2);
             }
           },
         ),

@@ -221,11 +221,21 @@ pub enum UiThemeMode {
     Dark,
 }
 
+/// Global UI design language (Material 3 vs Apple Cupertino).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum UiDesignStyle {
+    #[default]
+    Material,
+    Cupertino,
+}
+
 /// Local client preferences persisted in SQLite.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClientPreferences {
     pub ui_theme_mode: UiThemeMode,
+    pub ui_design_style: UiDesignStyle,
     pub sidebar_collapsed: bool,
     pub cbt_theme: CbtTheme,
     pub font_scale: f32,
@@ -240,6 +250,7 @@ impl Default for ClientPreferences {
     fn default() -> Self {
         Self {
             ui_theme_mode: UiThemeMode::System,
+            ui_design_style: UiDesignStyle::Material,
             sidebar_collapsed: false,
             cbt_theme: CbtTheme::Theme1,
             font_scale: 1.0,

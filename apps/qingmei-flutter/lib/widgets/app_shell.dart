@@ -232,6 +232,7 @@ class QingMeiAppShell extends ConsumerStatefulWidget {
 
 class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final GlobalKey _shellChildKey = GlobalKey();
 
   int _primaryIndexFor(String path) {
     final idx = kPrimaryRoutes.indexWhere((r) {
@@ -300,10 +301,22 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
   Widget build(BuildContext context) {
     final prefs = ref.watch(preferencesProvider);
     final session = ref.watch(sessionProvider);
+    final isPlayerFullscreen = ref.watch(playerFullscreenProvider);
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;
     final currentDest = _currentDestination(widget.currentPath);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final preservedChild = KeyedSubtree(
+      key: _shellChildKey,
+      child: widget.child,
+    );
+
+    if (isPlayerFullscreen) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF0B1110),
+        body: preservedChild,
+      );
+    }
 
     // Keep Android Edge-to-Edge status bar / gesture bar icons crisp in light & dark mode.
     final overlay = SystemUiOverlayStyle(
@@ -337,12 +350,36 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
               builder: (context, constraints) {
                 final width = constraints.maxWidth;
                 if (QingMeiBreakpoints.isPhone(width)) {
-                  return _buildPhoneLayout(context, currentDest, prefs, session, cs, ext);
+                  return _buildPhoneLayout(
+                    context,
+                    currentDest,
+                    prefs,
+                    session,
+                    cs,
+                    ext,
+                    preservedChild,
+                  );
                 }
                 if (QingMeiBreakpoints.isPad(width)) {
-                  return _buildPadLayout(context, currentDest, prefs, session, cs, ext);
+                  return _buildPadLayout(
+                    context,
+                    currentDest,
+                    prefs,
+                    session,
+                    cs,
+                    ext,
+                    preservedChild,
+                  );
                 }
-                return _buildDesktopLayout(context, currentDest, prefs, session, cs, ext);
+                return _buildDesktopLayout(
+                  context,
+                  currentDest,
+                  prefs,
+                  session,
+                  cs,
+                  ext,
+                  preservedChild,
+                );
               },
             ),
           ),
@@ -358,6 +395,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
     AuthSessionInfo session,
     ColorScheme cs,
     QingMeiColors ext,
+    Widget preservedChild,
   ) {
     final collapsed = prefs.sidebarCollapsed;
     return Scaffold(
@@ -454,7 +492,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(0, 4, 14, 14),
-                    child: _NotebookPaperCabin(child: widget.child),
+                    child: _NotebookPaperCabin(child: preservedChild),
                   ),
                 ),
               ],
@@ -472,6 +510,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
     AuthSessionInfo session,
     ColorScheme cs,
     QingMeiColors ext,
+    Widget preservedChild,
   ) {
     return Scaffold(
       key: _scaffoldKey,
@@ -527,7 +566,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(0, 0, 12, 12),
-                      child: _NotebookPaperCabin(child: widget.child),
+                      child: _NotebookPaperCabin(child: preservedChild),
                     ),
                   ),
                 ],
@@ -546,6 +585,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
     AuthSessionInfo session,
     ColorScheme cs,
     QingMeiColors ext,
+    Widget preservedChild,
   ) {
     final selectedIdx = _primaryIndexFor(widget.currentPath);
     final primaries = kPrimaryNavDestinations;
@@ -584,7 +624,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
       body: SafeArea(
         top: false,
         bottom: false,
-        child: widget.child,
+        child: preservedChild,
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIdx,

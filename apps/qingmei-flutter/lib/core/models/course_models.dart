@@ -1,4 +1,5 @@
 import 'common_models.dart';
+import 'question_models.dart';
 
 /// Strongly-typed Dart DTOs mapping 1-to-1 with `crates/qingmei-shared/src/course.rs`.
 
@@ -374,6 +375,49 @@ class LessonPlayInfo {
 
   bool get isEncryptedTencentVod =>
       !isDirectStream && fileId != null && fileId!.isNotEmpty;
+
+  bool get isPlayable => isDirectStream || isEncryptedTencentVod;
+
+  /// Adapts a teacher explanation video signature (`office/tencent/sign`) into a
+  /// unified [LessonPlayInfo] so `LessonPlayerWidget` can play it directly in-app.
+  factory LessonPlayInfo.fromTeacherVideoSign(
+    TeacherVideoSignInfo sign, {
+    required String questionId,
+  }) {
+    final trimmedFileId = sign.fileId.trim();
+    final trimmedUrl = sign.videoUrl?.trim();
+    final effectiveAppId =
+        sign.appId.trim().isNotEmpty ? sign.appId.trim() : '1256142582';
+    final hasTencentSign = sign.t.isNotEmpty ||
+        sign.us.isNotEmpty ||
+        sign.sign.isNotEmpty;
+
+    return LessonPlayInfo(
+      lessonId: 'teacher_$questionId',
+      title: (sign.title != null && sign.title!.trim().isNotEmpty)
+          ? sign.title!.trim()
+          : '名师视频解析',
+      appId: effectiveAppId,
+      fileId: trimmedFileId.isNotEmpty ? trimmedFileId : null,
+      videoSign: hasTencentSign
+          ? TencentVodSign(
+              appId: effectiveAppId,
+              t: sign.t,
+              us: sign.us,
+              sign: sign.sign,
+            )
+          : null,
+      psign: (sign.psign != null && sign.psign!.trim().isNotEmpty)
+          ? sign.psign!.trim()
+          : null,
+      licenseUrl: (sign.licenseUrl != null && sign.licenseUrl!.trim().isNotEmpty)
+          ? sign.licenseUrl!.trim()
+          : 'https://license.vod2.myqcloud.com/license/v2/1256142582_1/v_cube.license',
+      playUrl: (trimmedUrl != null && trimmedUrl.isNotEmpty) ? trimmedUrl : null,
+      durationSecs: sign.durationSecs ?? 0,
+      hasBuy: true,
+    );
+  }
 
   factory LessonPlayInfo.fromJson(Map<String, dynamic> json) => LessonPlayInfo(
         lessonId: json['lessonId']?.toString() ?? '',

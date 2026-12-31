@@ -41,6 +41,9 @@ class PreferencesNotifier extends Notifier<ClientPreferences> {
   Future<void> setUiThemeMode(UiThemeMode mode) =>
       update(state.copyWith(uiThemeMode: mode));
 
+  Future<void> setUiDesignStyle(UiDesignStyle style) =>
+      update(state.copyWith(uiDesignStyle: style));
+
   Future<void> toggleSidebarCollapsed() =>
       update(state.copyWith(sidebarCollapsed: !state.sidebarCollapsed));
 
@@ -59,6 +62,10 @@ class PreferencesNotifier extends Notifier<ClientPreferences> {
 
 final preferencesProvider =
     NotifierProvider<PreferencesNotifier, ClientPreferences>(PreferencesNotifier.new);
+
+final uiDesignStyleProvider = Provider<UiDesignStyle>((ref) {
+  return ref.watch(preferencesProvider.select((p) => p.uiDesignStyle));
+});
 
 /// Global authentication & active exam business-type session state.
 class SessionNotifier extends Notifier<AuthSessionInfo> {
@@ -178,6 +185,22 @@ final navbarExpressProvider =
     FutureProvider.family<NavbarExpressInfo, BusinessType>((ref, biz) async {
   return ref.read(qingMeiApiProvider).sessionNavbarExpress(biz);
 });
+
+/// Tracks whether the embedded lesson/teacher video player is currently in desktop fullscreen mode.
+/// When `true`, `QingMeiAppShell` hides the titlebar and navigation chrome without remounting its child.
+class PlayerFullscreenNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void setFullscreen(bool value) {
+    if (state != value) {
+      state = value;
+    }
+  }
+}
+
+final playerFullscreenProvider =
+    NotifierProvider<PlayerFullscreenNotifier, bool>(PlayerFullscreenNotifier.new);
 
 /// Initializes the Rust FFI layer once on app startup and hydrates preferences/session/sync.
 final appBootstrapProvider = FutureProvider<bool>((ref) async {

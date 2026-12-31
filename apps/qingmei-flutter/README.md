@@ -30,4 +30,4 @@ flutter build apk --release --target-platform android-arm64
 ## 平台兼容说明
 
 - `pubspec.yaml` 中通过 `hooks.user_defines.cnativeapi.skip_platforms` 跳过非 Windows 平台的 `window_manager` 原生构建。
-- `windows/CMakeLists.txt` 已针对 MSVC 14.52+（VS 18）为 `webview_windows_plugin` 定义 `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`。
+- 双端 WebView 统一采用 `flutter_inappwebview`（Windows 依赖系统 WebView2 运行时与构建期 `nuget`，不再依赖 `media_kit` 或 `webview_windows`）。

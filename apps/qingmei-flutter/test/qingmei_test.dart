@@ -13,6 +13,7 @@ import 'package:qingmei/core/theme/qingmei_theme.dart';
 import 'package:qingmei/features/auth/aliyun_captcha_dialog.dart';
 import 'package:qingmei/features/auth/login_page.dart';
 import 'package:qingmei/widgets/app_shell.dart';
+import 'package:qingmei/widgets/lesson_player_widget.dart';
 
 /// Deterministic in-memory fake transport for headless Flutter widget & unit tests.
 class FakeQingMeiTransport implements QingMeiTransport {
@@ -468,6 +469,172 @@ void main() {
         2,
       );
       expect(find.textContaining('重发'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Unified InAppWebView Lesson & Teacher Player Tests', () {
+    test('LessonPlayInfo.fromTeacherVideoSign maps encrypted VOD and direct URLs', () {
+      final vodSign = const TeacherVideoSignInfo(
+        appId: '1256142582',
+        fileId: '387702300000000999',
+        t: '6953a100',
+        us: 'nonce_abc',
+        sign: 'sig_xyz',
+        title: '刑法总论真题解析',
+        durationSecs: 420,
+      );
+      final vodInfo = LessonPlayInfo.fromTeacherVideoSign(
+        vodSign,
+        questionId: 'q100',
+      );
+      expect(vodInfo.isEncryptedTencentVod, isTrue);
+      expect(vodInfo.isDirectStream, isFalse);
+      expect(vodInfo.isPlayable, isTrue);
+      expect(vodInfo.fileId, '387702300000000999');
+      expect(vodInfo.videoSign?.sign, 'sig_xyz');
+      expect(vodInfo.title, '刑法总论真题解析');
+      expect(vodInfo.durationSecs, 420);
+
+      final directSign = const TeacherVideoSignInfo(
+        videoUrl: 'https://cdn.example.com/explain.mp4',
+      );
+      final directInfo = LessonPlayInfo.fromTeacherVideoSign(
+        directSign,
+        questionId: 'q101',
+      );
+      expect(directInfo.isDirectStream, isTrue);
+      expect(directInfo.isEncryptedTencentVod, isFalse);
+      expect(directInfo.isPlayable, isTrue);
+      expect(directInfo.title, '名师视频解析');
+    });
+
+    test('buildLessonPlayerHtml builds compliant TCPlayer and direct HLS/MP4 payloads', () {
+      final vodInfo = const LessonPlayInfo(
+        lessonId: 'L1',
+        title: '民法精讲第 1 讲',
+        appId: '1256142582',
+        fileId: '387702300000000888',
+        videoSign: TencentVodSign(
+          appId: '1256142582',
+          t: '6953a100',
+          us: 'nonce1',
+          sign: 'sig1',
+        ),
+        psign: 'video.jwt.token',
+        audioPsign: 'audio.jwt.token',
+        waterMarkDto: WaterMarkDto(
+          waterSelfMark: true,
+          waterThirdMark: true,
+          phone: '138****8000',
+        ),
+        lastPlayPosition: 95,
+        durationSecs: 1800,
+        saleModel: 1,
+        supportsAudioOnly: true,
+      );
+
+      final vodHtml = buildLessonPlayerHtml(vodInfo);
+      expect(vodHtml, contains('"mode":"tcplayer"'));
+      expect(vodHtml, contains('"fileID":"387702300000000888"'));
+      expect(vodHtml, contains('"videoPsign":"video.jwt.token"'));
+      expect(vodHtml, contains('"audioPsign":"audio.jwt.token"'));
+      expect(vodHtml, contains('v_cube.license'));
+      expect(vodHtml, contains('用户138****8000'));
+      expect(vodHtml, contains('flutter_inappwebview.callHandler'));
+      expect(vodHtml, contains('window.__qmSwitchAudioMode'));
+
+      final directInfo = const LessonPlayInfo(
+        lessonId: 'L2',
+        title: '公开课直链',
+        playUrl: 'https://cdn.example.com/course/stream.m3u8',
+        audioUrl: 'https://cdn.example.com/course/audio.mp3',
+        supportsAudioOnly: true,
+      );
+      final directHtml = buildLessonPlayerHtml(
+        directInfo,
+        audioOnly: true,
+        startPositionSecs: 45,
+      );
+      expect(directHtml, contains('"mode":"direct"'));
+      expect(directHtml, contains('stream.m3u8'));
+      expect(directHtml, contains('audio.mp3'));
+      expect(directHtml, contains('hls.min.js'));
+      expect(directHtml, contains('"audioOnly":true'));
+      expect(directHtml, contains('"startTime":45'));
+    });
+
+    testWidgets('LessonPlayerWidget renders study toolbar, ±15s seek, audio toggle, and compact mode',
+        (tester) async {
+      final positions = <int>[];
+      var insertTapped = 0;
+      final ctrl = QingMeiLessonPlayerController();
+      final info = const LessonPlayInfo(
+        lessonId: 'L3',
+        title: '刑法总则第 2 讲',
+        fileId: '387702300000000777',
+        psign: 'video.jwt',
+        audioPsign: 'audio.jwt',
+        lastPlayPosition: 60,
+        durationSecs: 600,
+        supportsAudioOnly: true,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: Scaffold(
+              body: LessonPlayerWidget(
+                playInfo: info,
+                controller: ctrl,
+                onPositionChanged: positions.add,
+                onInsertTimestamp: () => insertTapped += 1,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('01:00 / 10:00'), findsOneWidget);
+      expect(find.text('记时间戳'), findsOneWidget);
+      expect(find.text('纯音频'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('快进 15 秒'));
+      await tester.pumpAndSettle();
+      expect(find.text('01:15 / 10:00'), findsOneWidget);
+      expect(positions.last, 75);
+
+      await tester.tap(find.byTooltip('后退 15 秒'));
+      await tester.pumpAndSettle();
+      expect(find.text('01:00 / 10:00'), findsOneWidget);
+
+      await tester.tap(find.text('记时间戳'));
+      await tester.pumpAndSettle();
+      expect(insertTapped, 1);
+
+      await tester.tap(find.text('纯音频'));
+      await tester.pumpAndSettle();
+      expect(find.text('纯音频中'), findsOneWidget);
+
+      // Compact mode hides outer study toolbar
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: Scaffold(
+              body: LessonPlayerWidget(
+                playInfo: info,
+                compact: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('记时间戳'), findsNothing);
+      expect(find.byTooltip('快进 15 秒'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

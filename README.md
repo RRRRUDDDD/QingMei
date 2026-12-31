@@ -14,7 +14,7 @@
   - **平板（`600–1199dp`）**：`NavigationRail` + 抽屉导航，宽屏支持双栏浏览。
   - **Android 手机（`< 600dp`）**：底部 5 栏导航（首页 / 题库 / 课程 / 错题本 / 法条）、手势安全区与窄屏验证码适配。
 - **核心学习模块**：题库练习、历年真题、精选案例、智能组卷、搜题单题直达、主观题 AI 批改、错题/收藏/笔记、离线法条检索与速记卡片、课程学习（含 AI 总结、讲义下载、课后练习、课程笔记与学习时长榜）、学习计划/课表/答疑/通知及资讯经验贴。
-- **合规播放与登录**：直链音视频走 `media_kit`；腾讯云加密点播仅在视频区域加载官方 TCPlayer 容器（WebView2 / Android WebView 桥接进度与控制）。登录支持官方 App 扫码，以及隔离 WebView 内人工完成阿里云 Captcha 2.0 校验的短信登录。
+- **合规播放与登录**：双端统一采用 `flutter_inappwebview` 承载播放与安全验证——腾讯云加密点播（课程视频与名师解析）严格加载官方 TCPlayer v5.1.0 容器（`v_cube.license` 与动态水印），直链音视频走原生 HTML5 `<video>` + `hls.js`，内置单一控制栏、真全屏/防息屏与纯音频热切换；外部仅保留学习工具条（±15 秒、时间戳笔记、纯音频与全屏）。登录支持官方 App 扫码，以及隔离 WebView 内人工完成阿里云 Captcha 2.0 校验的短信登录。
 
 ---
 
@@ -82,7 +82,7 @@ flutter build apk --release --target-platform android-arm64
 
 > 平台构建说明：
 > - `apps/qingmei-flutter/pubspec.yaml` 已配置在非 Windows 平台跳过 `cnativeapi` 原生构建，Linux CI 执行 `flutter test` 无需 GTK3/X11 开发头，Android APK 也不会打入无用桌面库。
-> - `apps/qingmei-flutter/windows/CMakeLists.txt` 已为 `webview_windows_plugin` 屏蔽 MSVC 14.52+（VS 18）下的 `<experimental/coroutine>` 废弃报错（`STL1011`）。
+> - 双端 WebView 统一使用 `flutter_inappwebview`（Windows 端使用 WebView2 运行时并将数据目录隔离至应用可写目录，构建时需 `nuget`；无需 `media_kit` / `libmpv` 重型原生解码库）。
 
 ### 3. CLI 只读调试
 

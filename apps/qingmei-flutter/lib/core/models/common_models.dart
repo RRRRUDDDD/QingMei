@@ -48,6 +48,31 @@ enum UiThemeMode {
   }
 }
 
+enum UiDesignStyle {
+  material,
+  cupertino;
+
+  String toJson() => name;
+
+  static UiDesignStyle fromJson(dynamic raw) {
+    switch (raw) {
+      case 'cupertino':
+        return UiDesignStyle.cupertino;
+      default:
+        return UiDesignStyle.material;
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case UiDesignStyle.material:
+        return 'Material 3';
+      case UiDesignStyle.cupertino:
+        return 'Cupertino';
+    }
+  }
+}
+
 enum CbtTheme {
   theme1,
   theme2,
@@ -372,6 +397,7 @@ class SmsLoginResult {
 class ClientPreferences {
   const ClientPreferences({
     this.uiThemeMode = UiThemeMode.system,
+    this.uiDesignStyle = UiDesignStyle.material,
     this.sidebarCollapsed = false,
     this.cbtTheme = CbtTheme.theme1,
     this.fontScale = 1.0,
@@ -383,6 +409,7 @@ class ClientPreferences {
   });
 
   final UiThemeMode uiThemeMode;
+  final UiDesignStyle uiDesignStyle;
   final bool sidebarCollapsed;
   final CbtTheme cbtTheme;
   final double fontScale;
@@ -394,6 +421,7 @@ class ClientPreferences {
 
   factory ClientPreferences.fromJson(Map<String, dynamic> json) => ClientPreferences(
         uiThemeMode: UiThemeMode.fromJson(json['uiThemeMode']),
+        uiDesignStyle: UiDesignStyle.fromJson(json['uiDesignStyle']),
         sidebarCollapsed: json['sidebarCollapsed'] as bool? ?? false,
         cbtTheme: CbtTheme.fromJson(json['cbtTheme']),
         fontScale: (json['fontScale'] as num?)?.toDouble() ?? 1.0,
@@ -406,6 +434,7 @@ class ClientPreferences {
 
   Map<String, dynamic> toJson() => {
         'uiThemeMode': uiThemeMode.toJson(),
+        'uiDesignStyle': uiDesignStyle.toJson(),
         'sidebarCollapsed': sidebarCollapsed,
         'cbtTheme': cbtTheme.toJson(),
         'fontScale': fontScale,
@@ -418,6 +447,7 @@ class ClientPreferences {
 
   ClientPreferences copyWith({
     UiThemeMode? uiThemeMode,
+    UiDesignStyle? uiDesignStyle,
     bool? sidebarCollapsed,
     CbtTheme? cbtTheme,
     double? fontScale,
@@ -429,6 +459,7 @@ class ClientPreferences {
   }) {
     return ClientPreferences(
       uiThemeMode: uiThemeMode ?? this.uiThemeMode,
+      uiDesignStyle: uiDesignStyle ?? this.uiDesignStyle,
       sidebarCollapsed: sidebarCollapsed ?? this.sidebarCollapsed,
       cbtTheme: cbtTheme ?? this.cbtTheme,
       fontScale: fontScale ?? this.fontScale,

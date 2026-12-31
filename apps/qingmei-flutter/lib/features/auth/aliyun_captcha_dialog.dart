@@ -1,20 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_windows/webview_windows.dart' as wv_win;
 
 import '../../core/theme/qingmei_theme.dart';
+import '../../core/webview/webview_env.dart';
 
 /// Displays an embedded official Aliyun Captcha 2.0 verification dialog.
 ///
 /// The user manually completes the official Aliyun Captcha 2.0 challenge inside an isolated
-/// native WebView (Windows WebView2 / Android WebView), and the official SDK callback returns
-/// `captchaVerifyParam` directly back to the SMS login flow (zero CAPTCHA bypass).
+/// native WebView (`flutter_inappwebview`: Windows WebView2 / Android WebView), and the official
+/// SDK callback returns `captchaVerifyParam` directly back to the SMS login flow (zero bypass).
 Future<String?> showAliyunCaptchaDialog(
   BuildContext context, {
   required String region,
@@ -133,6 +132,12 @@ String buildAliyunCaptchaHtml({
     (function () {
       var sent = false;
       function postToNative(payload) {
+        try {
+          if (window.flutter_inappwebview && typeof window.flutter_inappwebview.callHandler === 'function') {
+            window.flutter_inappwebview.callHandler('QingMeiCaptcha', payload);
+            return;
+          }
+        } catch (e) {}
         var text = JSON.stringify(payload);
         try {
           if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
@@ -253,19 +258,17 @@ class _AliyunCaptchaDialog extends StatefulWidget {
 }
 
 class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
-  WebViewController? _androidController;
-  wv_win.WebviewController? _windowsController;
-  StreamSubscription<dynamic>? _windowsMsgSub;
-  HttpServer? _loopbackServer;
+  WebViewEnvironment? _windowsEnv;
+  LoopbackHtmlHost? _loopbackHost;
+  InAppWebViewController? _webController;
+  String? _windowsUrl;
+  String? _androidHtml;
 
   bool _initializing = true;
-  bool _windowsReady = false;
   bool _completed = false;
   bool _showManualFallback = false;
   String? _errorMessage;
   final _manualParamCtrl = TextEditingController();
-
-  bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
   @override
   void initState() {
@@ -277,32 +280,21 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
 
   @override
   void dispose() {
-    _disposeWebView();
+    unawaited(_loopbackHost?.close());
+    _loopbackHost = null;
+    _webController = null;
     _manualParamCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _disposeWebView() async {
-    await _windowsMsgSub?.cancel();
-    _windowsMsgSub = null;
-    await _windowsController?.dispose();
-    _windowsController = null;
-    _windowsReady = false;
-    _androidController = null;
-    await _loopbackServer?.close(force: true);
-    _loopbackServer = null;
-  }
-
   Future<void> _initWebView() async {
-    await _disposeWebView();
     if (!mounted) return;
-
     setState(() {
       _initializing = true;
       _errorMessage = null;
     });
 
-    if (_isTestEnv) {
+    if (QingMeiWebViewEnv.isTestEnv) {
       setState(() {
         _initializing = false;
         _showManualFallback = true;
@@ -320,53 +312,40 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
     );
 
     try {
-      if (!kIsWeb && Platform.isAndroid) {
-        final ctrl = WebViewController()
-          ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setBackgroundColor(isDark ? const Color(0xFF161D1C) : Colors.white)
-          ..setNavigationDelegate(
-            NavigationDelegate(
-              onWebResourceError: (error) {
-                if (error.isForMainFrame == true && mounted && !_completed) {
-                  setState(() {
-                    _errorMessage =
-                        '验证页面加载失败（${error.errorCode}）';
-                  });
-                }
-              },
-            ),
-          )
-          ..addJavaScriptChannel(
-            'QingMeiCaptcha',
-            onMessageReceived: (msg) => _handleBridgeMessage(msg.message),
-          )
-          ..loadHtmlString(html, baseUrl: 'https://www.zhumavip.com/');
-        if (mounted) {
+      if (QingMeiWebViewEnv.isAndroid) {
+        if (_webController != null) {
+          await _webController!.loadData(
+            data: html,
+            baseUrl: WebUri('https://www.zhumavip.com/'),
+          );
+          if (mounted) setState(() => _initializing = false);
+        } else if (mounted) {
           setState(() {
-            _androidController = ctrl;
+            _androidHtml = html;
             _initializing = false;
           });
         }
-      } else if (!kIsWeb && Platform.isWindows) {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        _loopbackServer = server;
-        server.listen((request) {
-          request.response.headers.contentType = ContentType.html;
-          request.response.write(html);
-          request.response.close();
-        });
-
-        final ctrl = wv_win.WebviewController();
-        await ctrl.initialize();
-        await ctrl.setBackgroundColor(
-          isDark ? const Color(0xFF161D1C) : Colors.white,
-        );
-        _windowsMsgSub = ctrl.webMessage.listen(_handleBridgeMessage);
-        await ctrl.loadUrl('http://127.0.0.1:${server.port}/');
-        if (mounted) {
+      } else if (QingMeiWebViewEnv.isWindows) {
+        final env = _windowsEnv ?? await QingMeiWebViewEnv.ensureWindowsEnvironment();
+        if (env == null) {
+          if (mounted) {
+            setState(() {
+              _initializing = false;
+              _errorMessage = '当前系统未检测到 WebView2 运行时，请改用扫码登录或手动填写参数';
+              _showManualFallback = true;
+            });
+          }
+          return;
+        }
+        final host = _loopbackHost ??= LoopbackHtmlHost();
+        final url = await host.serve(html);
+        if (_webController != null) {
+          await _webController!.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+          if (mounted) setState(() => _initializing = false);
+        } else if (mounted) {
           setState(() {
-            _windowsController = ctrl;
-            _windowsReady = true;
+            _windowsEnv = env;
+            _windowsUrl = url;
             _initializing = false;
           });
         }
@@ -600,17 +579,54 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
         ),
       );
     }
-    if (_androidController != null) {
-      return WebViewWidget(
-        controller: _androidController!,
+
+    if (!QingMeiWebViewEnv.isTestEnv &&
+        ((QingMeiWebViewEnv.isAndroid && _androidHtml != null) ||
+            (QingMeiWebViewEnv.isWindows && _windowsUrl != null))) {
+      return InAppWebView(
+        webViewEnvironment: _windowsEnv,
+        initialUrlRequest: _windowsUrl != null
+            ? URLRequest(url: WebUri(_windowsUrl!))
+            : null,
+        initialData: _androidHtml != null
+            ? InAppWebViewInitialData(
+                data: _androidHtml!,
+                baseUrl: WebUri('https://www.zhumavip.com/'),
+                mimeType: 'text/html',
+                encoding: 'utf-8',
+              )
+            : null,
+        initialSettings: InAppWebViewSettings(
+          javaScriptEnabled: true,
+          transparentBackground: false,
+          useHybridComposition: true,
+          supportZoom: false,
+        ),
         gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
           Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
         },
+        onWebViewCreated: (controller) {
+          _webController = controller;
+          controller.addJavaScriptHandler(
+            handlerName: 'QingMeiCaptcha',
+            callback: (args) {
+              if (args.isNotEmpty) {
+                _handleBridgeMessage(args.first);
+              }
+              return null;
+            },
+          );
+        },
+        onReceivedError: (_, request, error) {
+          if (request.isForMainFrame == true && mounted && !_completed) {
+            setState(() {
+              _errorMessage = '验证页面加载失败（${error.type}）';
+            });
+          }
+        },
       );
     }
-    if (_windowsController != null && _windowsReady) {
-      return wv_win.Webview(_windowsController!);
-    }
+
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(20),

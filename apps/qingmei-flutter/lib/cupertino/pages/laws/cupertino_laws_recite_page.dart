@@ -1,0 +1,579 @@
+import 'dart:async';
+
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/models/models.dart';
+import '../../../core/state/app_providers.dart';
+import '../../../core/theme/cupertino_theme.dart';
+import '../../../core/theme/qingmei_theme.dart' show QingMeiBreakpoints;
+import '../../widgets/cupertino_rich_content.dart';
+import '../../widgets/cupertino_state_views.dart';
+import '../../widgets/cupertino_toast.dart';
+
+/// Pure Apple HIG Electronic Laws (FTS5 offline search) & 985 Recite Flashcards page.
+class CupertinoLawsRecitePage extends ConsumerStatefulWidget {
+  const CupertinoLawsRecitePage({super.key});
+
+  @override
+  ConsumerState<CupertinoLawsRecitePage> createState() =>
+      _CupertinoLawsRecitePageState();
+}
+
+class _CupertinoLawsRecitePageState
+    extends ConsumerState<CupertinoLawsRecitePage> {
+  int _mode = 0; // 0: 电子法条, 1: 985 背诵卡片
+
+  // Statutes state
+  LawVersionInfo? _lawVersion;
+  bool _syncingLaws = false;
+  final _searchCtrl = TextEditingController();
+  bool _searching = false;
+  List<LawSearchHit> _hits = const [];
+  LawSearchHit? _selectedHit;
+  Object? _lawError;
+  Timer? _debounce;
+
+  // Recite cards state
+  bool _loadingRecite = false;
+  Object? _reciteError;
+  ReciteGraspStats? _stats;
+  List<ReciteCardItem> _cards = const [];
+  int _cardIndex = 0;
+  bool _flipped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_loadInitial);
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadInitial() async {
+    await Future.wait([
+      _checkLawVersion(),
+      _loadReciteData(),
+    ]);
+  }
+
+  Future<void> _checkLawVersion() async {
+    try {
+      final info = await ref.read(qingMeiApiProvider).lawCheckVersion();
+      if (!mounted) return;
+      setState(() => _lawVersion = info);
+    } catch (_) {}
+  }
+
+  Future<void> _syncStatutes() async {
+    setState(() => _syncingLaws = true);
+    try {
+      final info = await ref.read(qingMeiApiProvider).lawSyncStatutes();
+      if (!mounted) return;
+      setState(() {
+        _lawVersion = info;
+        _syncingLaws = false;
+      });
+      showCupertinoToast(context, '法条库已同步（共 ${info.totalArticles} 条）');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _syncingLaws = false);
+      showCupertinoToast(
+        context,
+        e is ApiErrorDto ? e.message : '同步法条失败：$e',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _searchStatutes(String raw) async {
+    final kw = raw.trim();
+    if (kw.isEmpty) {
+      setState(() {
+        _hits = const [];
+        _selectedHit = null;
+        _lawError = null;
+      });
+      return;
+    }
+    setState(() {
+      _searching = true;
+      _lawError = null;
+    });
+    try {
+      final res = await ref
+          .read(qingMeiApiProvider)
+          .lawSearchOffline(LawSearchQuery(keywords: kw, limit: 50));
+      if (!mounted) return;
+      setState(() {
+        _hits = res;
+        _selectedHit = res.isNotEmpty ? res.first : null;
+        _searching = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lawError = e;
+        _searching = false;
+      });
+    }
+  }
+
+  Future<void> _loadReciteData() async {
+    setState(() {
+      _loadingRecite = true;
+      _reciteError = null;
+    });
+    try {
+      final api = ref.read(qingMeiApiProvider);
+      final results = await Future.wait([
+        api.lawReciteStats(),
+        api.lawReciteCards(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _stats = results[0] as ReciteGraspStats;
+        _cards = results[1] as List<ReciteCardItem>;
+        _cardIndex = 0;
+        _flipped = false;
+        _loadingRecite = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _reciteError = e;
+        _loadingRecite = false;
+      });
+    }
+  }
+
+  Future<void> _markCard(
+    ReciteCardItem card, {
+    ReciteGraspStatus? status,
+    bool? important,
+  }) async {
+    HapticFeedback.selectionClick();
+    try {
+      await ref.read(qingMeiApiProvider).lawMarkReciteCard(
+            UpdateReciteCardStatusRequest(
+              cardId: card.id,
+              graspStatus: status,
+              isImportant: important,
+            ),
+          );
+      if (!mounted) return;
+      setState(() {
+        _cards = [
+          for (final c in _cards)
+            if (c.id == card.id)
+              c.copyWith(graspStatus: status, isImportant: important)
+            else
+              c,
+        ];
+        if (status != null && _cardIndex < _cards.length - 1) {
+          _cardIndex += 1;
+          _flipped = false;
+        }
+      });
+    } catch (e) {
+      if (mounted) showCupertinoToast(context, '标记失败：$e', isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.qmCupertino;
+    final width = MediaQuery.sizeOf(context).width;
+    final isPhone = QingMeiBreakpoints.isPhone(width);
+    final isWide = QingMeiBreakpoints.supportsMasterDetail(width);
+    final padH = isPhone ? 16.0 : 28.0;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(padH, isPhone ? 12 : 20, padH, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!isPhone) ...[
+            CupertinoPageHeader(
+              title: '法条与背诵',
+              subtitle: _lawVersion != null && _lawVersion!.totalArticles > 0
+                  ? '离线法条 ${_lawVersion!.totalArticles} 条 · v${_lawVersion!.version}'
+                  : 'SQLite FTS5 全文毫秒检索与 985 速记卡片',
+              leadingIcon: CupertinoIcons.book_fill,
+              actions: [
+                CupertinoButton.tinted(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  minimumSize: Size.zero,
+                  onPressed: _syncingLaws ? null : _syncStatutes,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_syncingLaws)
+                        const CupertinoActivityIndicator(radius: 7)
+                      else
+                        const Icon(CupertinoIcons.cloud_download, size: 15),
+                      const SizedBox(width: 5),
+                      Text(
+                        _syncingLaws ? '同步法条中...' : '同步离线法条',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+          ],
+          CupertinoSlidingSegmentedControl<int>(
+            groupValue: _mode,
+            children: const {
+              0: Padding(
+                padding: EdgeInsets.symmetric(vertical: 6),
+                child: Text('电子法条检索', style: TextStyle(fontSize: 13.5)),
+              ),
+              1: Padding(
+                padding: EdgeInsets.symmetric(vertical: 6),
+                child: Text('985 背诵卡片', style: TextStyle(fontSize: 13.5)),
+              ),
+            },
+            onValueChanged: (v) {
+              if (v == null) return;
+              HapticFeedback.selectionClick();
+              setState(() => _mode = v);
+            },
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: _mode == 0
+                ? _buildStatutesPane(p, isWide, isPhone)
+                : _buildRecitePane(p),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatutesPane(
+    QingMeiCupertinoPalette p,
+    bool isWide,
+    bool isPhone,
+  ) {
+    final fontScale = ref.watch(preferencesProvider).fontScale;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: CupertinoSearchTextField(
+                controller: _searchCtrl,
+                placeholder: '全文检索法条（如：表见代理、正当防卫、第584条）',
+                onChanged: (v) {
+                  _debounce?.cancel();
+                  _debounce = Timer(
+                    const Duration(milliseconds: 280),
+                    () => _searchStatutes(v),
+                  );
+                },
+                onSubmitted: _searchStatutes,
+              ),
+            ),
+            if (isPhone) ...[
+              const SizedBox(width: 8),
+              CupertinoButton.tinted(
+                padding: const EdgeInsets.all(8),
+                minimumSize: const Size(34, 34),
+                onPressed: _syncingLaws ? null : _syncStatutes,
+                child: _syncingLaws
+                    ? const CupertinoActivityIndicator(radius: 7)
+                    : const Icon(CupertinoIcons.cloud_download, size: 17),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: _searching
+              ? const CupertinoLoadingView(message: '正在检索离线法条...')
+              : _lawError != null
+                  ? CupertinoErrorView(
+                      error: _lawError!,
+                      onRetry: () => _searchStatutes(_searchCtrl.text),
+                    )
+                  : _hits.isEmpty
+                      ? const CupertinoEmptyView(
+                          icon: CupertinoIcons.book,
+                          title: '离线法条全文检索',
+                          subtitle: '输入关键词实时匹配民法典、刑法、诉讼法等全部条文',
+                        )
+                      : isWide
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  width: 340,
+                                  child: _buildHitList(p),
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: _selectedHit == null
+                                      ? const SizedBox.shrink()
+                                      : SingleChildScrollView(
+                                          padding:
+                                              const EdgeInsets.only(bottom: 24),
+                                          child: CupertinoGroupedCard(
+                                            padding: const EdgeInsets.all(18),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  '${_selectedHit!.lawTitle} · ${_selectedHit!.articleNo}',
+                                                  style: TextStyle(
+                                                    fontSize: 17,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: p.accent,
+                                                    decoration:
+                                                        TextDecoration.none,
+                                                  ),
+                                                ),
+                                                if (_selectedHit!.chapterTitle
+                                                        ?.isNotEmpty ==
+                                                    true) ...[
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    _selectedHit!.chapterTitle!,
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      color: p.secondaryLabel,
+                                                      decoration:
+                                                          TextDecoration.none,
+                                                    ),
+                                                  ),
+                                                ],
+                                                const SizedBox(height: 12),
+                                                CupertinoRichHtmlView(
+                                                  html: _selectedHit!
+                                                          .contentHtml
+                                                          .isNotEmpty
+                                                      ? _selectedHit!.contentHtml
+                                                      : _selectedHit!
+                                                          .snippetHtml,
+                                                  fontSize: 15 * fontScale,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                ),
+                              ],
+                            )
+                          : _buildHitList(p, showFull: true),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHitList(QingMeiCupertinoPalette p, {bool showFull = false}) {
+    final fontScale = ref.watch(preferencesProvider).fontScale;
+    return ListView.separated(
+      padding: const EdgeInsets.only(bottom: 24),
+      itemCount: _hits.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (ctx, i) {
+        final hit = _hits[i];
+        final selected = _selectedHit?.articleId == hit.articleId;
+        return CupertinoGroupedCard(
+          padding: const EdgeInsets.all(13),
+          color: (!showFull && selected) ? p.accentTint : p.cardBg,
+          onTap: () => setState(() => _selectedHit = hit),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${hit.lawTitle} · ${hit.articleNo}',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: p.accent,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+              const SizedBox(height: 6),
+              CupertinoRichHtmlView(
+                html: showFull && hit.contentHtml.isNotEmpty
+                    ? hit.contentHtml
+                    : hit.snippetHtml,
+                fontSize: 13.5 * fontScale,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildRecitePane(QingMeiCupertinoPalette p) {
+    if (_loadingRecite) return const CupertinoLoadingView();
+    if (_reciteError != null) {
+      return CupertinoErrorView(
+        error: _reciteError!,
+        onRetry: _loadReciteData,
+      );
+    }
+    if (_cards.isEmpty) {
+      return const CupertinoEmptyView(
+        icon: CupertinoIcons.layers_alt,
+        title: '暂无背诵卡片',
+        subtitle: '登录后可同步 985 法考速记卡片',
+      );
+    }
+
+    final card = _cards[_cardIndex.clamp(0, _cards.length - 1)];
+    final fontScale = ref.watch(preferencesProvider).fontScale;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.only(bottom: 28),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_stats != null) ...[
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    CupertinoPillBadge(
+                      label: '已掌握 ${_stats!.graspedCount}',
+                      color: p.success,
+                    ),
+                    CupertinoPillBadge(
+                      label: '待巩固 ${_stats!.notGraspedCount}',
+                      color: p.warning,
+                    ),
+                    CupertinoPillBadge(
+                      label: '未学 ${_stats!.unlearnedCount}',
+                      color: p.secondaryLabel,
+                    ),
+                    CupertinoPillBadge(
+                      label: '${_cardIndex + 1} / ${_cards.length}',
+                      color: p.accent,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+              GestureDetector(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _flipped = !_flipped);
+                },
+                child: CupertinoGroupedCard(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          CupertinoPillBadge(
+                            label: card.subjectName,
+                            color: p.accent,
+                          ),
+                          const SizedBox(width: 8),
+                          CupertinoPillBadge(
+                            label: _flipped ? '背面 · 速记要点' : '正面 · 点击翻面',
+                            color: _flipped ? p.success : p.secondaryLabel,
+                          ),
+                          const Spacer(),
+                          CupertinoButton(
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(30, 30),
+                            onPressed: () => _markCard(
+                              card,
+                              important: !card.isImportant,
+                            ),
+                            child: Icon(
+                              card.isImportant
+                                  ? CupertinoIcons.star_fill
+                                  : CupertinoIcons.star,
+                              size: 20,
+                              color: card.isImportant
+                                  ? p.warning
+                                  : p.secondaryLabel,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        card.title,
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: p.label,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      CupertinoRichHtmlView(
+                        html: _flipped
+                            ? (card.backHtml.isNotEmpty
+                                ? card.backHtml
+                                : card.frontHtml)
+                            : card.frontHtml,
+                        fontSize: 15 * fontScale,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: CupertinoButton.tinted(
+                      onPressed: () => _markCard(
+                        card,
+                        status: ReciteGraspStatus.notGrasped,
+                      ),
+                      child: Text(
+                        '没记住',
+                        style: TextStyle(
+                          color: p.warning,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: CupertinoButton.filled(
+                      onPressed: () => _markCard(
+                        card,
+                        status: ReciteGraspStatus.grasped,
+                      ),
+                      child: const Text(
+                        '已掌握',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

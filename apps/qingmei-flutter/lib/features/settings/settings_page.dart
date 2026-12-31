@@ -353,6 +353,38 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Text(
+                          '界面风格',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 10),
+                        SegmentedButton<UiDesignStyle>(
+                          selected: {prefs.uiDesignStyle},
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment<UiDesignStyle>(
+                              value: UiDesignStyle.material,
+                              icon: Icon(Icons.layers_outlined, size: 18),
+                              label: Text('Material 3'),
+                            ),
+                            ButtonSegment<UiDesignStyle>(
+                              value: UiDesignStyle.cupertino,
+                              icon: Icon(Icons.phone_iphone_rounded, size: 18),
+                              label: Text('Cupertino'),
+                            ),
+                          ],
+                          onSelectionChanged: (set) {
+                            ref
+                                .read(preferencesProvider.notifier)
+                                .setUiDesignStyle(set.first);
+                          },
+                        ),
+                        const SizedBox(height: 16),
+                        Divider(color: ext.borderSubtle),
+                        const SizedBox(height: 14),
+                        Text(
                           '主题模式',
                           style: Theme.of(context)
                               .textTheme

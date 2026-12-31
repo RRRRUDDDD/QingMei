@@ -12,6 +12,7 @@ import '../../core/theme/qingmei_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../widgets/adaptive_modal.dart';
 import '../../widgets/answer_sheet.dart';
+import '../../widgets/lesson_player_widget.dart';
 import '../../widgets/rich_content.dart';
 import '../../widgets/state_views.dart';
 import '../../widgets/sync_badge.dart';
@@ -445,35 +446,69 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               return Text('获取视频失败：${snap.error}');
             }
             final info = snap.data!;
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  info.title?.isNotEmpty == true ? info.title! : '视频解析',
-                  style: Theme.of(ctx)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                if (info.durationSecs != null)
-                  Text('时长：${formatDurationSecs(info.durationSecs!)}'),
-                const SizedBox(height: 14),
-                if (info.videoUrl != null && info.videoUrl!.isNotEmpty)
-                  FilledButton.icon(
-                    onPressed: () async {
-                      final uri = Uri.tryParse(info.videoUrl!);
-                      if (uri != null) {
-                        await launchUrl(uri, mode: LaunchMode.externalApplication);
-                      }
-                    },
-                    icon: const Icon(Icons.play_circle_outline_rounded),
-                    label: const Text('播放视频'),
-                  )
-                else
-                  const Text('暂无可播放的视频地址'),
-              ],
+            final playInfo = LessonPlayInfo.fromTeacherVideoSign(
+              info,
+              questionId: q.id,
+            );
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          playInfo.title,
+                          style: Theme.of(ctx)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      if (info.durationSecs != null && info.durationSecs! > 0)
+                        Text(
+                          formatDurationSecs(info.durationSecs!),
+                          style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (playInfo.isPlayable) ...[
+                    LessonPlayerWidget(
+                      playInfo: playInfo,
+                      compact: true,
+                    ),
+                    if (info.videoUrl != null && info.videoUrl!.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () async {
+                            final uri = Uri.tryParse(info.videoUrl!);
+                            if (uri != null) {
+                              await launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                          label: const Text('外部打开'),
+                        ),
+                      ),
+                    ],
+                  ] else
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text('暂无可播放的视频地址'),
+                    ),
+                ],
+              ),
             );
           },
         );

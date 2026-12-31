@@ -1,21 +1,26 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
-import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_windows/webview_windows.dart' as wv_win;
+import 'package:url_launcher/url_launcher.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../core/models/course_models.dart';
+import '../core/state/app_providers.dart';
 import '../core/theme/qingmei_theme.dart';
 import '../core/utils/formatters.dart';
+import '../core/webview/webview_env.dart';
 
 /// Controller exposed to `LessonPlayerPage` so AI knowledge timestamps & notes can seek playback.
 class QingMeiLessonPlayerController {
   Future<void> Function(int seconds)? _seekCallback;
+  Future<void> Function()? _pauseCallback;
   int currentPositionSecs = 0;
 
   Future<void> seekTo(int seconds) async {
@@ -24,54 +29,620 @@ class QingMeiLessonPlayerController {
       await _seekCallback!(seconds);
     }
   }
+
+  Future<void> pause() async {
+    if (_pauseCallback != null) {
+      await _pauseCallback!();
+    }
+  }
 }
 
-/// Dual-mode compliant lesson player:
-/// - Direct `playUrl` / `audioUrl`: 100% native hardware-accelerated `media_kit` playback.
-/// - Encrypted Tencent Cloud VOD (`fileID + appID + psign + v_cube.license` + watermark):
-///   Zero DRM bypass — hosts the official TCPlayer container strictly inside the 16:9 frame,
-///   while all playback speed, ±15s, pure-audio, AI jump, and study controls stay 100% Flutter native.
-class LessonPlayerWidget extends StatefulWidget {
+/// Builds the self-contained HTML hosted inside `InAppWebView` for both:
+/// - Encrypted Tencent Cloud VOD (`fileID + appID + t/us/sign + psign + v_cube.license` + watermark)
+///   rendered strictly via the official TCPlayer v5.1.0 SDK (zero DRM bypass).
+/// - Direct stream URLs (`playUrl` / `audioUrl`: MP4 / HLS `.m3u8` / MP3) rendered via native
+///   HTML5 `<video>` (+ lazy `hls.js` fallback when browser lacks native HLS support).
+///
+/// The player renders a single clean in-frame control bar (seekbar, play/pause, speed, quality,
+/// volume, fullscreen) plus desktop keyboard shortcuts (`Space`, `←/→`, `F`, `M`), while syncing
+/// playback telemetry back to Flutter via `window.flutter_inappwebview.callHandler('QingMeiPlayer', ...)`.
+String buildLessonPlayerHtml(
+  LessonPlayInfo info, {
+  bool audioOnly = false,
+  int startPositionSecs = 0,
+}) {
+  const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+  final resumeSecs = startPositionSecs > 0
+      ? startPositionSecs
+      : (info.lastPlayPosition > 0 ? info.lastPlayPosition : 0);
+
+  final appIdRaw = info.videoSign?.appId.isNotEmpty == true
+      ? info.videoSign!.appId
+      : (info.appId ?? '1256142582');
+  final dynamic appIdVal = int.tryParse(appIdRaw) ?? appIdRaw;
+  final fileId = info.fileId ?? '';
+  final videoPsign = info.psign ?? '';
+  final audioPsign = info.audioPsign ?? '';
+  final licenseUrl = (info.licenseUrl?.isNotEmpty == true)
+      ? info.licenseUrl!
+      : 'https://license.vod2.myqcloud.com/license/v2/1256142582_1/v_cube.license';
+
+  final watermark = info.waterMarkDto?.text ??
+      (info.waterMarkDto?.phone?.isNotEmpty == true
+          ? '用户${info.waterMarkDto!.phone}'
+          : '');
+  final showSelfWatermark =
+      (info.waterMarkDto?.waterSelfMark ?? false) &&
+      info.saleModel != 0 &&
+      watermark.isNotEmpty;
+  final showThirdWatermark =
+      (info.waterMarkDto?.waterThirdMark ?? false) &&
+      info.saleModel != 0 &&
+      watermark.isNotEmpty;
+
+  final config = <String, dynamic>{
+    'mode': info.isDirectStream ? 'direct' : 'tcplayer',
+    'title': info.title,
+    'audioOnly': audioOnly,
+    'startTime': resumeSecs,
+    'speeds': speeds,
+    'playUrl': info.playUrl ?? '',
+    'audioUrl': info.audioUrl ?? '',
+    'tc': {
+      'appID': appIdVal,
+      'fileID': fileId,
+      if (info.videoSign?.t.isNotEmpty == true) 't': info.videoSign!.t,
+      if (info.videoSign?.us.isNotEmpty == true) 'us': info.videoSign!.us,
+      'videoPsign': videoPsign,
+      'audioPsign': audioPsign,
+      if (info.videoSign?.sign.isNotEmpty == true) 'sign': info.videoSign!.sign,
+      'licenseUrl': licenseUrl,
+      'showThirdWatermark': showThirdWatermark,
+      'watermark': watermark,
+    },
+  };
+
+  final cfgJson = jsonEncode(config).replaceAll('</', '<\\/');
+  final escapedTitle = const HtmlEscape().convert(
+    info.title.isEmpty ? '纯音频播放' : info.title,
+  );
+  final escapedWatermark = const HtmlEscape().convert(watermark);
+
+  return '''
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<link href="https://web.sdk.qcloud.com/player/tcplayer/release/v5.1.0/tcplayer.min.css" rel="stylesheet"/>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #0B1110;
+    overflow: hidden;
+    user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  #stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: #0B1110;
+  }
+  #player-container,
+  #direct-video,
+  .tcplayer {
+    width: 100% !important;
+    height: 100% !important;
+    background: #0B1110;
+  }
+  #direct-video {
+    object-fit: contain;
+    outline: none;
+  }
+  .qm-wm {
+    position: fixed;
+    right: 16px;
+    top: 14px;
+    color: rgba(255, 255, 255, 0.32);
+    font: 12px sans-serif;
+    pointer-events: none;
+    z-index: 90;
+  }
+  #audio-cover {
+    position: absolute;
+    inset: 0 0 54px 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: radial-gradient(circle at center, rgba(0, 106, 96, 0.28) 0%, #0B1110 72%);
+    color: #EAF4F2;
+    pointer-events: none;
+    z-index: 40;
+    padding: 16px;
+    text-align: center;
+  }
+  #audio-cover.visible {
+    display: flex;
+  }
+  .qm-audio-icon {
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    background: rgba(127, 213, 199, 0.16);
+    border: 1px solid rgba(127, 213, 199, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 28px;
+  }
+  .qm-audio-title {
+    font-size: 14px;
+    font-weight: 600;
+    max-width: 82%;
+    line-height: 1.4;
+  }
+  .qm-audio-sub {
+    font-size: 12px;
+    color: rgba(234, 244, 242, 0.68);
+  }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <div id="player-mount" style="width:100%;height:100%;"></div>
+    <div id="audio-cover" class="${audioOnly ? 'visible' : ''}">
+      <div class="qm-audio-icon">&#127911;</div>
+      <div class="qm-audio-title">$escapedTitle</div>
+      <div class="qm-audio-sub">纯音频模式 · 可在下方进度条拖动或调倍速</div>
+    </div>
+  </div>
+  ${showSelfWatermark ? '<div class="qm-wm">$escapedWatermark</div>' : ''}
+  <script>
+    (function () {
+      var CFG = $cfgJson;
+      var currentAudioOnly = !!CFG.audioOnly;
+      var currentRate = 1.0;
+      var lastSentSec = -1;
+      var tcPlayer = null;
+      var directVideo = null;
+      var hlsInstance = null;
+
+      function postToNative(payload) {
+        try {
+          if (window.flutter_inappwebview && typeof window.flutter_inappwebview.callHandler === 'function') {
+            window.flutter_inappwebview.callHandler('QingMeiPlayer', payload);
+          }
+        } catch (e) {}
+      }
+
+      function setAudioCover(visible) {
+        var el = document.getElementById('audio-cover');
+        if (!el) return;
+        if (visible) el.classList.add('visible');
+        else el.classList.remove('visible');
+      }
+
+      function loadScript(src, onOk, onErr) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.async = true;
+        s.onload = onOk;
+        s.onerror = onErr;
+        document.head.appendChild(s);
+      }
+
+      function cleanupPlayer() {
+        if (tcPlayer) {
+          try { tcPlayer.dispose(); } catch (e) {}
+          tcPlayer = null;
+        }
+        if (hlsInstance) {
+          try { hlsInstance.destroy(); } catch (e) {}
+          hlsInstance = null;
+        }
+        if (directVideo) {
+          try {
+            directVideo.pause();
+            directVideo.removeAttribute('src');
+            directVideo.load();
+          } catch (e) {}
+          directVideo = null;
+        }
+        var mount = document.getElementById('player-mount');
+        if (mount) mount.innerHTML = '';
+        lastSentSec = -1;
+      }
+
+      function getCurrentTime() {
+        try {
+          if (tcPlayer && typeof tcPlayer.currentTime === 'function') {
+            return Number(tcPlayer.currentTime()) || 0;
+          }
+          if (directVideo) return Number(directVideo.currentTime) || 0;
+        } catch (e) {}
+        return 0;
+      }
+
+      function getDuration() {
+        try {
+          if (tcPlayer && typeof tcPlayer.duration === 'function') {
+            return Number(tcPlayer.duration()) || 0;
+          }
+          if (directVideo) return Number(directVideo.duration) || 0;
+        } catch (e) {}
+        return 0;
+      }
+
+      function seekTo(seconds) {
+        var dur = getDuration();
+        var target = Math.max(0, Number(seconds) || 0);
+        if (dur > 0) target = Math.min(target, dur);
+        try {
+          if (tcPlayer && typeof tcPlayer.currentTime === 'function') {
+            tcPlayer.currentTime(target);
+          } else if (directVideo) {
+            directVideo.currentTime = target;
+          }
+        } catch (e) {}
+      }
+
+      function togglePlay() {
+        try {
+          if (tcPlayer) {
+            if (tcPlayer.paused()) tcPlayer.play();
+            else tcPlayer.pause();
+          } else if (directVideo) {
+            if (directVideo.paused) directVideo.play();
+            else directVideo.pause();
+          }
+        } catch (e) {}
+      }
+
+      function toggleMute() {
+        try {
+          if (tcPlayer && typeof tcPlayer.muted === 'function') {
+            tcPlayer.muted(!tcPlayer.muted());
+          } else if (directVideo) {
+            directVideo.muted = !directVideo.muted;
+          }
+        } catch (e) {}
+      }
+
+      function toggleFullscreen() {
+        try {
+          if (tcPlayer && typeof tcPlayer.isFullscreen === 'function') {
+            if (tcPlayer.isFullscreen()) tcPlayer.exitFullscreen();
+            else tcPlayer.requestFullscreen();
+            return;
+          }
+          var doc = document;
+          var fsEl = doc.fullscreenElement || doc.webkitFullscreenElement;
+          if (fsEl) {
+            if (doc.exitFullscreen) doc.exitFullscreen();
+            else if (doc.webkitExitFullscreen) doc.webkitExitFullscreen();
+          } else {
+            var target = directVideo || document.documentElement;
+            if (target.requestFullscreen) target.requestFullscreen();
+            else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen();
+            else if (directVideo && directVideo.webkitEnterFullscreen) directVideo.webkitEnterFullscreen();
+          }
+        } catch (e) {}
+      }
+
+      function initTcPlayer(resumeSec) {
+        if (typeof window.TCPlayer !== 'function') {
+          postToNative({ type: 'error', message: '官方腾讯云 TCPlayer SDK 未就绪' });
+          return;
+        }
+        cleanupPlayer();
+        setAudioCover(currentAudioOnly);
+
+        var mount = document.getElementById('player-mount');
+        var videoEl = document.createElement('video');
+        videoEl.id = 'player-container';
+        videoEl.setAttribute('preload', 'auto');
+        videoEl.setAttribute('playsinline', '');
+        videoEl.setAttribute('webkit-playsinline', '');
+        mount.appendChild(videoEl);
+
+        var tc = CFG.tc || {};
+        var chosenPsign = (currentAudioOnly && tc.audioPsign) ? tc.audioPsign : (tc.videoPsign || '');
+        var opts = {
+          appID: tc.appID,
+          fileID: tc.fileID,
+          licenseUrl: tc.licenseUrl,
+          autoplay: true,
+          playbackRates: CFG.speeds || [0.75, 1.0, 1.25, 1.5, 2.0],
+          webrtcConfig: {
+            showLog: false,
+            connectRetryCount: 3,
+            connectRetryDelay: 1,
+            receiveVideo: !currentAudioOnly
+          }
+        };
+        if (tc.t) opts.t = tc.t;
+        if (tc.us) opts.us = tc.us;
+        if (chosenPsign) opts.psign = chosenPsign;
+        else if (tc.sign) opts.sign = tc.sign;
+        if (resumeSec > 0) opts.startTime = Math.floor(resumeSec);
+        if (tc.showThirdWatermark && tc.watermark) {
+          opts.plugins = {
+            DynamicWatermark: {
+              type: 'text',
+              color: 'rgba(255,255,255,0.28)',
+              content: tc.watermark,
+              speed: 0.15,
+              opacity: 1,
+              fontSize: '14px'
+            }
+          };
+        }
+
+        try {
+          var player = window.TCPlayer('player-container', opts);
+          tcPlayer = player;
+          postToNative({ type: 'ready' });
+          if (player && typeof player.on === 'function') {
+            player.on('loadedmetadata', function () {
+              var d = Math.floor(getDuration());
+              postToNative({ type: 'duration', duration: d });
+              if (resumeSec > 0) {
+                try { player.currentTime(resumeSec); } catch (e) {}
+              }
+              if (currentRate && currentRate !== 1.0) {
+                try { player.playbackRate(currentRate); } catch (e) {}
+              }
+            });
+            player.on('timeupdate', function () {
+              var t = Math.floor(getCurrentTime());
+              var d = Math.floor(getDuration());
+              if (t !== lastSentSec) {
+                lastSentSec = t;
+                postToNative({ type: 'timeupdate', position: t, duration: d });
+              }
+            });
+            player.on('ratechange', function () {
+              try {
+                var r = Number(player.playbackRate && player.playbackRate()) || 1.0;
+                currentRate = r;
+              } catch (e) {}
+            });
+            player.on('play', function () { postToNative({ type: 'playing', playing: true }); });
+            player.on('pause', function () { postToNative({ type: 'playing', playing: false }); });
+            player.on('ended', function () { postToNative({ type: 'playing', playing: false }); });
+            player.on('error', function (err) {
+              var msg = (err && err.data && (err.data.message || err.data.code)) || (err && err.message) || '视频加载异常';
+              postToNative({ type: 'error', message: String(msg) });
+            });
+          }
+        } catch (e) {
+          postToNative({ type: 'error', message: String(e) });
+        }
+      }
+
+      function attachDirectStream(video, url, resumeSec) {
+        var isHls = /\\.m3u8(\\?|#|\$)/i.test(url);
+        var startPlayback = function () {
+          if (resumeSec > 0) {
+            try { video.currentTime = resumeSec; } catch (e) {}
+          }
+          if (currentRate && currentRate !== 1.0) {
+            try { video.playbackRate = currentRate; } catch (e) {}
+          }
+          var p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        };
+
+        if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
+          var initHls = function () {
+            if (window.Hls && window.Hls.isSupported()) {
+              hlsInstance = new window.Hls();
+              hlsInstance.loadSource(url);
+              hlsInstance.attachMedia(video);
+              hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, startPlayback);
+              hlsInstance.on(window.Hls.Events.ERROR, function (_, data) {
+                if (data && data.fatal) {
+                  postToNative({ type: 'error', message: 'HLS 视频流加载失败' });
+                }
+              });
+            } else {
+              video.src = url;
+              startPlayback();
+            }
+          };
+          if (window.Hls) initHls();
+          else {
+            loadScript(
+              'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js',
+              initHls,
+              function () {
+                video.src = url;
+                startPlayback();
+              }
+            );
+          }
+        } else {
+          video.src = url;
+          startPlayback();
+        }
+      }
+
+      function initDirectPlayer(resumeSec) {
+        cleanupPlayer();
+        setAudioCover(currentAudioOnly);
+
+        var url = (currentAudioOnly && CFG.audioUrl)
+            ? CFG.audioUrl
+            : (CFG.playUrl || CFG.audioUrl || '');
+        if (!url) {
+          postToNative({ type: 'error', message: '暂无可播放的音视频地址' });
+          return;
+        }
+
+        var mount = document.getElementById('player-mount');
+        var video = document.createElement('video');
+        video.id = 'direct-video';
+        video.controls = true;
+        video.autoplay = true;
+        video.preload = 'auto';
+        video.setAttribute('playsinline', '');
+        video.setAttribute('webkit-playsinline', '');
+        video.setAttribute('controlsList', 'nodownload');
+        mount.appendChild(video);
+        directVideo = video;
+
+        video.addEventListener('loadedmetadata', function () {
+          var d = Math.floor(getDuration());
+          postToNative({ type: 'duration', duration: d });
+          if (resumeSec > 0) {
+            try { video.currentTime = resumeSec; } catch (e) {}
+          }
+        });
+        video.addEventListener('timeupdate', function () {
+          var t = Math.floor(getCurrentTime());
+          var d = Math.floor(getDuration());
+          if (t !== lastSentSec) {
+            lastSentSec = t;
+            postToNative({ type: 'timeupdate', position: t, duration: d });
+          }
+        });
+        video.addEventListener('ratechange', function () {
+          currentRate = Number(video.playbackRate) || 1.0;
+        });
+        video.addEventListener('play', function () { postToNative({ type: 'playing', playing: true }); });
+        video.addEventListener('pause', function () { postToNative({ type: 'playing', playing: false }); });
+        video.addEventListener('ended', function () { postToNative({ type: 'playing', playing: false }); });
+        video.addEventListener('error', function () {
+          postToNative({ type: 'error', message: '音视频加载失败，请检查网络后重试' });
+        });
+
+        attachDirectStream(video, url, resumeSec);
+        postToNative({ type: 'ready' });
+      }
+
+      function bootstrap() {
+        var startSec = Number(CFG.startTime) || 0;
+        if (CFG.mode === 'direct') {
+          initDirectPlayer(startSec);
+        } else {
+          loadScript(
+            'https://osscdn2.zhongheschool.com/common/defaultType/202410/202410302021260428.js',
+            function () { initTcPlayer(startSec); },
+            function () {
+              loadScript(
+                'https://web.sdk.qcloud.com/player/tcplayer/release/v5.1.0/tcplayer.v5.1.0.min.js',
+                function () { initTcPlayer(startSec); },
+                function () { postToNative({ type: 'error', message: '无法加载官方 TCPlayer 播放脚本，请检查网络' }); }
+              );
+            }
+          );
+        }
+      }
+
+      document.addEventListener('keydown', function (e) {
+        var tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (e.code === 'Space') {
+          e.preventDefault();
+          togglePlay();
+        } else if (e.code === 'ArrowLeft') {
+          e.preventDefault();
+          seekTo(getCurrentTime() - 15);
+        } else if (e.code === 'ArrowRight') {
+          e.preventDefault();
+          seekTo(getCurrentTime() + 15);
+        } else if (e.code === 'KeyF') {
+          e.preventDefault();
+          toggleFullscreen();
+        } else if (e.code === 'KeyM') {
+          e.preventDefault();
+          toggleMute();
+        }
+      });
+
+      window.__qmSeek = seekTo;
+      window.__qmSeekBy = function (delta) { seekTo(getCurrentTime() + (Number(delta) || 0)); };
+      window.__qmPause = function () {
+        try {
+          if (tcPlayer) tcPlayer.pause();
+          else if (directVideo) directVideo.pause();
+        } catch (e) {}
+      };
+      window.__qmToggleFullscreen = toggleFullscreen;
+      window.__qmSwitchAudioMode = function (nextAudioOnly, resumeSec) {
+        var targetSec = (typeof resumeSec === 'number' && resumeSec >= 0)
+            ? resumeSec
+            : Math.floor(getCurrentTime());
+        currentAudioOnly = !!nextAudioOnly;
+        if (CFG.mode === 'direct') {
+          initDirectPlayer(targetSec);
+        } else {
+          initTcPlayer(targetSec);
+        }
+      };
+
+      bootstrap();
+    })();
+  </script>
+</body>
+</html>
+''';
+}
+
+/// Unified compliant lesson & teacher-video player built on `flutter_inappwebview`:
+/// - Hosts official TCPlayer v5.1.0 for encrypted Tencent Cloud VOD (zero DRM bypass) and
+///   HTML5 `<video>` + `hls.js` for direct streams inside a single Windows/Android WebView container.
+/// - Keeps a single clean control bar inside the player viewport, and renders a lightweight
+///   study-focused native toolbar outside (seek ±15s, timestamp, insert-to-note, audio-only, fullscreen).
+class LessonPlayerWidget extends ConsumerStatefulWidget {
   const LessonPlayerWidget({
     super.key,
     required this.playInfo,
     this.controller,
     this.onPositionChanged,
+    this.onInsertTimestamp,
+    this.compact = false,
   });
 
   final LessonPlayInfo playInfo;
   final QingMeiLessonPlayerController? controller;
   final ValueChanged<int>? onPositionChanged;
+  final VoidCallback? onInsertTimestamp;
+
+  /// When `true` (e.g. inside the teacher-video explanation modal), hides the outer study toolbar
+  /// and does not toggle the app-shell fullscreen provider.
+  final bool compact;
 
   @override
-  State<LessonPlayerWidget> createState() => _LessonPlayerWidgetState();
+  ConsumerState<LessonPlayerWidget> createState() => _LessonPlayerWidgetState();
 }
 
-class _LessonPlayerWidgetState extends State<LessonPlayerWidget> {
-  static const _speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
+  static final Uri _webView2DownloadUri =
+      Uri.parse('https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/');
 
   bool _audioOnly = false;
-  double _speed = 1.0;
   bool _isPlaying = false;
+  bool _isFullscreen = false;
   int _positionSecs = 0;
   int _durationSecs = 0;
 
-  // Native media_kit state (direct streams)
-  Player? _mkPlayer;
-  VideoController? _mkVideoController;
-  StreamSubscription<Duration>? _posSub;
-  StreamSubscription<Duration>? _durSub;
-  StreamSubscription<bool>? _playingSub;
-
-  // Compliant TCPlayer container state (encrypted Tencent VOD only)
-  WebViewController? _androidTcController;
-  wv_win.WebviewController? _windowsTcController;
-  StreamSubscription<dynamic>? _windowsMsgSub;
-  HttpServer? _loopbackServer;
-  bool _windowsTcReady = false;
+  bool _preparing = true;
+  bool _missingWebView2 = false;
   String? _playerError;
 
-  bool get _isTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
+  WebViewEnvironment? _windowsEnv;
+  LoopbackHtmlHost? _loopbackHost;
+  String? _initialWindowsUrl;
+  String? _initialAndroidHtml;
+  InAppWebViewController? _webController;
 
   @override
   void initState() {
@@ -79,371 +650,296 @@ class _LessonPlayerWidgetState extends State<LessonPlayerWidget> {
     _positionSecs = widget.playInfo.lastPlayPosition;
     _durationSecs = widget.playInfo.durationSecs;
     widget.controller?._seekCallback = _seekTo;
-    _initPlayer();
+    widget.controller?._pauseCallback = _pause;
+    _prepareInitialLoad();
   }
 
   @override
   void didUpdateWidget(covariant LessonPlayerWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._seekCallback = null;
+      oldWidget.controller?._pauseCallback = null;
+      widget.controller?._seekCallback = _seekTo;
+      widget.controller?._pauseCallback = _pause;
+    }
     if (oldWidget.playInfo.lessonId != widget.playInfo.lessonId ||
         oldWidget.playInfo.fileId != widget.playInfo.fileId ||
         oldWidget.playInfo.playUrl != widget.playInfo.playUrl) {
-      _disposeInternal();
       _positionSecs = widget.playInfo.lastPlayPosition;
       _durationSecs = widget.playInfo.durationSecs;
+      _audioOnly = false;
+      _isPlaying = false;
       _playerError = null;
-      _initPlayer();
+      _setWakelock(false);
+      _reloadCurrentPlayInfo();
     }
   }
 
   @override
   void dispose() {
     widget.controller?._seekCallback = null;
-    _disposeInternal();
+    widget.controller?._pauseCallback = null;
+    _setWakelock(false);
+    if (_isFullscreen) {
+      _restoreSystemAfterFullscreen(fromDispose: true);
+    }
+    unawaited(_loopbackHost?.close());
+    _loopbackHost = null;
+    _webController = null;
     super.dispose();
   }
 
-  void _disposeInternal() {
-    _posSub?.cancel();
-    _durSub?.cancel();
-    _playingSub?.cancel();
-    _windowsMsgSub?.cancel();
-    _windowsMsgSub = null;
-    _mkPlayer?.dispose();
-    _mkPlayer = null;
-    _mkVideoController = null;
-    _windowsTcController?.dispose();
-    _windowsTcController = null;
-    _windowsTcReady = false;
-    _androidTcController = null;
-    _loopbackServer?.close(force: true);
-    _loopbackServer = null;
-  }
-
-  Future<void> _initPlayer() async {
-    if (_isTestEnv) return;
-    final info = widget.playInfo;
-
-    if (info.isDirectStream) {
-      await _initDirectMediaKit(info);
-    } else if (info.isEncryptedTencentVod) {
-      await _initEncryptedTcPlayer(info);
+  Future<void> _setWakelock(bool enabled) async {
+    if (QingMeiWebViewEnv.isTestEnv || !QingMeiWebViewEnv.isSupportedPlatform) {
+      return;
     }
-  }
-
-  Future<void> _initDirectMediaKit(LessonPlayInfo info) async {
     try {
-      final url = (_audioOnly && (info.audioUrl?.isNotEmpty ?? false))
-          ? info.audioUrl!
-          : (info.playUrl ?? info.audioUrl ?? '');
-      if (url.isEmpty) return;
-
-      final player = Player();
-      final videoController = VideoController(player);
-      _mkPlayer = player;
-      _mkVideoController = videoController;
-
-      _posSub = player.stream.position.listen((d) {
-        if (!mounted) return;
-        final secs = d.inSeconds;
-        widget.controller?.currentPositionSecs = secs;
-        widget.onPositionChanged?.call(secs);
-        setState(() => _positionSecs = secs);
-      });
-      _durSub = player.stream.duration.listen((d) {
-        if (!mounted) return;
-        if (d.inSeconds > 0) setState(() => _durationSecs = d.inSeconds);
-      });
-      _playingSub = player.stream.playing.listen((p) {
-        if (!mounted) return;
-        setState(() => _isPlaying = p);
-      });
-
-      await player.open(Media(url), play: true);
-      if (info.lastPlayPosition > 0) {
-        await player.seek(Duration(seconds: info.lastPlayPosition));
+      if (enabled) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
       }
-      await player.setRate(_speed);
-      if (mounted) setState(() {});
-    } catch (e) {
-      if (mounted) setState(() => _playerError = '视频加载失败：$e');
-    }
+    } catch (_) {}
   }
 
-  String _buildCompliantTcPlayerHtml(LessonPlayInfo info) {
-    final appIdRaw = info.videoSign?.appId.isNotEmpty == true
-        ? info.videoSign!.appId
-        : (info.appId ?? '1256142582');
-    final dynamic appIdVal = int.tryParse(appIdRaw) ?? appIdRaw;
-    final fileId = info.fileId ?? '';
-    final psign = (_audioOnly && (info.audioPsign?.isNotEmpty ?? false))
-        ? info.audioPsign!
-        : (info.psign ?? '');
-    final licenseUrl = (info.licenseUrl?.isNotEmpty == true)
-        ? info.licenseUrl!
-        : 'https://license.vod2.myqcloud.com/license/v2/1256142582_1/v_cube.license';
-    final watermark = info.waterMarkDto?.text ??
-        (info.waterMarkDto?.phone?.isNotEmpty == true
-            ? '用户${info.waterMarkDto!.phone}'
-            : '');
-    final showSelfWatermark =
-        (info.waterMarkDto?.waterSelfMark ?? false) &&
-        info.saleModel != 0 &&
-        watermark.isNotEmpty;
-    final showThirdWatermark =
-        (info.waterMarkDto?.waterThirdMark ?? false) &&
-        info.saleModel != 0 &&
-        watermark.isNotEmpty;
-
-    final opts = <String, dynamic>{
-      'appID': appIdVal,
-      'fileID': fileId,
-      if (info.videoSign?.t.isNotEmpty == true) 't': info.videoSign!.t,
-      if (info.videoSign?.us.isNotEmpty == true) 'us': info.videoSign!.us,
-      if (psign.isNotEmpty)
-        'psign': psign
-      else if (info.videoSign?.sign.isNotEmpty == true)
-        'sign': info.videoSign!.sign,
-      'licenseUrl': licenseUrl,
-      'autoplay': true,
-      'playbackRates': _speeds,
-      if (info.lastPlayPosition > 0) 'startTime': info.lastPlayPosition,
-      'webrtcConfig': {
-        'showLog': false,
-        'connectRetryCount': 3,
-        'connectRetryDelay': 1,
-        'receiveVideo': !_audioOnly,
-      },
-      if (showThirdWatermark)
-        'plugins': {
-          'DynamicWatermark': {
-            'type': 'text',
-            'color': 'rgba(255,255,255,0.28)',
-            'content': watermark,
-            'speed': 0.15,
-            'opacity': 1,
-            'fontSize': '14px',
-          },
-        },
-    };
-    final cfg = jsonEncode(opts);
-
-    return '''
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<link href="https://web.sdk.qcloud.com/player/tcplayer/release/v5.1.0/tcplayer.min.css" rel="stylesheet"/>
-<style>
-  html,body{margin:0;padding:0;width:100%;height:100%;background:#0B1110;overflow:hidden;}
-  #player-container{width:100%;height:100%;}
-  .qm-wm{position:fixed;right:16px;top:14px;color:rgba(255,255,255,.32);font:12px sans-serif;pointer-events:none;z-index:99;}
-</style>
-</head>
-<body>
-  <video id="player-container" preload="auto" playsinline webkit-playsinline></video>
-  ${showSelfWatermark ? '<div class="qm-wm">${const HtmlEscape().convert(watermark)}</div>' : ''}
-  <script>
-    window.__qmPlayer = null;
-    function postToNative(payload) {
-      var text = JSON.stringify(payload);
-      try {
-        if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-          window.chrome.webview.postMessage(text);
-        }
-      } catch (e) {}
-      try {
-        if (window.QingMeiPlayer && window.QingMeiPlayer.postMessage) {
-          window.QingMeiPlayer.postMessage(text);
-        }
-      } catch (e) {}
+  Future<void> _prepareInitialLoad() async {
+    if (!widget.playInfo.isPlayable) {
+      if (mounted) {
+        setState(() {
+          _preparing = false;
+          _playerError = '暂无可播放的视频源';
+        });
+      }
+      return;
     }
 
-    function initTcPlayer() {
-      if (typeof window.TCPlayer !== 'function') {
-        postToNative({ type: 'error', message: '官方腾讯云 TCPlayer SDK 未就绪' });
-        return;
+    if (QingMeiWebViewEnv.isTestEnv || !QingMeiWebViewEnv.isSupportedPlatform) {
+      if (mounted) {
+        setState(() => _preparing = false);
       }
-      try {
-        var opts = $cfg;
-        var lastSentSec = -1;
-        var player = window.TCPlayer('player-container', opts);
-        window.__qmPlayer = player;
-        if (player && typeof player.on === 'function') {
-          player.on('loadedmetadata', function() {
-            var d = Math.floor(Number(player.duration && player.duration()) || 0);
-            postToNative({ type: 'duration', duration: d });
-            if (${info.lastPlayPosition} > 0) {
-              try { player.currentTime(${info.lastPlayPosition}); } catch (e) {}
-            }
-          });
-          player.on('timeupdate', function() {
-            var t = Math.floor(Number(player.currentTime && player.currentTime()) || 0);
-            var d = Math.floor(Number(player.duration && player.duration()) || 0);
-            if (t !== lastSentSec) {
-              lastSentSec = t;
-              postToNative({ type: 'timeupdate', position: t, duration: d });
-            }
-          });
-          player.on('play', function() { postToNative({ type: 'playing', playing: true }); });
-          player.on('pause', function() { postToNative({ type: 'playing', playing: false }); });
-          player.on('error', function(err) {
-            var msg = (err && err.data && (err.data.message || err.data.code)) || (err && err.message) || '视频加载异常';
-            postToNative({ type: 'error', message: String(msg) });
-          });
-        }
-      } catch (e) {
-        postToNative({ type: 'error', message: String(e) });
-      }
+      return;
     }
 
-    function loadScript(src, onOk, onErr) {
-      var s = document.createElement('script');
-      s.src = src;
-      s.async = true;
-      s.onload = onOk;
-      s.onerror = onErr;
-      document.head.appendChild(s);
-    }
-
-    loadScript(
-      'https://osscdn2.zhongheschool.com/common/defaultType/202410/202410302021260428.js',
-      initTcPlayer,
-      function() {
-        loadScript(
-          'https://web.sdk.qcloud.com/player/tcplayer/release/v5.1.0/tcplayer.v5.1.0.min.js',
-          initTcPlayer,
-          function() { postToNative({ type: 'error', message: '无法加载官方 TCPlayer 播放脚本，请检查网络' }); }
-        );
-      }
+    final html = buildLessonPlayerHtml(
+      widget.playInfo,
+      audioOnly: _audioOnly,
+      startPositionSecs: _positionSecs,
     );
 
-    window.__qmSeek = function(s){ if(window.__qmPlayer){ window.__qmPlayer.currentTime(s); } };
-    window.__qmRate = function(r){ if(window.__qmPlayer){ window.__qmPlayer.playbackRate(r); } };
-    window.__qmToggle = function(){
-      if(!window.__qmPlayer) return;
-      if(window.__qmPlayer.paused()) window.__qmPlayer.play(); else window.__qmPlayer.pause();
-    };
-  </script>
-</body>
-</html>
-''';
+    try {
+      if (QingMeiWebViewEnv.isWindows) {
+        final env = await QingMeiWebViewEnv.ensureWindowsEnvironment();
+        if (env == null) {
+          if (mounted) {
+            setState(() {
+              _preparing = false;
+              _missingWebView2 = true;
+            });
+          }
+          return;
+        }
+        final host = _loopbackHost ??= LoopbackHtmlHost();
+        final url = await host.serve(html);
+        if (mounted) {
+          setState(() {
+            _windowsEnv = env;
+            _initialWindowsUrl = url;
+            _preparing = false;
+          });
+        }
+      } else if (QingMeiWebViewEnv.isAndroid) {
+        if (mounted) {
+          setState(() {
+            _initialAndroidHtml = html;
+            _preparing = false;
+          });
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _preparing = false;
+          _playerError = '播放器初始化失败：$e';
+        });
+      }
+    }
   }
 
-  void _handleTcBridgeMessage(dynamic raw) {
+  Future<void> _reloadCurrentPlayInfo() async {
+    if (!widget.playInfo.isPlayable) {
+      if (mounted) setState(() => _playerError = '暂无可播放的视频源');
+      return;
+    }
+    if (QingMeiWebViewEnv.isTestEnv || !QingMeiWebViewEnv.isSupportedPlatform) {
+      if (mounted) setState(() {});
+      return;
+    }
+    if (_webController == null) {
+      setState(() => _preparing = true);
+      await _prepareInitialLoad();
+      return;
+    }
+
+    final html = buildLessonPlayerHtml(
+      widget.playInfo,
+      audioOnly: _audioOnly,
+      startPositionSecs: _positionSecs,
+    );
+
+    try {
+      if (QingMeiWebViewEnv.isWindows) {
+        final host = _loopbackHost ??= LoopbackHtmlHost();
+        final url = await host.serve(html);
+        await _webController!.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+      } else if (QingMeiWebViewEnv.isAndroid) {
+        await _webController!.loadData(
+          data: html,
+          baseUrl: WebUri('https://www.zhumavip.com/'),
+        );
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) setState(() => _playerError = '切换课时失败：$e');
+    }
+  }
+
+  void _handlePlayerMessage(dynamic raw) {
     if (!mounted) return;
     try {
       final decoded = raw is String ? jsonDecode(raw) : raw;
       if (decoded is! Map) return;
       final type = decoded['type']?.toString();
-      if (type == 'timeupdate') {
-        final pos = (decoded['position'] as num?)?.toInt() ?? _positionSecs;
-        final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
-        widget.controller?.currentPositionSecs = pos;
-        widget.onPositionChanged?.call(pos);
-        setState(() {
-          _positionSecs = pos;
-          if (dur > 0) _durationSecs = dur;
-        });
-      } else if (type == 'duration') {
-        final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
-        if (dur > 0) setState(() => _durationSecs = dur);
-      } else if (type == 'playing') {
-        final p = decoded['playing'] == true;
-        setState(() => _isPlaying = p);
-      } else if (type == 'error') {
-        final msg = decoded['message']?.toString();
-        if (msg != null && msg.isNotEmpty) {
-          setState(() => _playerError = '视频播放提示：$msg');
-        }
+      switch (type) {
+        case 'timeupdate':
+          final pos = (decoded['position'] as num?)?.toInt() ?? _positionSecs;
+          final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
+          widget.controller?.currentPositionSecs = pos;
+          widget.onPositionChanged?.call(pos);
+          setState(() {
+            _positionSecs = pos;
+            if (dur > 0) _durationSecs = dur;
+          });
+        case 'duration':
+          final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
+          if (dur > 0) setState(() => _durationSecs = dur);
+        case 'playing':
+          final playing = decoded['playing'] == true;
+          if (playing != _isPlaying) {
+            setState(() => _isPlaying = playing);
+            unawaited(_setWakelock(playing));
+          }
+        case 'error':
+          final msg = decoded['message']?.toString();
+          if (msg != null && msg.isNotEmpty) {
+            setState(() => _playerError = '视频播放提示：$msg');
+          }
+        case 'ready':
+          if (_playerError != null) {
+            setState(() => _playerError = null);
+          }
       }
     } catch (_) {}
   }
 
-  Future<void> _initEncryptedTcPlayer(LessonPlayInfo info) async {
-    final html = _buildCompliantTcPlayerHtml(info);
-    try {
-      if (!kIsWeb && Platform.isAndroid) {
-        final ctrl = WebViewController()
-          ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setBackgroundColor(const Color(0xFF0B1110))
-          ..addJavaScriptChannel(
-            'QingMeiPlayer',
-            onMessageReceived: (msg) => _handleTcBridgeMessage(msg.message),
-          )
-          ..loadHtmlString(html, baseUrl: 'https://www.zhumavip.com/');
-        if (mounted) setState(() => _androidTcController = ctrl);
-      } else if (!kIsWeb && Platform.isWindows) {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        _loopbackServer = server;
-        server.listen((request) {
-          request.response.headers.contentType = ContentType.html;
-          request.response.write(html);
-          request.response.close();
-        });
+  void _onEnterFullscreen() {
+    if (_isFullscreen) return;
+    _isFullscreen = true;
+    if (QingMeiWebViewEnv.isAndroid) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+      unawaited(SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]));
+    } else if (QingMeiWebViewEnv.isWindows) {
+      if (!widget.compact) {
+        ref.read(playerFullscreenProvider.notifier).setFullscreen(true);
+      }
+      try {
+        WindowManager.instance.getCurrent()?.isFullScreen = true;
+      } catch (_) {}
+    }
+    if (mounted) setState(() {});
+  }
 
-        final ctrl = wv_win.WebviewController();
-        await ctrl.initialize();
-        await ctrl.setBackgroundColor(const Color(0xFF0B1110));
-        _windowsMsgSub = ctrl.webMessage.listen(_handleTcBridgeMessage);
-        await ctrl.loadUrl('http://127.0.0.1:${server.port}/');
-        if (mounted) {
-          setState(() {
-            _windowsTcController = ctrl;
-            _windowsTcReady = true;
-          });
+  void _onExitFullscreen() {
+    if (!_isFullscreen) return;
+    _restoreSystemAfterFullscreen(fromDispose: false);
+    if (mounted) setState(() {});
+  }
+
+  void _restoreSystemAfterFullscreen({required bool fromDispose}) {
+    _isFullscreen = false;
+    if (QingMeiWebViewEnv.isAndroid) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+      unawaited(SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]));
+    } else if (QingMeiWebViewEnv.isWindows) {
+      try {
+        WindowManager.instance.getCurrent()?.isFullScreen = false;
+      } catch (_) {}
+      if (!widget.compact) {
+        if (fromDispose) {
+          // Defer provider mutation out of dispose lifecycle.
+          final notifier = ref.read(playerFullscreenProvider.notifier);
+          Future.microtask(() => notifier.setFullscreen(false));
+        } else {
+          ref.read(playerFullscreenProvider.notifier).setFullscreen(false);
         }
       }
-    } catch (e) {
-      if (mounted) setState(() => _playerError = '加密视频初始化失败，请检查网络或稍后重试：$e');
     }
   }
 
   Future<void> _seekTo(int seconds) async {
-    final target = seconds.clamp(0, _durationSecs > 0 ? _durationSecs : 86400);
+    final maxSecs = _durationSecs > 0 ? _durationSecs : 86400;
+    final target = seconds.clamp(0, maxSecs);
     setState(() => _positionSecs = target);
     widget.controller?.currentPositionSecs = target;
     widget.onPositionChanged?.call(target);
-
-    if (_mkPlayer != null) {
-      await _mkPlayer!.seek(Duration(seconds: target));
-    } else if (_androidTcController != null) {
-      await _androidTcController!.runJavaScript('window.__qmSeek && window.__qmSeek($target);');
-    } else if (_windowsTcController != null && _windowsTcReady) {
-      await _windowsTcController!.executeScript('window.__qmSeek && window.__qmSeek($target);');
+    if (_webController != null) {
+      try {
+        await _webController!.evaluateJavascript(
+          source: 'window.__qmSeek && window.__qmSeek($target);',
+        );
+      } catch (_) {}
     }
   }
 
-  Future<void> _togglePlay() async {
-    if (_mkPlayer != null) {
-      await _mkPlayer!.playOrPause();
-    } else if (_androidTcController != null) {
-      await _androidTcController!.runJavaScript('window.__qmToggle && window.__qmToggle();');
-      setState(() => _isPlaying = !_isPlaying);
-    } else if (_windowsTcController != null && _windowsTcReady) {
-      await _windowsTcController!.executeScript('window.__qmToggle && window.__qmToggle();');
-      setState(() => _isPlaying = !_isPlaying);
-    } else {
-      setState(() => _isPlaying = !_isPlaying);
-    }
-  }
-
-  Future<void> _setSpeed(double rate) async {
-    setState(() => _speed = rate);
-    if (_mkPlayer != null) {
-      await _mkPlayer!.setRate(rate);
-    } else if (_androidTcController != null) {
-      await _androidTcController!.runJavaScript('window.__qmRate && window.__qmRate($rate);');
-    } else if (_windowsTcController != null && _windowsTcReady) {
-      await _windowsTcController!.executeScript('window.__qmRate && window.__qmRate($rate);');
+  Future<void> _pause() async {
+    if (_webController != null) {
+      try {
+        await _webController!.evaluateJavascript(
+          source: 'window.__qmPause && window.__qmPause();',
+        );
+      } catch (_) {}
     }
   }
 
   Future<void> _toggleAudioOnly() async {
-    setState(() => _audioOnly = !_audioOnly);
-    _disposeInternal();
-    await _initPlayer();
+    final nextAudio = !_audioOnly;
+    setState(() => _audioOnly = nextAudio);
+    if (_webController != null) {
+      try {
+        await _webController!.evaluateJavascript(
+          source:
+              'window.__qmSwitchAudioMode && window.__qmSwitchAudioMode($nextAudio, $_positionSecs);',
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleFullscreen() async {
+    if (_webController != null) {
+      try {
+        await _webController!.evaluateJavascript(
+          source: 'window.__qmToggleFullscreen && window.__qmToggleFullscreen();',
+        );
+      } catch (_) {}
+    }
   }
 
   @override
@@ -451,172 +947,250 @@ class _LessonPlayerWidgetState extends State<LessonPlayerWidget> {
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;
     final info = widget.playInfo;
+    final desktopFullscreen =
+        !widget.compact && QingMeiWebViewEnv.isWindows && _isFullscreen;
+
+    final videoStage = Container(
+      color: const Color(0xFF0B1110),
+      child: _buildVideoFrame(info, cs),
+    );
+
+    if (desktopFullscreen) {
+      return SizedBox.expand(child: videoStage);
+    }
+
+    final supportsAudioToggle = info.supportsAudioOnly ||
+        (info.audioUrl?.isNotEmpty ?? false) ||
+        (info.audioPsign?.isNotEmpty ?? false);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
       children: [
         ClipRRect(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(widget.compact ? 14 : 20),
           child: AspectRatio(
             aspectRatio: 16 / 9,
-            child: Container(
-              color: const Color(0xFF0B1110),
-              child: _buildVideoFrame(info, cs),
+            child: videoStage,
+          ),
+        ),
+        if (!widget.compact) ...[
+          const SizedBox(height: 10),
+          // Lightweight study-focused native toolbar (main playback controls live inside player)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: ext.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: ext.borderSubtle),
+            ),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton.filledTonal(
+                      tooltip: '后退 15 秒',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _seekTo(_positionSecs - 15),
+                      icon: const Icon(Icons.replay_10_rounded, size: 19),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton.filledTonal(
+                      tooltip: '快进 15 秒',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _seekTo(_positionSecs + 15),
+                      icon: const Icon(Icons.forward_10_rounded, size: 19),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      '${formatDurationSecs(_positionSecs)} / ${formatDurationSecs(_durationSecs)}',
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (widget.onInsertTimestamp != null)
+                      ActionChip(
+                        avatar: const Icon(Icons.more_time_rounded, size: 16),
+                        label: const Text('记时间戳'),
+                        tooltip: '将当前播放时间插入笔记',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: widget.onInsertTimestamp,
+                      ),
+                    if (supportsAudioToggle)
+                      FilterChip(
+                        selected: _audioOnly,
+                        avatar: Icon(
+                          _audioOnly ? Icons.headphones_rounded : Icons.videocam_rounded,
+                          size: 16,
+                        ),
+                        label: Text(_audioOnly ? '纯音频中' : '纯音频'),
+                        onSelected: (_) => _toggleAudioOnly(),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    IconButton.outlined(
+                      tooltip: _isFullscreen ? '退出全屏' : '全屏播放',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _toggleFullscreen,
+                      icon: Icon(
+                        _isFullscreen
+                            ? Icons.fullscreen_exit_rounded
+                            : Icons.fullscreen_rounded,
+                        size: 19,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
-        ),
-        const SizedBox(height: 12),
-        // 100% Flutter native playback control deck
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: ext.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: ext.borderSubtle),
-          ),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton.filledTonal(
-                    tooltip: '后退 15 秒',
-                    onPressed: () => _seekTo(_positionSecs - 15),
-                    icon: const Icon(Icons.replay_10_rounded, size: 20),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: _isPlaying ? '暂停' : '播放',
-                    onPressed: _togglePlay,
-                    icon: Icon(
-                      _isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filledTonal(
-                    tooltip: '快进 15 秒',
-                    onPressed: () => _seekTo(_positionSecs + 15),
-                    icon: const Icon(Icons.forward_10_rounded, size: 20),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    '${formatDurationSecs(_positionSecs)} / ${formatDurationSecs(_durationSecs)}',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                ],
-              ),
-              Wrap(
-                spacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  PopupMenuButton<double>(
-                    initialValue: _speed,
-                    tooltip: '播放倍速',
-                    onSelected: _setSpeed,
-                    itemBuilder: (_) => _speeds
-                        .map((s) => PopupMenuItem(value: s, child: Text('${s}x')))
-                        .toList(),
-                    child: Chip(
-                      avatar: const Icon(Icons.speed_rounded, size: 16),
-                      label: Text('${_speed}x'),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                  if (info.supportsAudioOnly ||
-                      (info.audioUrl?.isNotEmpty ?? false) ||
-                      (info.audioPsign?.isNotEmpty ?? false))
-                    FilterChip(
-                      selected: _audioOnly,
-                      avatar: Icon(
-                        _audioOnly ? Icons.headphones_rounded : Icons.videocam_rounded,
-                        size: 16,
-                      ),
-                      label: Text(_audioOnly ? '音频模式' : '纯音频'),
-                      onSelected: (_) => _toggleAudioOnly(),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
+        ],
       ],
     );
   }
 
   Widget _buildVideoFrame(LessonPlayInfo info, ColorScheme cs) {
-    if (_playerError != null) {
+    if (_missingWebView2) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(20),
-          child: Text(
-            _playerError!,
-            style: const TextStyle(color: Colors.white70),
-            textAlign: TextAlign.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.web_asset_off_rounded, size: 42, color: cs.primary),
+              const SizedBox(height: 10),
+              const Text(
+                '当前 Windows 系统缺少 Microsoft Edge WebView2 运行时',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                '安装 WebView2 后重启青梅即可正常播放课程视频',
+                style: TextStyle(color: Colors.white60, fontSize: 12),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                onPressed: () => launchUrl(
+                  _webView2DownloadUri,
+                  mode: LaunchMode.externalApplication,
+                ),
+                icon: const Icon(Icons.download_rounded, size: 16),
+                label: const Text('下载 WebView2 运行时'),
+              ),
+            ],
           ),
         ),
       );
     }
 
-    if (_audioOnly) {
+    if (_playerError != null) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.2),
-                shape: BoxShape.circle,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline_rounded, size: 36, color: Colors.white70),
+              const SizedBox(height: 10),
+              Text(
+                _playerError!,
+                style: const TextStyle(color: Colors.white70),
+                textAlign: TextAlign.center,
               ),
-              child: Icon(Icons.headphones_rounded, size: 36, color: cs.primary),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              info.title.isEmpty ? '纯音频播放' : info.title,
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-            ),
-          ],
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                onPressed: () {
+                  setState(() => _playerError = null);
+                  _reloadCurrentPlayInfo();
+                },
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('重试加载'),
+              ),
+            ],
+          ),
         ),
       );
     }
 
-    if (info.isDirectStream && _mkVideoController != null) {
-      return Video(controller: _mkVideoController!);
+    if (!_preparing &&
+        !QingMeiWebViewEnv.isTestEnv &&
+        ((QingMeiWebViewEnv.isWindows && _initialWindowsUrl != null) ||
+            (QingMeiWebViewEnv.isAndroid && _initialAndroidHtml != null))) {
+      return InAppWebView(
+        webViewEnvironment: _windowsEnv,
+        initialUrlRequest: _initialWindowsUrl != null
+            ? URLRequest(url: WebUri(_initialWindowsUrl!))
+            : null,
+        initialData: _initialAndroidHtml != null
+            ? InAppWebViewInitialData(
+                data: _initialAndroidHtml!,
+                baseUrl: WebUri('https://www.zhumavip.com/'),
+                mimeType: 'text/html',
+                encoding: 'utf-8',
+              )
+            : null,
+        initialSettings: InAppWebViewSettings(
+          javaScriptEnabled: true,
+          mediaPlaybackRequiresUserGesture: false,
+          allowsInlineMediaPlayback: true,
+          iframeAllowFullscreen: true,
+          transparentBackground: false,
+          useHybridComposition: true,
+          disableContextMenu: true,
+          supportZoom: false,
+        ),
+        gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
+          Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
+        },
+        onWebViewCreated: (controller) {
+          _webController = controller;
+          controller.addJavaScriptHandler(
+            handlerName: 'QingMeiPlayer',
+            callback: (args) {
+              if (args.isNotEmpty) {
+                _handlePlayerMessage(args.first);
+              }
+              return null;
+            },
+          );
+        },
+        onEnterFullscreen: (_) => _onEnterFullscreen(),
+        onExitFullscreen: (_) => _onExitFullscreen(),
+        onReceivedError: (_, request, error) {
+          if (request.isForMainFrame == true && mounted) {
+            setState(() => _playerError = '播放器页面加载失败：${error.description}');
+          }
+        },
+      );
     }
 
-    if (info.isEncryptedTencentVod) {
-      if (_androidTcController != null) {
-        return WebViewWidget(controller: _androidTcController!);
-      }
-      if (_windowsTcController != null && _windowsTcReady) {
-        return wv_win.Webview(_windowsTcController!);
-      }
-    }
-
-    final isUnsupportedEncrypted = info.isEncryptedTencentVod &&
-        !kIsWeb &&
-        !Platform.isAndroid &&
-        !Platform.isWindows &&
-        !_isTestEnv;
+    final isUnsupported =
+        !QingMeiWebViewEnv.isTestEnv && !QingMeiWebViewEnv.isSupportedPlatform;
 
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            info.isEncryptedTencentVod
-                ? Icons.smart_display_rounded
-                : Icons.ondemand_video_rounded,
+            _audioOnly
+                ? Icons.headphones_rounded
+                : (info.isEncryptedTencentVod
+                    ? Icons.smart_display_rounded
+                    : Icons.ondemand_video_rounded),
             size: 46,
             color: cs.primary,
           ),
@@ -627,7 +1201,9 @@ class _LessonPlayerWidgetState extends State<LessonPlayerWidget> {
           ),
           const SizedBox(height: 4),
           Text(
-            isUnsupportedEncrypted ? '当前设备暂不支持播放该加密视频' : '正在加载视频...',
+            isUnsupported
+                ? '当前平台暂不支持内嵌视频播放'
+                : (_audioOnly ? '纯音频模式已就绪' : '正在加载视频...'),
             style: const TextStyle(color: Colors.white60, fontSize: 12),
           ),
         ],
