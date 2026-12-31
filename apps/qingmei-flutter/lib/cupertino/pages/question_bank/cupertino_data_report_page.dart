@@ -126,7 +126,7 @@ class _CupertinoDataReportPageState
                     '加载失败：${snap.error}',
                     style: TextStyle(
                       fontSize: 13.5,
-                      color: p.danger,
+                      color: p.destructive,
                       decoration: TextDecoration.none,
                     ),
                   );
@@ -231,14 +231,14 @@ class _CupertinoDataReportPageState
           },
         );
       },
-      actions: [
+      actionsBuilder: (ctx) => [
         CupertinoButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(ctx).pop(),
           child: const Text('关闭'),
         ),
         CupertinoButton.filled(
           onPressed: () {
-            Navigator.of(context).pop();
+            Navigator.of(ctx).pop();
             final params = <String, String>{
               'title': chapter.title,
               if (chapter.questionTypeId.isNotEmpty)
@@ -282,13 +282,15 @@ class _CupertinoDataReportPageState
                 subtitle: _overview != null && _overview!.user.joinedDays > 0
                     ? '坚持备考第 ${_overview!.user.joinedDays} 天'
                     : '趋势统计、掌握度与薄弱章节钻取',
-                trailing: CupertinoButton.tinted(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  minimumSize: Size.zero,
-                  onPressed: () => context.go('/question-bank'),
-                  child: const Text('返回题库', style: TextStyle(fontSize: 13.5)),
-                ),
+                actions: [
+                  CupertinoButton.tinted(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    minimumSize: Size.zero,
+                    onPressed: () => context.go('/question-bank'),
+                    child: const Text('返回题库', style: TextStyle(fontSize: 13.5)),
+                  ),
+                ],
               ),
               const SizedBox(height: 16),
               if (_loading && _overview == null)
@@ -386,7 +388,7 @@ class _CupertinoDataReportPageState
                             child: _CupertinoMetricBox(
                               label: '错误',
                               value: '${_overview!.periodStats.wrongCount}',
-                              color: p.danger,
+                              color: p.destructive,
                             ),
                           ),
                           const SizedBox(width: 8),
