@@ -244,6 +244,22 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
                               ?.copyWith(fontWeight: FontWeight.w700),
                         ),
                       ),
+                      FilledButton.tonalIcon(
+                        onPressed: () {
+                          final pkgEnc = Uri.encodeComponent(widget.packageId);
+                          final sku = _detail?.skuId ?? widget.skuId;
+                          final params = <String, String>{
+                            'title': displayTitle,
+                            if (sku != null && sku.isNotEmpty) 'skuId': sku,
+                          };
+                          context.push(
+                            '/course/$pkgEnc/daily-question?${Uri(queryParameters: params).query}',
+                          );
+                        },
+                        icon: const Icon(Icons.edit_calendar_rounded, size: 17),
+                        label: const Text('每日一题'),
+                      ),
+                      const SizedBox(width: 8),
                       IconButton.outlined(
                         tooltip: '刷新',
                         onPressed: _loading ? null : _loadDetail,

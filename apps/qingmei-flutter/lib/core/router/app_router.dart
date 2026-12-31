@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../cupertino/pages/auth/cupertino_login_page.dart';
 import '../../cupertino/pages/cbt/cupertino_cbt_exercise_page.dart';
 import '../../cupertino/pages/courses/cupertino_course_detail_page.dart';
+import '../../cupertino/pages/courses/cupertino_daily_question_page.dart';
 import '../../cupertino/pages/courses/cupertino_lesson_player_page.dart';
 import '../../cupertino/pages/courses/cupertino_my_courses_page.dart';
 import '../../cupertino/pages/discover/cupertino_experience_page.dart';
@@ -28,6 +29,7 @@ import '../../cupertino/widgets/cupertino_app_shell.dart';
 import '../../features/auth/login_page.dart';
 import '../../features/cbt/cbt_exercise_page.dart';
 import '../../features/courses/course_detail_page.dart';
+import '../../features/courses/daily_question_page.dart';
 import '../../features/courses/lesson_player_page.dart';
 import '../../features/courses/my_courses_page.dart';
 import '../../features/discover/experience_page.dart';
@@ -510,6 +512,29 @@ GoRouter createQingMeiRouter({
                   packageId: packageId,
                   courseTitle: title,
                   skuId: skuId,
+                ),
+              );
+            },
+          ),
+          GoRoute(
+            path: '/course/:packageId/daily-question',
+            pageBuilder: (context, state) {
+              final packageId =
+                  Uri.decodeComponent(state.pathParameters['packageId'] ?? '');
+              final skuId = state.uri.queryParameters['skuId'];
+              final title = state.uri.queryParameters['title'];
+              return _buildDetailPage(
+                state,
+                designStyle,
+                materialChild: CourseDailyQuestionPage(
+                  packageId: packageId,
+                  skuId: skuId,
+                  courseTitle: title,
+                ),
+                cupertinoChild: CupertinoDailyQuestionPage(
+                  packageId: packageId,
+                  skuId: skuId,
+                  courseTitle: title,
                 ),
               );
             },

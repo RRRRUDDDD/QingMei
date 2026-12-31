@@ -143,6 +143,27 @@ class _CupertinoCourseDetailPageState
                       ? '已学 ${_detail!.learnedLessons}/${_detail!.totalLessons} 讲'
                       : null,
                   leadingIcon: CupertinoIcons.play_rectangle_fill,
+                  actions: [
+                    CupertinoButton.tinted(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      minimumSize: Size.zero,
+                      onPressed: () {
+                        final pkgEnc = Uri.encodeComponent(widget.packageId);
+                        final sku = _detail?.skuId ?? widget.skuId;
+                        final params = <String, String>{
+                          'title': title,
+                          if (sku != null && sku.isNotEmpty) 'skuId': sku,
+                        };
+                        context.push(
+                          '/course/$pkgEnc/daily-question?${Uri(queryParameters: params).query}',
+                        );
+                      },
+                      child: const Text('每日一题', style: TextStyle(fontSize: 13)),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
               ],
