@@ -366,3 +366,70 @@ pub struct LiveEntryInfo {
     pub domain: Option<String>,
     pub entry_url: String,
 }
+
+/// Course header metadata for the companion Daily Question feature.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DailyQuestionCourseHeader {
+    pub product_id: String,
+    pub sku_id: String,
+    pub product_name: String,
+    pub sku_name: Option<String>,
+    pub detail_page: Option<String>,
+}
+
+/// Single Daily Question item (`everydayOneQuestion/todayQuestion`, `getPastQuestions`, `getTodayQuestion`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DailyQuestionItem {
+    pub id: String,
+    pub question_time_ms: Option<i64>,
+    pub question_time: Option<String>,
+    pub question_html: String,
+    pub reference_answer_html: Option<String>,
+    pub answer_count: u32,
+    pub is_answered: bool,
+}
+
+/// Student or peer answer attached to a Daily Question (`myAnswer` / `otherAnswer`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DailyQuestionPeerAnswer {
+    pub id: String,
+    pub nickname: String,
+    pub avatar_url: Option<String>,
+    pub answer_time_ms: Option<i64>,
+    pub answer_time: Option<String>,
+    pub user_answer: String,
+    pub is_mine: bool,
+}
+
+/// Combined Daily Question list view: course header, today's question, and paginated past questions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DailyQuestionPage {
+    pub header: Option<DailyQuestionCourseHeader>,
+    pub today: Option<DailyQuestionItem>,
+    pub past: crate::common::PageResult<DailyQuestionItem>,
+}
+
+/// Full Daily Question detail with ban check, user's own answer, and peer answers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DailyQuestionDetail {
+    pub question: DailyQuestionItem,
+    pub is_banned: bool,
+    pub banned_message: Option<String>,
+    pub my_answer: Option<DailyQuestionPeerAnswer>,
+    pub other_answers: Vec<DailyQuestionPeerAnswer>,
+}
+
+/// Request to submit an answer to a course companion Daily Question.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DailyQuestionSubmitRequest {
+    pub question_id: String,
+    pub product_id: String,
+    pub sku_id: String,
+    pub user_answer: String,
+}

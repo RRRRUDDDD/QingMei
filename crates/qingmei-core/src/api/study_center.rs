@@ -3,14 +3,15 @@ use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, DiagnosticAnswerInput, DiagnosticOption, DiagnosticQuestion, NoticeGroupSummary,
     NoticeGroupType, NoticeItem, PageResult, QaAnswerItem, QaAnswerRequest, QaAskRequest, QaItem,
-    QaSubjectFilter, QaTab, QaUnreadStatus, ScheduleDayCard, ScheduleItem, ScheduleStatus,
-    ScheduleViewMode, StudyPlanStage, StudyPlanSummary, TaskCalendarDay, TodayTaskItem,
-    WatchHistoryItem,
+    QaModifyRequest, QaReviewConfig, QaReviewSubmitRequest, QaSubjectFilter, QaTab,
+    QaThankCloseRequest, QaThreadDetail, QaUnansweredCheck, QaUnreadStatus, ScheduleDayCard,
+    ScheduleItem, ScheduleStatus, ScheduleViewMode, StudyPlanStage, StudyPlanSummary,
+    TaskCalendarDay, TodayTaskItem, WatchHistoryItem,
 };
 
 use crate::api::{
-    current_business_type, current_user_id, get_main_opt, post_main_opt, post_main_unit,
-    strip_html_to_text, val_bool, val_f32, val_str, val_u64,
+    current_business_type, current_user_id, get_main_opt, json_id_value, post_main_opt,
+    post_main_unit, strip_html_to_text, val_bool, val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
 use crate::error::{QingMeiError, QingMeiResult};
@@ -154,23 +155,43 @@ impl<'a> StudyCenterApi<'a> {
             .iter()
             .map(|d| {
                 let date = format_task_calendar_date(d);
+                let raw_ts = val_u64(d, &["taskStatus"]).map(|v| v as i32).unwrap_or(0);
+                let task_date_ms = d
+                    .get("taskDate")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                    })
+                    .or_else(|| parse_beijing_date_to_ms(&date));
+                let day_num = val_u64(d, &["dayNum"])
+                    .map(|n| n as u32)
+                    .unwrap_or_else(|| {
+                        date.rsplit('-')
+                            .next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .unwrap_or(0)
+                    });
+                let in_current_month = val_bool(d, &["nowPeriodFlag"]).unwrap_or(true);
                 // Upstream `taskStatus`: 1 = not started, 2 = missed/unchecked, 3 = checked-in, 4 = makeup checked-in
-                let (status, default_total, default_done) =
-                    if let Some(ts) = val_u64(d, &["taskStatus"]) {
-                        match ts {
-                            3 | 4 => (ScheduleStatus::Learned, 1, 1),
-                            2 => (ScheduleStatus::Pending, 1, 0),
-                            _ => (ScheduleStatus::Unlearned, 0, 0),
-                        }
-                    } else {
-                        (
-                            parse_schedule_status(val_u64(d, &["studyStatus", "status"])),
-                            0,
-                            0,
-                        )
-                    };
+                let (status, default_total, default_done) = if raw_ts > 0 {
+                    match raw_ts {
+                        3 | 4 => (ScheduleStatus::Learned, 1, 1),
+                        2 => (ScheduleStatus::Pending, 1, 0),
+                        _ => (ScheduleStatus::Unlearned, 0, 0),
+                    }
+                } else {
+                    (
+                        parse_schedule_status(val_u64(d, &["studyStatus", "status"])),
+                        0,
+                        0,
+                    )
+                };
                 TaskCalendarDay {
                     date,
+                    task_date_ms,
+                    day_num,
+                    in_current_month,
+                    task_status: raw_ts,
                     total_tasks: val_u64(d, &["totalTasks", "courseCount", "total"])
                         .map(|n| n as u32)
                         .unwrap_or(default_total),
@@ -635,8 +656,15 @@ impl<'a> StudyCenterApi<'a> {
 
         Ok(QaItem {
             id: val_str(&raw, &["id", "qaId"]).unwrap_or_default(),
+            pri_id: val_str(&raw, &["priId"]),
+            product_id: product_id.map(str::to_owned),
+            sku_id: sku_id.map(str::to_owned),
+            lesson_id: lesson_id.map(str::to_owned),
+            product_name: val_str(&raw, &["productName"]),
+            category_id: Some(2),
             title: request.title.clone(),
             content_html: request.content.clone(),
+            icon_list: icon_list.to_vec(),
             business_type: request.business_type,
             subject_id: Some(request.subject_id.clone()),
             subject_name: val_str(&raw, &["subjectName"]),
@@ -646,6 +674,8 @@ impl<'a> StudyCenterApi<'a> {
             reply_count: 0,
             is_collected: false,
             is_resolved: false,
+            is_closed: false,
+            is_featured: false,
             is_unread: false,
             answers: Vec::new(),
         })
@@ -673,6 +703,298 @@ impl<'a> StudyCenterApi<'a> {
                 "qaText": request.content,
                 "iconList": icon_list,
                 "skuId": sku_id.unwrap_or(""),
+            }),
+        )
+        .await
+    }
+
+    /// Fetches full conversation thread detail (`POST /api/office/professionalQa/qaAskAnAnswerListByProductId`),
+    /// marks the thread read (`POST /api/app/professionalQa/updateReadFlag`), and loads quick thank templates.
+    pub async fn qa_thread_detail(
+        &self,
+        parent_id: &str,
+        product_id: Option<&str>,
+        sku_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<QaThreadDetail> {
+        let page_num = page_num.max(1);
+        let page_size = if page_size == 0 { 20 } else { page_size };
+        let biz = current_business_type(self.client);
+        let uid = current_user_id(self.client).unwrap_or_default();
+
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/office/professionalQa/qaAskAnAnswerListByProductId",
+            &json!({
+                "parentId": parent_id,
+                "productId": product_id.unwrap_or(""),
+                "skuId": sku_id.unwrap_or(""),
+                "pageNum": page_num,
+                "pageSize": page_size,
+            }),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        // Best-effort read receipt on page 1
+        if page_num == 1 && !uid.is_empty() {
+            let _ = post_main_unit(
+                self.client,
+                "/api/app/professionalQa/updateReadFlag",
+                &json!({
+                    "productId": product_id.unwrap_or(""),
+                    "parentId": parent_id,
+                    "skuId": sku_id.unwrap_or(""),
+                    "userId": uid,
+                }),
+            )
+            .await;
+        }
+
+        let parent_ask = raw.get("parentAsk").unwrap_or(&raw);
+        let mut parent = parse_qa_item(parent_ask, biz);
+        if parent.id.is_empty() {
+            parent.id = parent_id.to_owned();
+        }
+        if parent.product_id.is_none() {
+            parent.product_id = val_str(&raw, &["productId"]).or_else(|| product_id.map(str::to_owned));
+        }
+        if parent.sku_id.is_none() {
+            parent.sku_id = val_str(&raw, &["skuId"]).or_else(|| sku_id.map(str::to_owned));
+        }
+        if parent.product_name.is_none() {
+            parent.product_name = val_str(&raw, &["productName", "lessonName", "classroomPracticeTitle"]);
+        }
+        if parent.category_id.is_none() {
+            parent.category_id = val_u64(&raw, &["categoryId"]).map(|n| n as i32);
+        }
+        if parent.lesson_id.is_none() {
+            parent.lesson_id = val_str(&raw, &["lessonId"]);
+        }
+
+        let replies: Vec<QaAnswerItem> = raw
+            .get("professionalQaList")
+            .or_else(|| raw.get("list"))
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().map(parse_qa_answer_item).collect())
+            .unwrap_or_default();
+
+        let total = val_u64(&raw, &["total", "totalAnswerNum"]).unwrap_or(replies.len() as u64);
+        parent.reply_count = total as u32;
+        parent.answers = replies.clone();
+
+        let btn_style = val_u64(&raw, &["btnStyle"]).unwrap_or(3) as i32;
+        let show_button = val_bool(&raw, &["showButton"]).unwrap_or(true)
+            && val_bool(&raw, &["showAuditButton"]).unwrap_or(true);
+        let is_closed = parent.is_closed || val_bool(&raw, &["closed", "qaClosed"]).unwrap_or(false);
+        let is_banned = val_bool(&raw, &["banStatus"]).unwrap_or(false);
+
+        let thank_messages = if page_num == 1 && !is_closed {
+            self.qa_thank_messages().await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        Ok(QaThreadDetail {
+            parent,
+            replies,
+            total,
+            has_more: (u64::from(page_num) * u64::from(page_size)) < total,
+            btn_style,
+            show_button,
+            is_closed,
+            is_banned,
+            thank_messages,
+        })
+    }
+
+    /// Submits a follow-up question (`POST /api/office/professionalQa/qaReplenishAsk`).
+    pub async fn qa_replenish_ask(
+        &self,
+        request: &QaAnswerRequest,
+        sku_id: Option<&str>,
+        icon_list: &[String],
+    ) -> QingMeiResult<()> {
+        post_main_unit(
+            self.client,
+            "/api/office/professionalQa/qaReplenishAsk",
+            &json!({
+                "parentId": request.qa_id,
+                "qaText": request.content,
+                "iconList": icon_list,
+                "skuId": sku_id.unwrap_or(""),
+            }),
+        )
+        .await
+    }
+
+    /// Checks if a Q&A thread is closed or has an unanswered question (`qaUnansweredCheck`),
+    /// and if unanswered, loads the editable original text via `qaDetailByQaId`.
+    pub async fn qa_unanswered_check(&self, qa_id: &str) -> QingMeiResult<QaUnansweredCheck> {
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/app/professionalQa/qaUnansweredCheck",
+            &json!({ "qaId": json_id_value(qa_id) }),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        let qa_closed = val_bool(&raw, &["qaClosed"]).unwrap_or(false);
+        let has_unanswered = val_bool(&raw, &["hasUnanswered"]).unwrap_or(false);
+        let latest_unanswered_id = val_str(&raw, &["latestUnansweredId"]);
+
+        let mut latest_text = None;
+        let mut latest_icons = Vec::new();
+        let mut is_follow_up = false;
+
+        if has_unanswered {
+            if let Some(ref edit_id) = latest_unanswered_id {
+                if let Ok(Some(detail)) = post_main_opt::<Value>(
+                    self.client,
+                    "/api/app/professionalQa/qaDetailByQaId",
+                    &json!({ "qaId": json_id_value(edit_id) }),
+                )
+                .await
+                {
+                    latest_text = val_str(&detail, &["qaText", "content"]);
+                    latest_icons = detail
+                        .get("iconList")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    is_follow_up = val_u64(&detail, &["actionFlag"]) == Some(1);
+                }
+            }
+        }
+
+        Ok(QaUnansweredCheck {
+            qa_closed,
+            has_unanswered,
+            latest_unanswered_id,
+            latest_unanswered_text: latest_text,
+            latest_unanswered_icons: latest_icons,
+            is_follow_up,
+        })
+    }
+
+    /// Modifies an unanswered original question or follow-up (`POST /api/app/professionalQa/qaStudentModify`).
+    pub async fn qa_modify(&self, request: &QaModifyRequest) -> QingMeiResult<()> {
+        post_main_unit(
+            self.client,
+            "/api/app/professionalQa/qaStudentModify",
+            &json!({
+                "qaId": json_id_value(&request.qa_id),
+                "qaText": request.content,
+                "iconList": request.icon_list,
+                "productId": request.product_id.as_deref().unwrap_or(""),
+            }),
+        )
+        .await
+    }
+
+    /// Toggles favorite status on a Q&A thread (`POST /api/app/professionalQa/qaCollect`).
+    pub async fn qa_toggle_collect(&self, qa_id: &str, collected: bool) -> QingMeiResult<()> {
+        let uid = current_user_id(self.client).unwrap_or_default();
+        post_main_unit(
+            self.client,
+            "/api/app/professionalQa/qaCollect",
+            &json!({
+                "userId": uid,
+                "qaId": json_id_value(qa_id),
+                "collectStatus": if collected { 1 } else { 0 },
+            }),
+        )
+        .await
+    }
+
+    /// Fetches teacher answer review dimensions (`POST /api/app/professionalQa/getReviewConfig`).
+    pub async fn qa_review_config(&self) -> QingMeiResult<QaReviewConfig> {
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/app/professionalQa/getReviewConfig",
+            &json!({}),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        let dimensions = raw
+            .get("reviewDimensions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(QaReviewConfig {
+            config_id: val_str(&raw, &["id", "configId"]).unwrap_or_default(),
+            description: val_str(&raw, &["reviewDescription", "description"]),
+            dimensions,
+        })
+    }
+
+    /// Submits a multi-dimension teacher review (`POST /api/app/professionalQa/saveQaData`).
+    pub async fn qa_submit_review(&self, request: &QaReviewSubmitRequest) -> QingMeiResult<()> {
+        let uid = current_user_id(self.client).unwrap_or_default();
+        let dims: Vec<Value> = request
+            .dimensions
+            .iter()
+            .map(|d| json!({ "key": d.key, "value": d.value.clamp(1, 5) }))
+            .collect();
+        post_main_unit(
+            self.client,
+            "/api/app/professionalQa/saveQaData",
+            &json!({
+                "id": json_id_value(&request.answer_id),
+                "configId": json_id_value(&request.config_id),
+                "desc": request.desc,
+                "reviewDimensions": dims,
+                "parentId": json_id_value(&request.parent_id),
+                "businessTypeId": request.business_type.id(),
+                "productId": request.product_id.as_deref().unwrap_or(""),
+                "userId": uid,
+                "teacherId": request.teacher_id.as_deref().unwrap_or(""),
+            }),
+        )
+        .await
+    }
+
+    /// Fetches quick thank-you phrase templates (`POST /api/app/professionalQa/qaThankMsgList`).
+    pub async fn qa_thank_messages(&self) -> QingMeiResult<Vec<String>> {
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/app/professionalQa/qaThankMsgList",
+            &json!({}),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        Ok(raw
+            .get("qaThankMsgList")
+            .and_then(Value::as_array)
+            .or_else(|| raw.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Thanks the teacher and closes the Q&A thread (`POST /api/app/professionalQa/qaThankAndClose`).
+    pub async fn qa_thank_close(&self, request: &QaThankCloseRequest) -> QingMeiResult<()> {
+        post_main_unit(
+            self.client,
+            "/api/app/professionalQa/qaThankAndClose",
+            &json!({
+                "qaId": json_id_value(&request.qa_id),
+                "thankTextList": request.thank_texts,
             }),
         )
         .await
@@ -1193,22 +1515,57 @@ fn parse_study_plan(raw: &Value, business_type: BusinessType) -> StudyPlanSummar
     }
 }
 
+fn parse_qa_answer_item(a: &Value) -> QaAnswerItem {
+    let role_code = val_u64(a, &["roleCode"]).unwrap_or(0) as i32;
+    let action_flag = val_u64(a, &["actionFlag"]).unwrap_or(0) as i32;
+    let author_role = val_str(a, &["authorRole", "role"]).or_else(|| match role_code {
+        3 => Some("老师".to_owned()),
+        2 if action_flag == 1 => Some("追问".to_owned()),
+        2 => Some("学员".to_owned()),
+        _ => None,
+    });
+    let icon_list = a
+        .get("iconList")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    QaAnswerItem {
+        id: val_str(a, &["id", "answerId"]).unwrap_or_default(),
+        parent_id: val_str(a, &["parentId"]),
+        author_name: val_str(a, &["nickName", "authorName", "teacherName", "userName"])
+            .unwrap_or_default(),
+        author_role,
+        role_code,
+        action_flag,
+        teacher_id: val_str(a, &["teacherId"]),
+        is_best: val_bool(a, &["optimumType", "isBest"]).unwrap_or(false),
+        show_comment: val_u64(a, &["showComment"]).unwrap_or(3) as i32,
+        content_html: val_str(a, &["qaText", "answerText", "content", "contentHtml"])
+            .unwrap_or_default(),
+        icon_list,
+        created_at: val_str(a, &["qaAt", "createdAt", "createTime"]).unwrap_or_default(),
+    }
+}
+
 fn parse_qa_item(q: &Value, default_biz: BusinessType) -> QaItem {
     let answers = q
         .get("answers")
         .or_else(|| q.get("answerList"))
         .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(parse_qa_answer_item).collect())
+        .unwrap_or_default();
+
+    let icon_list = q
+        .get("iconList")
+        .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|a| QaAnswerItem {
-                    id: val_str(a, &["id", "answerId"]).unwrap_or_default(),
-                    author_name: val_str(a, &["authorName", "teacherName", "userName"])
-                        .unwrap_or_default(),
-                    author_role: val_str(a, &["authorRole", "role"]),
-                    content_html: val_str(a, &["answerText", "content", "contentHtml"])
-                        .unwrap_or_default(),
-                    created_at: val_str(a, &["createdAt", "createTime"]).unwrap_or_default(),
-                })
+                .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default();
@@ -1216,19 +1573,29 @@ fn parse_qa_item(q: &Value, default_biz: BusinessType) -> QaItem {
     let reply_count = val_u64(q, &["answerNumber", "replyCount", "answerCount"]).unwrap_or(0) as u32;
     QaItem {
         id: val_str(q, &["id", "qaId"]).unwrap_or_default(),
+        pri_id: val_str(q, &["priId"]),
+        product_id: val_str(q, &["productId"]),
+        sku_id: val_str(q, &["skuId", "productSpecId"]),
+        lesson_id: val_str(q, &["lessonId"]),
+        product_name: val_str(q, &["productName", "lessonName", "classroomPracticeTitle"]),
+        category_id: val_u64(q, &["categoryId"]).map(|n| n as i32),
         title: val_str(q, &["title", "qaTitle", "qaText", "highLightQaText"]).unwrap_or_default(),
         content_html: val_str(q, &["highLightQaText", "qaText", "content", "contentHtml"])
             .unwrap_or_default(),
+        icon_list,
         business_type: val_u64(q, &["businessTypeId"])
             .and_then(|id| BusinessType::from_id(id as i32))
             .unwrap_or(default_biz),
         subject_id: val_str(q, &["subject", "subjectId"]),
         subject_name: val_str(q, &["subjectName", "subjectLabel"]),
-        author_name: val_str(q, &["authorName", "userName", "nickname"]),
-        created_at: val_str(q, &["questionAt", "createdAt", "createTime"]).unwrap_or_default(),
+        author_name: val_str(q, &["nickName", "authorName", "userName", "nickname"]),
+        created_at: val_str(q, &["questionAt", "qaAt", "createdAt", "createTime"])
+            .unwrap_or_default(),
         reply_count,
-        is_collected: val_bool(q, &["isCollected", "collectStatus"]).unwrap_or(false),
+        is_collected: val_bool(q, &["collectFlag", "isCollected", "collectStatus"]).unwrap_or(false),
         is_resolved: val_bool(q, &["isResolved", "resolveStatus"]).unwrap_or(reply_count > 0),
+        is_closed: val_bool(q, &["closed", "qaClosed"]).unwrap_or(false),
+        is_featured: val_bool(q, &["markFlag"]).unwrap_or(false),
         is_unread: val_bool(q, &["showRedPointFlag", "isUnread", "unRead"]).unwrap_or(false),
         answers,
     }

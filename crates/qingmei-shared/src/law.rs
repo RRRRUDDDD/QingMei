@@ -130,25 +130,139 @@ pub struct UpdateReciteCardStatusRequest {
 }
 
 /// Suji (速记刷题) catalog node.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SujiCatalogItem {
     pub id: String,
     pub parent_id: Option<String>,
+    pub question_type_id: Option<String>,
     pub title: String,
     pub total_count: u32,
     pub done_count: u32,
+    pub accuracy_percent: f32,
+    pub has_children: bool,
     pub children: Vec<SujiCatalogItem>,
 }
 
-/// Suji quick-memory practice item.
+/// Highlighted text segment inside Suji shorthand stem or reference answer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiKeywordSegment {
+    pub text: String,
+    pub is_keyword: bool,
+}
+
+/// Knowledge point / testing centre attached to a Suji card.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiTestingCentre {
+    pub name: String,
+    pub path: Option<String>,
+    pub frequency: Option<u32>,
+}
+
+/// Last practiced Suji chapter returned by `getAnswerByTypeId`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiLastPractice {
+    pub catalog_id: String,
+    pub catalog_name: String,
+    pub question_type_id: Option<String>,
+    pub done_count: u32,
+    pub total_count: u32,
+}
+
+/// Overview dashboard for the Suji shorthand practice system (`kindId=3`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiOverview {
+    pub sum_answer_num: u64,
+    pub today_answer_num: u64,
+    pub accuracy_percent: f32,
+    pub fault_num: u64,
+    pub collect_num: u64,
+    pub note_num: u64,
+    pub question_type_id: Option<String>,
+    pub last_practice: Option<SujiLastPractice>,
+    pub catalogs: Vec<SujiCatalogItem>,
+}
+
+/// Suji quick-memory practice item (`kindId=3`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SujiCardItem {
     pub id: String,
     pub catalog_id: String,
+    pub catalog_name: Option<String>,
+    pub answer_session_id: Option<String>,
+    pub answer_type: Option<String>,
+    pub kind: Option<i32>,
+    pub question_type_id: Option<String>,
+    pub full_mark: Option<f32>,
+    pub testing_centre_one: Option<String>,
+    pub testing_centre_two: Option<String>,
     pub prompt_html: String,
     pub answer_html: String,
+    pub question_segments: Vec<SujiKeywordSegment>,
+    pub right_answer_segments: Vec<SujiKeywordSegment>,
+    /// Upstream true/false code: `"02"` = 正确 (True), `"01"` = 错误 (False).
+    pub correct_code: String,
     pub keywords: Vec<String>,
+    pub user_answer_count: u32,
+    pub global_accuracy_percent: f32,
+    pub global_answer_count: u64,
+    pub testing_centres: Vec<SujiTestingCentre>,
+    pub is_collected: bool,
+    pub note_value: Option<String>,
     pub is_grasped: bool,
+}
+
+/// Full Suji question set for a catalog or mine bank slice.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiQuestionSet {
+    pub session_id: String,
+    pub answer_type: String,
+    pub catalog_id: String,
+    pub catalog_name: String,
+    pub full_mark: f32,
+    pub can_restart_pop: bool,
+    pub restart_pop_msg: Option<String>,
+    pub cards: Vec<SujiCardItem>,
+}
+
+/// Single answer payload item for Suji submission (`question/answer/record/answer`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiSubmitAnswerItem {
+    pub question_id: String,
+    pub kind: i32,
+    /// `"02"` = 对 (True), `"01"` = 错 (False).
+    pub user_answer: String,
+    pub elapsed_time: u32,
+}
+
+/// Request to submit Suji shorthand practice answers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiSubmitRequest {
+    pub session_id: String,
+    pub catalog_id: String,
+    pub question_type_id: Option<String>,
+    pub answer_type: String,
+    pub full_mark: f32,
+    pub business_type: crate::common::BusinessType,
+    pub answers: Vec<SujiSubmitAnswerItem>,
+}
+
+/// Completion stats returned by `catalogImpAnswerStatistics` after Suji submission.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SujiCompletionStats {
+    pub is_complete: bool,
+    pub parent_name: Option<String>,
+    pub catalog_name: Option<String>,
+    pub sum_answer_num: u32,
+    pub accuracy_percent: f32,
+    pub elapsed_time: u32,
 }

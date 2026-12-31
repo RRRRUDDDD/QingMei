@@ -6,8 +6,10 @@ use qingmei_shared::{
     AfterClassExerciseItem, AiKnowledgeNode, AiVideoSummary, BusinessType, CourseChapterNode,
     CourseDurationRankBoard, CourseDurationRankEntry, CourseFilterTab, CourseLessonNode,
     CourseNoteItem, CoursePackageDetail, CourseProductType, CourseSummary, CourseTeacherInfo,
-    LessonHeartbeatRequest, LessonPlayInfo, LessonWareItem, LiveEntryInfo, OpenCourseFilterChoice,
-    OpenCourseFilterOptions, OpenCourseQuery, PageResult, RankPeriod, SaveCourseNoteRequest,
+    DailyQuestionCourseHeader, DailyQuestionDetail, DailyQuestionItem, DailyQuestionPage,
+    DailyQuestionPeerAnswer, DailyQuestionSubmitRequest, LessonHeartbeatRequest, LessonPlayInfo,
+    LessonWareItem, LiveEntryInfo, OpenCourseFilterChoice, OpenCourseFilterOptions,
+    OpenCourseQuery, PageResult, RankPeriod, SaveCourseNoteRequest,
 };
 
 use crate::api::{
@@ -1634,6 +1636,259 @@ impl<'a> CoursesApi<'a> {
             entries,
         })
     }
+
+    /// Fetches course companion Daily Question header, today's question, and paginated past questions
+    /// (`selectTitleThumbSkuNameByProductIdAndSkuId`, `todayQuestion`, `getPastQuestions`).
+    pub async fn daily_questions(
+        &self,
+        product_id: &str,
+        sku_id: Option<&str>,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<DailyQuestionPage> {
+        let page_num = page_num.max(1);
+        let page_size = if page_size == 0 { 10 } else { page_size };
+        let resolved_sku = if sku_id.map(str::trim).is_none_or(str::is_empty)
+            && !product_id.trim().is_empty()
+        {
+            self.resolve_static_product_and_sku(product_id, None)
+                .await
+                .0
+                .unwrap_or_default()
+        } else {
+            sku_id.unwrap_or("").trim().to_owned()
+        };
+
+        let header = post_main_opt::<Value>(
+            self.client,
+            "/api/office/emall/product/selectTitleThumbSkuNameByProductIdAndSkuId",
+            &json!({
+                "skuId": resolved_sku,
+                "productId": product_id,
+            }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| {
+            let pname = val_str(&v, &["productName", "title"])?;
+            Some(DailyQuestionCourseHeader {
+                product_id: product_id.to_owned(),
+                sku_id: resolved_sku.clone(),
+                product_name: pname,
+                sku_name: val_str(&v, &["skuName"]),
+                detail_page: val_str(&v, &["detailPage", "thumbnail"]),
+            })
+        });
+
+        let today = post_main_opt::<Value>(
+            self.client,
+            "/api/office/everydayOneQuestion/todayQuestion",
+            &json!({ "skuId": resolved_sku }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| parse_daily_question_item(&v));
+
+        let past_raw: Value = post_main_opt(
+            self.client,
+            "/api/office/everydayOneQuestion/getPastQuestions",
+            &json!({
+                "skuId": resolved_sku,
+                "pageSize": page_size,
+                "pageNum": page_num,
+            }),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        let arr = past_raw
+            .get("records")
+            .and_then(Value::as_array)
+            .or_else(|| past_raw.get("list").and_then(Value::as_array))
+            .or_else(|| past_raw.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let records: Vec<DailyQuestionItem> = arr
+            .iter()
+            .filter_map(parse_daily_question_item)
+            .collect();
+        let total = val_u64(&past_raw, &["total"]).unwrap_or(records.len() as u64);
+        let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
+
+        Ok(DailyQuestionPage {
+            header,
+            today,
+            past: PageResult {
+                records,
+                total,
+                page_num,
+                page_size,
+                has_more,
+            },
+        })
+    }
+
+    /// Fetches full Daily Question detail including ban check, reference answer, user's answer,
+    /// and peer answers (`getTodayQuestion`, `banned/check/result`, `myAnswer`, `otherAnswer`).
+    pub async fn daily_question_detail(
+        &self,
+        question_id: &str,
+        product_id: Option<&str>,
+    ) -> QingMeiResult<DailyQuestionDetail> {
+        let q_raw: Value = self
+            .client
+            .post_main(
+                "/api/office/everydayOneQuestion/getTodayQuestion",
+                &json!({ "id": json_id_value(question_id) }),
+            )
+            .await?;
+
+        let question = parse_daily_question_item(&q_raw).unwrap_or_else(|| DailyQuestionItem {
+            id: question_id.to_owned(),
+            ..DailyQuestionItem::default()
+        });
+
+        let (is_banned, banned_message) = if let Some(pid) = product_id.filter(|s| !s.is_empty()) {
+            match post_main_opt::<Value>(
+                self.client,
+                "/api/user/banned/check/result",
+                &json!({
+                    "bannedSource": "2",
+                    "productId": pid,
+                    "bannedMode": "1",
+                }),
+            )
+            .await
+            .ok()
+            .flatten()
+            {
+                Some(v) => {
+                    let banned = val_bool(&v, &["banned", "isBanned", "banFlag"])
+                        .or_else(|| v.as_bool())
+                        .unwrap_or(false);
+                    let msg = val_str(&v, &["msg", "message", "reason"]);
+                    (banned, msg)
+                }
+                None => (false, None),
+            }
+        } else {
+            (false, None)
+        };
+
+        let my_answer = post_main_opt::<Value>(
+            self.client,
+            "/api/office/everydayOneQuestion/myAnswer",
+            &json!({ "questionId": json_id_value(question_id) }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| {
+            let item = v
+                .get("records")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .unwrap_or(&v);
+            parse_daily_question_peer_answer(item, true)
+        });
+
+        let other_answers = post_main_opt::<Value>(
+            self.client,
+            "/api/office/everydayOneQuestion/otherAnswer",
+            &json!({ "questionId": json_id_value(question_id) }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|v| {
+            let arr = v
+                .get("records")
+                .and_then(Value::as_array)
+                .or_else(|| v.get("list").and_then(Value::as_array))
+                .or_else(|| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            arr.iter()
+                .filter_map(|x| parse_daily_question_peer_answer(x, false))
+                .collect()
+        })
+        .unwrap_or_default();
+
+        Ok(DailyQuestionDetail {
+            question,
+            is_banned,
+            banned_message,
+            my_answer,
+            other_answers,
+        })
+    }
+
+    /// Submits a student's written answer to a course Daily Question
+    /// (`POST /api/office/everydayOneQuestion/answer`).
+    pub async fn daily_question_submit(
+        &self,
+        req: &DailyQuestionSubmitRequest,
+    ) -> QingMeiResult<()> {
+        post_main_unit(
+            self.client,
+            "/api/office/everydayOneQuestion/answer",
+            &json!({
+                "userAnswer": req.user_answer,
+                "questionId": json_id_value(&req.question_id),
+                "productId": req.product_id,
+                "skuId": req.sku_id,
+            }),
+        )
+        .await
+    }
+}
+
+fn parse_daily_question_item(v: &Value) -> Option<DailyQuestionItem> {
+    let id = val_str(v, &["id", "questionId"])?;
+    if id.is_empty() {
+        return None;
+    }
+    let question_time_ms = v.get("questionTime").and_then(|t| {
+        t.as_i64()
+            .or_else(|| t.as_str().and_then(|s| s.parse::<i64>().ok()))
+    });
+    Some(DailyQuestionItem {
+        id,
+        question_time_ms,
+        question_time: val_str(v, &["questionTime", "createTime"]),
+        question_html: val_str(v, &["question", "questionHtml", "content", "title"])
+            .unwrap_or_default(),
+        reference_answer_html: val_str(v, &["answer", "referenceAnswer", "analysis"]),
+        answer_count: val_u64(v, &["answerCount", "count"]).unwrap_or(0) as u32,
+        is_answered: val_bool(v, &["isAnswer", "isAnswered", "answered"]).unwrap_or(false),
+    })
+}
+
+fn parse_daily_question_peer_answer(
+    v: &Value,
+    is_mine: bool,
+) -> Option<DailyQuestionPeerAnswer> {
+    let user_answer = val_str(v, &["userAnswer", "answer", "content"])?;
+    if user_answer.trim().is_empty() {
+        return None;
+    }
+    let answer_time_ms = v.get("questionTime").or_else(|| v.get("createTime")).and_then(|t| {
+        t.as_i64()
+            .or_else(|| t.as_str().and_then(|s| s.parse::<i64>().ok()))
+    });
+    Some(DailyQuestionPeerAnswer {
+        id: val_str(v, &["id"]).unwrap_or_default(),
+        nickname: val_str(v, &["nickname", "userName", "name"])
+            .unwrap_or_else(|| if is_mine { "我".into() } else { "同学".into() }),
+        avatar_url: val_str(v, &["headimgUrl", "headimgurl", "avatarUrl"]),
+        answer_time_ms,
+        answer_time: val_str(v, &["questionTime", "createTime", "answerTime"]),
+        user_answer,
+        is_mine,
+    })
 }
 
 fn parse_course_summary(c: &Value, default_biz: BusinessType, is_open: bool) -> CourseSummary {

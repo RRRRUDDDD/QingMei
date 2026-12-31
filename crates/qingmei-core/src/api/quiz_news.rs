@@ -2,8 +2,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, ExperienceCategoryTab, ExperiencePostDetail, ExperiencePostSummary, HotTagItem,
-    NewsCategory, NewsDetail, NewsSummary, PageResult, QuizCategory, QuizFilterParams, QuizItem,
-    QuizSkuOption, QuizTypeOption,
+    NewsCategory, NewsDetail, NewsSummary, PageResult, QuizBookGroupMode, QuizBookPageResult,
+    QuizBookRecordItem, QuizBookSection, QuizCategory, QuizFilterParams, QuizItem, QuizSkuOption,
+    QuizSubjectOption, QuizTaskStartResult, QuizTaskStatusOption, QuizTypeOption,
 };
 
 use crate::api::{
@@ -139,9 +140,234 @@ impl<'a> QuizNewsApi<'a> {
             .iter()
             .map(|s| QuizSkuOption {
                 sku_id: val_str(s, &["skuId", "id"]).unwrap_or_default(),
+                product_id: val_str(s, &["productId", "courseId"]),
                 name: val_str(s, &["title", "skuName", "name"]).unwrap_or_default(),
             })
             .collect())
+    }
+
+    /// Lists subject filter options for learning effect quizzes
+    /// (`POST /api/simulation/classroom/getSubject`).
+    pub async fn quiz_subjects(
+        &self,
+        business_type: BusinessType,
+    ) -> QingMeiResult<Vec<QuizSubjectOption>> {
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/simulation/classroom/getSubject",
+            &json!({ "businessTypeId": business_type.id() }),
+        )
+        .await?
+        .unwrap_or(Value::Array(Vec::new()));
+
+        let arr = raw
+            .as_array()
+            .or_else(|| raw.get("list").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+
+        Ok(arr
+            .iter()
+            .filter_map(|v| {
+                let id = val_str(v, &["id", "subjectId", "code"])?;
+                let name = val_str(v, &["name", "subjectName", "title"]).unwrap_or_else(|| id.clone());
+                Some(QuizSubjectOption { id, name })
+            })
+            .collect())
+    }
+
+    /// Lists daily check-in status filter labels (`POST /api/simulation/classroom/getTaskStatus`).
+    pub async fn quiz_task_statuses(
+        &self,
+        business_type: BusinessType,
+    ) -> QingMeiResult<Vec<QuizTaskStatusOption>> {
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/simulation/classroom/getTaskStatus",
+            &json!({ "businessTypeId": business_type.id() }),
+        )
+        .await?
+        .unwrap_or(Value::Array(Vec::new()));
+
+        let arr = raw
+            .as_array()
+            .or_else(|| raw.get("list").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+
+        Ok(arr
+            .iter()
+            .filter_map(|v| {
+                let status = val_str(v, &["status", "id", "code"])?;
+                let label = val_str(v, &["statusLabel", "name", "label"]).unwrap_or_else(|| status.clone());
+                Some(QuizTaskStatusOption { status, label })
+            })
+            .collect())
+    }
+
+    /// Starts or makes up a daily check-in task (`POST /api/today/task/taskStart`).
+    pub async fn quiz_task_start(
+        &self,
+        task_date_ms: i64,
+        practice_id: &str,
+        practice_name: &str,
+        sku_id: Option<&str>,
+        task_type: i32,
+    ) -> QingMeiResult<QuizTaskStartResult> {
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/today/task/taskStart",
+            &json!({
+                "taskType": if task_type <= 0 { 1 } else { task_type },
+                "taskDate": task_date_ms,
+                "practiceId": json_id_value(practice_id),
+                "practiceName": practice_name,
+                "skuId": sku_id.unwrap_or(""),
+            }),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        Ok(QuizTaskStartResult {
+            code: val_u64(&raw, &["code"]).map(|v| v as i32).unwrap_or(1),
+            message: val_str(&raw, &["msg", "message", "tips"]),
+            answer_status: val_u64(&raw, &["answerStatus"]).map(|v| v as i32).unwrap_or(0),
+            practice_answer_id: val_str(&raw, &["practiceAnswerId"]),
+            result_practice_answer_id: val_str(&raw, &["resultPracticeAnswerId"]),
+            question_set_id: val_str(&raw, &["questionSetId"]),
+            practice_id: val_str(&raw, &["practiceId"]).or_else(|| Some(practice_id.to_owned())),
+            sku_id: val_str(&raw, &["skuId"]).or_else(|| sku_id.map(str::to_owned)),
+            business_type_id: val_u64(&raw, &["businessTypeId"]).map(|v| v as u32),
+            is_continue: val_bool(&raw, &["isContinue"]).unwrap_or(false),
+        })
+    }
+
+    /// Queries the exclusive classroom quiz Wrong / Collected / Notes / Answer-History books
+    /// (`POST /api/classRoomPracticeExtend/*`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn quiz_book_records(
+        &self,
+        business_type: BusinessType,
+        section: QuizBookSection,
+        group_mode: QuizBookGroupMode,
+        legal_question_type: i32,
+        subject_id: Option<&str>,
+        sku_id: Option<&str>,
+        quiz_type: Option<&str>,
+        wrong_question_history: bool,
+        page_num: u32,
+        page_size: u32,
+    ) -> QingMeiResult<QuizBookPageResult> {
+        let page_num = page_num.max(1);
+        let page_size = if page_size == 0 { 20 } else { page_size };
+        let uid = current_user_id(self.client).unwrap_or_default();
+
+        if section == QuizBookSection::History {
+            let raw: Value = post_main_opt(
+                self.client,
+                "/api/classRoomPracticeExtend/pageClassroomAnswerHistory",
+                &json!({
+                    "pageSize": page_size,
+                    "pageNum": page_num,
+                    "businessTypeId": business_type.id(),
+                    "type": quiz_type.unwrap_or(""),
+                    "wrongQuestionHistory": wrong_question_history,
+                    "userId": uid,
+                    "skuId": sku_id.unwrap_or(""),
+                }),
+            )
+            .await?
+            .unwrap_or(Value::Null);
+
+            let arr = raw
+                .get("records")
+                .and_then(Value::as_array)
+                .or_else(|| raw.get("list").and_then(Value::as_array))
+                .or_else(|| raw.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let records: Vec<QuizBookRecordItem> =
+                arr.iter().map(parse_quiz_book_record).collect();
+            let total = val_u64(&raw, &["total"]).unwrap_or(records.len() as u64);
+            let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
+            return Ok(QuizBookPageResult {
+                records,
+                total,
+                wrong_dedup_total: None,
+                page_num,
+                page_size,
+                has_more,
+            });
+        }
+
+        let mine_type = match section {
+            QuizBookSection::Wrong => "01",
+            QuizBookSection::Collected => "02",
+            QuizBookSection::Notes => "03",
+            QuizBookSection::History => "04",
+        };
+        let path = match group_mode {
+            QuizBookGroupMode::ByTestPaper => "/api/classRoomPracticeExtend/pageRecordByTestPaper",
+            QuizBookGroupMode::ByDate => "/api/classRoomPracticeExtend/pageRecordByDate",
+            QuizBookGroupMode::BySingleQuestion => {
+                "/api/classRoomPracticeExtend/pageRecordBySingleQuestion"
+            }
+        };
+
+        let raw: Value = post_main_opt(
+            self.client,
+            path,
+            &json!({
+                "pageSize": page_size,
+                "pageNum": page_num,
+                "legalQuestionType": if legal_question_type == 1 { 1 } else { 0 },
+                "businessTypeId": business_type.id(),
+                "mineType": mine_type,
+                "userId": uid,
+                "subject": subject_id.unwrap_or(""),
+                "skuId": sku_id.unwrap_or(""),
+            }),
+        )
+        .await?
+        .unwrap_or(Value::Null);
+
+        let wrong_dedup_total = if section == QuizBookSection::Wrong {
+            post_main_opt::<Value>(
+                self.client,
+                "/api/classRoomPracticeExtend/countWrongQuestionTotal",
+                &json!({
+                    "businessTypeId": business_type.id(),
+                    "skuId": sku_id.unwrap_or(""),
+                    "userId": uid,
+                }),
+            )
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| val_u64(&v, &["totalCount", "total", "count"]))
+        } else {
+            None
+        };
+
+        let arr = raw
+            .get("records")
+            .and_then(Value::as_array)
+            .or_else(|| raw.get("list").and_then(Value::as_array))
+            .or_else(|| raw.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let records: Vec<QuizBookRecordItem> = arr.iter().map(parse_quiz_book_record).collect();
+        let total = val_u64(&raw, &["total"]).unwrap_or(records.len() as u64);
+        let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
+
+        Ok(QuizBookPageResult {
+            records,
+            total,
+            wrong_dedup_total,
+            page_num,
+            page_size,
+            has_more,
+        })
     }
 
     /// Lists learning effect quizzes (`simulation/classroom/pcClassroomList` or `getTaskList`),
@@ -218,10 +444,13 @@ impl<'a> QuizNewsApi<'a> {
             .map(|item| QuizItem {
                 id: val_str(item, &["id", "classroomPracticeId", "practiceId", "taskId"])
                     .unwrap_or_default(),
+                product_id: val_str(item, &["productId", "courseId"]),
+                sku_id: val_str(item, &["skuId"]),
                 paper_id: val_str(
                     item,
                     &["paperId", "catalogId", "classroomPracticeId", "practiceId"],
                 ),
+                question_set_id: val_str(item, &["questionSetId"]),
                 practice_answer_id: val_str(item, &["practiceAnswerId", "answerId"]),
                 quiz_type: Some(resolved_type.clone()),
                 category: params.category,
@@ -243,6 +472,13 @@ impl<'a> QuizNewsApi<'a> {
                     ],
                 )
                 .unwrap_or_else(|| "open".to_owned()),
+                task_date_ms: item.get("taskDate").and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                }),
+                task_status: val_u64(item, &["taskStatus"]).map(|v| v as i32),
+                answer_button_status: val_u64(item, &["answerButtonStatus"]).map(|v| v as i32),
+                view_rank_flag: val_bool(item, &["viewRankFlag"]).unwrap_or(false),
                 question_count: val_u64(
                     item,
                     &["questionNum", "questionCount", "totalCount", "count"],
@@ -707,5 +943,61 @@ fn parse_experience_summary(v: &Value) -> ExperiencePostSummary {
         is_liked: val_bool(v, &["clickLike", "isLiked"]).unwrap_or(false),
         cover_url: val_str(v, &["thumbnail", "firstImageUrl", "coverUrl"]),
         published_at: val_str(v, &["createdAt", "publishedAt"]),
+    }
+}
+
+fn parse_quiz_book_record(v: &Value) -> QuizBookRecordItem {
+    let id = val_str(
+        v,
+        &[
+            "id",
+            "practiceAnswerId",
+            "questionId",
+            "classroomPracticeId",
+            "practiceId",
+            "recordId",
+            "date",
+            "answerDate",
+        ],
+    )
+    .unwrap_or_default();
+    let title = val_str(
+        v,
+        &[
+            "classroomPracticeName",
+            "practiceName",
+            "paperName",
+            "title",
+            "questionStem",
+            "stem",
+            "answerDate",
+            "date",
+        ],
+    )
+    .unwrap_or_else(|| id.clone());
+    QuizBookRecordItem {
+        id,
+        title,
+        subtitle: val_str(v, &["typeName", "practiceTypeName", "catalogName", "source"]),
+        date_label: val_str(v, &["answerDate", "date", "createTime", "submitTime"]),
+        question_id: val_str(v, &["questionId", "mainQuestionId"]),
+        paper_id: val_str(
+            v,
+            &["classroomPracticeId", "practiceId", "paperId", "questionSetId"],
+        ),
+        practice_answer_id: val_str(v, &["practiceAnswerId", "answerId", "recordId"]),
+        subject_name: val_str(v, &["subjectName", "subject"]),
+        sku_name: val_str(v, &["skuName", "productName"]),
+        question_count: val_u64(
+            v,
+            &["questionNum", "questionCount", "totalCount", "count", "num"],
+        )
+        .unwrap_or(0) as u32,
+        wrong_count: val_u64(v, &["wrongCount", "errorCount", "faultNum"]).unwrap_or(0) as u32,
+        done_count: val_u64(v, &["treatedCount", "doneCount", "finishCount"]).unwrap_or(0) as u32,
+        score: val_f32(v, &["userScore", "score"]),
+        content_html: val_str(v, &["questionStem", "stem", "content", "questionContent"]),
+        note_text: val_str(v, &["noteValue", "noteContent", "note"]),
+        created_at: val_str(v, &["createTime", "updateTime", "submitTime", "answerDate"]),
     }
 }

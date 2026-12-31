@@ -3,14 +3,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, LawArticle, LawTreeNode, LawVersionInfo, ReciteCardItem, ReciteGraspStats,
-    ReciteGraspStatus, ReciteSubjectGroup, SujiCardItem, SujiCatalogItem,
-    UpdateReciteCardStatusRequest,
+    ReciteGraspStatus, ReciteSubjectGroup, SujiCardItem, SujiCatalogItem, SujiCompletionStats,
+    SujiKeywordSegment, SujiLastPractice, SujiOverview, SujiQuestionSet, SujiSubmitRequest,
+    SujiTestingCentre, UpdateReciteCardStatusRequest,
 };
 
 use crate::api::question_bank::QuestionBankApi;
 use crate::api::{
     current_business_type, current_user_id, is_authenticated, json_id_value, post_main_opt,
-    post_main_unit, val_bool, val_str, val_u64,
+    post_main_unit, val_bool, val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
 use crate::error::{QingMeiError, QingMeiResult};
@@ -635,36 +636,236 @@ impl<'a> LawsReciteApi<'a> {
             .map(|v| SujiCatalogItem {
                 id: val_str(v, &["catalogId", "id"]).unwrap_or_default(),
                 parent_id: val_str(v, &["parentId"]),
+                question_type_id: val_str(v, &["questionTypeId", "id"]),
                 title: val_str(v, &["name", "catalogName", "title"]).unwrap_or_default(),
                 total_count: val_u64(v, &["count", "totalCount"]).unwrap_or(0) as u32,
                 done_count: val_u64(v, &["schedule", "doneCount"]).unwrap_or(0) as u32,
+                accuracy_percent: val_f32(v, &["accuracy", "correctRate"]).unwrap_or(0.0),
+                has_children: val_bool(v, &["subStatus", "hasChildren"]).unwrap_or(true),
                 children: Vec::new(),
             })
             .collect())
     }
 
-    /// Fetches Suji quick-memory items for a catalog node
-    /// (`POST /api/question/bank/shorthandQuestionList`, `kindId=3`).
-    pub async fn suji_cards(&self, catalog_id: &str) -> QingMeiResult<Vec<SujiCardItem>> {
-        let biz = current_business_type(self.client);
-        let qt_id = QuestionBankApi::new(self.client)
-            .question_types(biz, 3, None)
+    /// Fetches the Suji shorthand practice overview dashboard (`kindId=3`):
+    /// stats (`indexShorthandDataStatistics`), personal bank counts (`mineQuestionBank`),
+    /// level-1 chapters, and last practiced chapter (`getAnswerByTypeId`).
+    pub async fn suji_overview(&self, business_type: BusinessType) -> QingMeiResult<SujiOverview> {
+        let stats_raw: Value = post_main_opt(
+            self.client,
+            "/api/question/answer/indexShorthandDataStatistics",
+            &json!({
+                "businessTypeId": business_type.id(),
+                "kindId": 3,
+            }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+
+        let mine_raw: Value = post_main_opt(
+            self.client,
+            "/api/question/answer/mineQuestionBank",
+            &json!({
+                "businessTypeId": business_type.id(),
+                "kindId": 3,
+            }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+
+        // Fetch question types for kindId=3 (`office/question/list/questionType` with V2 fallback).
+        let qt_raw: Value = post_main_opt(
+            self.client,
+            "/api/office/question/list/questionType",
+            &json!({
+                "parentTypeId": 0,
+                "businessType": business_type.id(),
+                "kindId": 3,
+            }),
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+
+        let mut qt_list = qt_raw
+            .as_array()
+            .or_else(|| qt_raw.get("list").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+
+        if qt_list.is_empty() {
+            if let Ok(v2) = self
+                .client
+                .get_main::<Vec<Value>>(
+                    "/api/p3/question/list/questionTypeV2",
+                    &[
+                        ("parentTypeId", "0".to_owned()),
+                        ("businessType", business_type.id().to_string()),
+                        ("kindId", "3".to_owned()),
+                    ],
+                )
+                .await
+            {
+                qt_list = v2;
+            }
+        }
+
+        let root_qt = qt_list.first();
+        let question_type_id = root_qt.and_then(|v| val_str(v, &["id", "questionTypeId"]));
+        let root_catalog_id = root_qt.and_then(|v| val_str(v, &["catalogId", "id"]));
+
+        let mut catalogs = Vec::new();
+        if let (Some(rcid), Some(qtid)) = (root_catalog_id.as_deref(), question_type_id.as_deref())
+        {
+            let level1 = self
+                .fetch_catalog_children(rcid, qtid, business_type, 3)
+                .await;
+            if !level1.is_empty() {
+                for node in &level1 {
+                    catalogs.push(parse_suji_catalog_item(node, Some(qtid)));
+                }
+            }
+        }
+        if catalogs.is_empty() {
+            for node in &qt_list {
+                catalogs.push(parse_suji_catalog_item(node, question_type_id.as_deref()));
+            }
+        }
+
+        let last_practice = if let Some(qtid) = question_type_id.as_deref() {
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/question/answer/getAnswerByTypeId",
+                &json!({
+                    "questionTypeId": json_id_value(qtid),
+                    "businessTypeId": business_type.id(),
+                    "kindId": 3,
+                }),
+            )
             .await
             .ok()
-            .and_then(|types| types.first().map(|t| t.id.clone()));
+            .flatten()
+            .and_then(|v| {
+                let cid = val_str(&v, &["catalogId", "id"])?;
+                let cname = val_str(&v, &["catalogName", "name", "title"]).unwrap_or_default();
+                if cid.is_empty() && cname.is_empty() {
+                    return None;
+                }
+                Some(SujiLastPractice {
+                    catalog_id: cid,
+                    catalog_name: cname,
+                    question_type_id: val_str(&v, &["questionTypeId"])
+                        .or_else(|| Some(qtid.to_owned())),
+                    done_count: val_u64(&v, &["schedule", "doneCount", "treatedCount"])
+                        .unwrap_or(0) as u32,
+                    total_count: val_u64(&v, &["count", "totalCount", "questionCount"])
+                        .unwrap_or(0) as u32,
+                })
+            })
+        } else {
+            None
+        };
+
+        Ok(SujiOverview {
+            sum_answer_num: val_u64(&stats_raw, &["sumAnswerNum", "totalNum", "total"])
+                .unwrap_or(0),
+            today_answer_num: val_u64(&stats_raw, &["todayAnswerNum", "todayNum"]).unwrap_or(0),
+            accuracy_percent: val_f32(&stats_raw, &["accuracy", "correctRate"]).unwrap_or(0.0),
+            fault_num: val_u64(&mine_raw, &["faultNum", "wrongNum", "errorNum"]).unwrap_or(0),
+            collect_num: val_u64(&mine_raw, &["collectNum", "favoriteNum"]).unwrap_or(0),
+            note_num: val_u64(&mine_raw, &["noteNum"]).unwrap_or(0),
+            question_type_id,
+            last_practice,
+            catalogs,
+        })
+    }
+
+    /// Lists level-2 child chapters for a Suji subject catalog (`kindId=3`).
+    pub async fn suji_children(
+        &self,
+        business_type: BusinessType,
+        parent_catalog_id: &str,
+        question_type_id: &str,
+    ) -> QingMeiResult<Vec<SujiCatalogItem>> {
+        let nodes = self
+            .fetch_catalog_children(parent_catalog_id, question_type_id, business_type, 3)
+            .await;
+        Ok(nodes
+            .iter()
+            .map(|n| parse_suji_catalog_item(n, Some(question_type_id)))
+            .collect())
+    }
+
+    /// Fetches a full Suji shorthand question set for a chapter or personal bank slice
+    /// (`shorthandQuestionList` or `mineQuestionList`, plus `lastAnswerPop` check).
+    pub async fn suji_question_list(
+        &self,
+        business_type: BusinessType,
+        catalog_id: &str,
+        question_type_id: Option<&str>,
+        mine_type: Option<&str>,
+    ) -> QingMeiResult<SujiQuestionSet> {
+        let resolved_qt = match question_type_id.filter(|s| !s.trim().is_empty()) {
+            Some(qt) => Some(qt.to_owned()),
+            None => QuestionBankApi::new(self.client)
+                .question_types(business_type, 3, None)
+                .await
+                .ok()
+                .and_then(|types| types.first().map(|t| t.id.clone())),
+        };
+
+        let is_mine = mine_type
+            .map(str::trim)
+            .is_some_and(|m| matches!(m, "01" | "02" | "03"));
+
+        let mut can_restart_pop = false;
+        let mut restart_pop_msg = None;
+        if !is_mine {
+            let mut pop_body = json!({
+                "businessTypeId": business_type.id(),
+                "catalogId": json_id_value(catalog_id),
+                "kindId": 3,
+            });
+            if let Some(ref qt) = resolved_qt {
+                pop_body["questionTypeId"] = json_id_value(qt);
+            }
+            if let Ok(Some(pop)) =
+                post_main_opt::<Value>(self.client, "/api/question/v2/lastAnswerPop", &pop_body)
+                    .await
+            {
+                can_restart_pop = val_bool(&pop, &["canPop"]).unwrap_or(false);
+                restart_pop_msg = val_str(&pop, &["popMsg", "msg"]);
+            }
+        }
+
+        let path = if is_mine {
+            "/api/question/bank/mineQuestionList"
+        } else {
+            "/api/question/bank/shorthandQuestionList"
+        };
 
         let mut body = json!({
             "catalogId": json_id_value(catalog_id),
-            "businessTypeId": biz.id(),
+            "businessTypeId": business_type.id(),
             "kindId": 3,
         });
-        if let Some(ref qt) = qt_id {
+        if let Some(ref qt) = resolved_qt {
             body["questionTypeId"] = json_id_value(qt);
         }
-        let raw: Value = self
-            .client
-            .post_main("/api/question/bank/shorthandQuestionList", &body)
-            .await?;
+        if let Some(mt) = mine_type.filter(|s| !s.trim().is_empty()) {
+            body["mineType"] = json!(mt);
+        }
+
+        let raw: Value = self.client.post_main(path, &body).await?;
+        let session_id = val_str(&raw, &["id", "answerId"]).unwrap_or_default();
+        let answer_type = val_str(&raw, &["answerType"]).unwrap_or_else(|| "1".to_owned());
+        let catalog_name = val_str(&raw, &["catalogName", "name"]).unwrap_or_default();
+        let full_mark = val_f32(&raw, &["fullMark"]).unwrap_or(100.0);
 
         let arr = raw
             .get("questions")
@@ -673,30 +874,168 @@ impl<'a> LawsReciteApi<'a> {
             .cloned()
             .unwrap_or_default();
 
-        Ok(arr
+        let cards: Vec<SujiCardItem> = arr
             .iter()
             .map(|item| {
-                let keywords = item
-                    .get("keywords")
-                    .and_then(Value::as_array)
-                    .map(|k| {
-                        k.iter()
-                            .filter_map(|x| x.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                SujiCardItem {
-                    id: val_str(item, &["id", "questionId"]).unwrap_or_default(),
-                    catalog_id: catalog_id.to_owned(),
-                    prompt_html: val_str(item, &["question", "promptHtml", "stem"])
-                        .unwrap_or_default(),
-                    answer_html: val_str(item, &["answer", "analysis", "answerHtml"])
-                        .unwrap_or_default(),
-                    keywords,
-                    is_grasped: val_bool(item, &["isGrasped", "graspType"]).unwrap_or(false),
-                }
+                parse_suji_card_item(
+                    item,
+                    catalog_id,
+                    &catalog_name,
+                    &session_id,
+                    &answer_type,
+                    resolved_qt.as_deref(),
+                    full_mark,
+                )
             })
+            .collect();
+
+        Ok(SujiQuestionSet {
+            session_id,
+            answer_type,
+            catalog_id: catalog_id.to_owned(),
+            catalog_name,
+            full_mark,
+            can_restart_pop,
+            restart_pop_msg,
+            cards,
+        })
+    }
+
+    /// Submits Suji shorthand practice answers (`POST /api/question/answer/record/answer`)
+    /// and fetches chapter completion stats (`POST /api/question/answer/catalogImpAnswerStatistics`).
+    pub async fn suji_submit_answer(
+        &self,
+        req: &SujiSubmitRequest,
+    ) -> QingMeiResult<SujiCompletionStats> {
+        let questions_json: Vec<Value> = req
+            .answers
+            .iter()
+            .map(|a| {
+                json!({
+                    "id": json_id_value(&a.question_id),
+                    "kind": if a.kind == 0 { 3 } else { a.kind },
+                    "userAnswer": a.user_answer,
+                    "elapsedTime": a.elapsed_time,
+                })
+            })
+            .collect();
+
+        let submit_body = json!({
+            "id": json_id_value(&req.session_id),
+            "catalogId": json_id_value(&req.catalog_id),
+            "answerStatus": 1,
+            "answerType": req.answer_type,
+            "fullMark": req.full_mark,
+            "questions": questions_json,
+        });
+        post_main_unit(self.client, "/api/question/answer/record/answer", &submit_body).await?;
+
+        let mut stats_body = json!({
+            "businessTypeId": req.business_type.id(),
+            "catalogId": json_id_value(&req.catalog_id),
+            "kindId": 3,
+        });
+        if let Some(ref qt) = req.question_type_id.as_deref().filter(|s| !s.is_empty()) {
+            stats_body["questionTypeId"] = json_id_value(qt);
+        }
+
+        let stats_raw: Value = post_main_opt(
+            self.client,
+            "/api/question/answer/catalogImpAnswerStatistics",
+            &stats_body,
+        )
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+
+        Ok(SujiCompletionStats {
+            is_complete: val_bool(&stats_raw, &["isComplete", "complete"]).unwrap_or(true),
+            parent_name: val_str(&stats_raw, &["parentName"]),
+            catalog_name: val_str(&stats_raw, &["catalogName"]),
+            sum_answer_num: val_u64(&stats_raw, &["sumAnswerNum", "totalCount"])
+                .unwrap_or(req.answers.len() as u64) as u32,
+            accuracy_percent: val_f32(&stats_raw, &["accuracy", "correctRate"]).unwrap_or(0.0),
+            elapsed_time: val_u64(&stats_raw, &["elapsedTime"]).unwrap_or(0) as u32,
+        })
+    }
+
+    /// Clears a Suji chapter's last answer session to restart from scratch
+    /// (`POST /api/question/v2/lastAnswerPopClear`, `kindId=3`).
+    pub async fn suji_restart_catalog(
+        &self,
+        business_type: BusinessType,
+        catalog_id: &str,
+        question_type_id: &str,
+    ) -> QingMeiResult<()> {
+        let uid = crate::api::current_user_id(self.client).unwrap_or_default();
+        post_main_unit(
+            self.client,
+            "/api/question/v2/lastAnswerPopClear",
+            &json!({
+                "businessTypeId": business_type.id(),
+                "catalogId": json_id_value(catalog_id),
+                "questionTypeId": json_id_value(question_type_id),
+                "kindId": 3,
+                "userId": uid,
+            }),
+        )
+        .await
+    }
+
+    /// Lists Suji personal-bank (wrong `"01"` / collect `"02"` / note `"03"`) catalog nodes
+    /// (`POST /api/question/list/selectCatalogByUserId`, `kindId=3`).
+    pub async fn suji_mine_catalog(
+        &self,
+        business_type: BusinessType,
+        mine_type: &str,
+        question_type_id: Option<&str>,
+        parent_catalog_id: Option<&str>,
+    ) -> QingMeiResult<Vec<SujiCatalogItem>> {
+        let resolved_qt = match question_type_id.filter(|s| !s.trim().is_empty()) {
+            Some(qt) => Some(qt.to_owned()),
+            None => QuestionBankApi::new(self.client)
+                .question_types(business_type, 3, None)
+                .await
+                .ok()
+                .and_then(|types| types.first().map(|t| t.id.clone())),
+        };
+        let mut body = json!({
+            "mineType": mine_type,
+            "businessTypeId": business_type.id(),
+            "catId": parent_catalog_id.unwrap_or("0"),
+            "kindId": 3,
+        });
+        if let Some(ref qt) = resolved_qt {
+            body["questionTypeId"] = json_id_value(qt);
+        }
+        let raw: Value = post_main_opt(
+            self.client,
+            "/api/question/list/selectCatalogByUserId",
+            &body,
+        )
+        .await?
+        .unwrap_or(Value::Array(Vec::new()));
+
+        let arr = raw
+            .as_array()
+            .or_else(|| raw.get("list").and_then(Value::as_array))
+            .or_else(|| raw.get("records").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+
+        Ok(arr
+            .iter()
+            .map(|n| parse_suji_catalog_item(n, resolved_qt.as_deref()))
             .collect())
+    }
+
+    /// Fetches Suji quick-memory items for a catalog node
+    /// (`POST /api/question/bank/shorthandQuestionList`, `kindId=3`).
+    pub async fn suji_cards(&self, catalog_id: &str) -> QingMeiResult<Vec<SujiCardItem>> {
+        let biz = current_business_type(self.client);
+        let set = self.suji_question_list(biz, catalog_id, None, None).await?;
+        Ok(set.cards)
     }
 }
 
@@ -959,4 +1298,156 @@ fn detect_article_header(line: &str) -> Option<String> {
         return None;
     }
     Some(format!("第{}", &after_di[..byte_len]))
+}
+
+fn parse_suji_catalog_item(v: &Value, default_qt: Option<&str>) -> SujiCatalogItem {
+    let qt = val_str(v, &["questionTypeId"]).or_else(|| default_qt.map(str::to_owned));
+    let children = v
+        .get("subList")
+        .or_else(|| v.get("children"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|c| parse_suji_catalog_item(c, qt.as_deref()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let has_children = val_bool(v, &["subStatus", "hasChildren"]).unwrap_or(!children.is_empty());
+    SujiCatalogItem {
+        id: val_str(v, &["catalogId", "id"]).unwrap_or_default(),
+        parent_id: val_str(v, &["parentId"]),
+        question_type_id: qt,
+        title: val_str(v, &["content", "catalogName", "name", "title"]).unwrap_or_default(),
+        total_count: val_u64(v, &["count", "totalCount", "questionCount", "num"]).unwrap_or(0)
+            as u32,
+        done_count: val_u64(v, &["schedule", "doneCount", "treatedCount", "finishCount"])
+            .unwrap_or(0) as u32,
+        accuracy_percent: val_f32(v, &["accuracy", "correctRate"]).unwrap_or(0.0),
+        has_children,
+        children,
+    }
+}
+
+fn parse_suji_segments(arr: Option<&Value>) -> Vec<SujiKeywordSegment> {
+    arr.and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|seg| {
+                    let text = val_str(seg, &["text", "content"])?;
+                    let is_keyword = val_bool(seg, &["isKeyWord", "isKeyword"]).unwrap_or(false);
+                    Some(SujiKeywordSegment { text, is_keyword })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_suji_card_item(
+    item: &Value,
+    catalog_id: &str,
+    catalog_name: &str,
+    session_id: &str,
+    answer_type: &str,
+    question_type_id: Option<&str>,
+    full_mark: f32,
+) -> SujiCardItem {
+    let sh = item.get("shortHand");
+    let question_segments = parse_suji_segments(sh.and_then(|s| s.get("question")));
+    let right_answer_segments = parse_suji_segments(sh.and_then(|s| s.get("rightAnswer")));
+
+    let mut keywords: Vec<String> = item
+        .get("keywords")
+        .and_then(Value::as_array)
+        .map(|k| {
+            k.iter()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if keywords.is_empty() {
+        for seg in question_segments.iter().chain(right_answer_segments.iter()) {
+            if seg.is_keyword && !seg.text.trim().is_empty() {
+                keywords.push(seg.text.clone());
+            }
+        }
+    }
+
+    let prompt_html = val_str(item, &["question", "promptHtml", "stem"]).unwrap_or_else(|| {
+        question_segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<String>()
+    });
+    let answer_html = val_str(item, &["analysis", "answerHtml", "rightAnswerText"])
+        .unwrap_or_else(|| {
+            right_answer_segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>()
+        });
+    let correct_code = val_str(item, &["answer", "correctCode"]).unwrap_or_else(|| "02".to_owned());
+
+    let testing_centres = item
+        .get("testingCentres")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|tc| {
+                    let name = val_str(tc, &["testingCentre", "name", "title"])?;
+                    Some(SujiTestingCentre {
+                        name,
+                        path: val_str(tc, &["path"]),
+                        frequency: val_u64(tc, &["frequency", "count"]).map(|v| v as u32),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let user_answer_count = item
+        .get("userAnswerData")
+        .and_then(|u| val_u64(u, &["sumAnswerNum", "count"]))
+        .unwrap_or(0) as u32;
+    let global_accuracy_percent = item
+        .get("globalAnswerData")
+        .and_then(|g| val_f32(g, &["accuracy", "correctRate"]))
+        .unwrap_or(0.0);
+    let global_answer_count = item
+        .get("globalAnswerData")
+        .and_then(|g| val_u64(g, &["sumAnswerNum", "count"]))
+        .unwrap_or(0);
+
+    SujiCardItem {
+        id: val_str(item, &["id", "questionId"]).unwrap_or_default(),
+        catalog_id: catalog_id.to_owned(),
+        catalog_name: if catalog_name.is_empty() {
+            val_str(item, &["catalogName"])
+        } else {
+            Some(catalog_name.to_owned())
+        },
+        answer_session_id: if session_id.is_empty() {
+            None
+        } else {
+            Some(session_id.to_owned())
+        },
+        answer_type: Some(answer_type.to_owned()),
+        kind: val_u64(item, &["kind"]).map(|v| v as i32),
+        question_type_id: question_type_id.map(str::to_owned),
+        full_mark: Some(full_mark),
+        testing_centre_one: val_str(item, &["testingCentreOne"]),
+        testing_centre_two: val_str(item, &["testingCentreTwo"]),
+        prompt_html,
+        answer_html,
+        question_segments,
+        right_answer_segments,
+        correct_code,
+        keywords,
+        user_answer_count,
+        global_accuracy_percent,
+        global_answer_count,
+        testing_centres,
+        is_collected: val_bool(item, &["collectStatus", "isCollected"]).unwrap_or(false),
+        note_value: val_str(item, &["noteValue", "noteContent"]),
+        is_grasped: val_bool(item, &["isGrasped", "graspType"]).unwrap_or(false),
+    }
 }
