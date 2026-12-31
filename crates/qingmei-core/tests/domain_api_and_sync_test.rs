@@ -2974,3 +2974,783 @@ async fn module1_data_report_overview_chapters_and_drilldown_fakao_and_fashuo() 
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn module2_law_tree_articles_and_recite_subjects_with_week_trend() {
+    let handler: MockHandler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        "/api/laws/listV2" => ok_json(json!([
+            {
+                "id": "cat-civil",
+                "type": 0,
+                "title": "民商法",
+                "parentId": "0",
+                "children": [
+                    {
+                        "id": "law-civil-code",
+                        "type": 1,
+                        "title": "中华人民共和国民法典",
+                        "parentId": "cat-civil",
+                        "children": [
+                            {
+                                "id": "ch-general",
+                                "type": 2,
+                                "title": "第一编 总则",
+                                "parentId": "law-civil-code",
+                                "children": []
+                            }
+                        ]
+                    }
+                ]
+            }
+        ])),
+        "/api/laws/infoV2" => ok_json(json!([
+            {
+                "id": "sec-1",
+                "parentId": "law-civil-code",
+                "position": 1,
+                "title": "第一编 总则",
+                "content": "第一条 为了保护民事主体的合法权益，调整民事关系。\n第二条 民法调整平等主体的自然人、法人和非法人组织之间的人身关系和财产关系。"
+            }
+        ])),
+        "/api/student/grasp/selectIndexGraspStatistics" => ok_json(json!({
+            "reciteNum": 120,
+            "notGraspNum": 30,
+            "graspNum": 18
+        })),
+        "/api/office/student/grasp/emphasisGraspStatistics" => ok_json(json!({
+            "graspNum": 90,
+            "notGraspNum": 30,
+            "emphasisNum": 22
+        })),
+        "/api/office/student/grasp/weekGraspStatistics" => ok_json(json!([
+            { "graspNum": 2 },
+            { "graspNum": 4 },
+            { "graspNum": 1 },
+            { "graspNum": 6 },
+            { "graspNum": 3 },
+            { "graspNum": 0 },
+            { "graspNum": 2 }
+        ])),
+        "/api/p3/question/list/questionTypeV2" => ok_json(json!([
+            { "id": "qt-recite-root", "catalogId": "cat-recite-root", "name": "985背诵卡片" }
+        ])),
+        "/api/office/question/list/selectCatalogByParentIdUserV2" => ok_json(json!([
+            { "id": "subj-xingfa", "content": "刑法学", "questionTypeId": "qt-recite-root", "count": 80, "graspNum": 45 },
+            { "id": "subj-minfa", "content": "民法学", "questionTypeId": "qt-recite-root", "count": 95, "graspNum": 60 }
+        ])),
+        other => panic!("unexpected module2 path: {other}"),
+    });
+
+    let (base_url, _recorded, handle) = spawn_mock_server(handler).await;
+    let client =
+        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+
+    // 1. Hierarchical law tree preserves node_type (0=category, 1=law, 2=chapter)
+    let tree = client.laws_recite().fetch_law_tree().await.unwrap();
+    assert_eq!(tree.len(), 1);
+    assert_eq!(tree[0].node_type, 0);
+    assert_eq!(tree[0].children[0].node_type, 1);
+    assert_eq!(tree[0].children[0].children[0].node_type, 2);
+
+    // 2. Local SQLite storage supports law tree cache + law/chapter article listing + fallback tree
+    let db = QingMeiDatabase::open_in_memory().unwrap();
+    let (_, articles) = client.laws_recite().fetch_laws_bundle().await.unwrap();
+    assert_eq!(articles.len(), 2);
+    db.replace_statutes("2026.2", &articles).unwrap();
+    db.cache_law_tree(&tree).unwrap();
+    let cached_tree = db.get_cached_law_tree().unwrap().unwrap();
+    assert_eq!(cached_tree[0].title, "民商法");
+    let listed = db
+        .list_statutes_by_law("law-civil-code", Some("第一编 总则"), 0, 50)
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].article_no, "第一条");
+    let fallback_tree = db.build_fallback_law_tree().unwrap();
+    assert_eq!(fallback_tree[0].id, "law-civil-code");
+
+    // 3. Recite stats include 7-day week trend & recite_subjects expands level-1 subjects
+    let stats = client.laws_recite().recite_stats().await.unwrap();
+    assert_eq!(stats.week_trend, vec![2, 4, 1, 6, 3, 0, 2]);
+    let subjects = client
+        .laws_recite()
+        .recite_subjects_for(BusinessType::Fashuo)
+        .await
+        .unwrap();
+    assert_eq!(subjects.len(), 2);
+    assert_eq!(subjects[0].subject_name, "刑法学");
+    assert_eq!(subjects[1].grasped_count, 60);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn module3_qa_full_interactions_detail_followup_modify_collect_review_close() {
+    use qingmei_shared::{
+        QaModifyRequest, QaReviewDimensionScore, QaReviewSubmitRequest, QaThankCloseRequest,
+    };
+
+    let handler: MockHandler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        "/api/office/professionalQa/qaAskAnAnswerListByProductId" => ok_json(json!({
+            "productId": "prod-55",
+            "skuId": "sku-55",
+            "productName": "2026刑法精讲",
+            "categoryId": 2,
+            "btnStyle": 3,
+            "showButton": true,
+            "showAuditButton": true,
+            "banStatus": false,
+            "total": 1,
+            "parentAsk": {
+                "id": "9001",
+                "priId": "90010",
+                "qaText": "请问防卫过当的罪过形式有哪些？",
+                "nickName": "测试考生",
+                "collectFlag": false,
+                "closed": false,
+                "markFlag": true
+            },
+            "professionalQaList": [
+                {
+                    "id": "9101",
+                    "parentId": "9001",
+                    "nickName": "张老师",
+                    "roleCode": 3,
+                    "teacherId": "t-88",
+                    "showComment": 0,
+                    "qaText": "一般为过失，少数情形也可能构成间接故意。",
+                    "qaAt": "2026-12-30 12:00:00"
+                }
+            ]
+        })),
+        "/api/app/professionalQa/updateReadFlag" => ok_json(json!({})),
+        "/api/app/professionalQa/qaThankMsgList" => ok_json(json!({
+            "qaThankMsgList": ["非常清晰，谢谢老师！", "已解决我的疑惑"]
+        })),
+        "/api/office/professionalQa/qaReplenishAsk" => ok_json(json!({})),
+        "/api/app/professionalQa/qaUnansweredCheck" => ok_json(json!({
+            "qaClosed": false,
+            "hasUnanswered": true,
+            "latestUnansweredId": "9001"
+        })),
+        "/api/app/professionalQa/qaDetailByQaId" => ok_json(json!({
+            "id": "9001",
+            "qaText": "原始未回复提问文本",
+            "actionFlag": 0,
+            "iconList": []
+        })),
+        "/api/app/professionalQa/qaStudentModify" => ok_json(json!({})),
+        "/api/app/professionalQa/qaCollect" => ok_json(json!({})),
+        "/api/app/professionalQa/getReviewConfig" => ok_json(json!({
+            "id": "cfg-1",
+            "reviewDescription": "请为老师的解答打分",
+            "reviewDimensions": ["专业度", "响应速度"]
+        })),
+        "/api/app/professionalQa/saveQaData" => ok_json(json!(true)),
+        "/api/app/professionalQa/qaThankAndClose" => ok_json(json!({})),
+        other => panic!("unexpected module3 path: {other}"),
+    });
+
+    let (base_url, recorded, handle) = spawn_mock_server(handler).await;
+    let client =
+        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+
+    let detail = client
+        .study_center()
+        .qa_thread_detail("9001", Some("prod-55"), Some("sku-55"), 1, 20)
+        .await
+        .unwrap();
+    assert_eq!(detail.parent.id, "9001");
+    assert!(detail.parent.is_featured);
+    assert_eq!(detail.btn_style, 3);
+    assert_eq!(detail.replies.len(), 1);
+    assert_eq!(detail.replies[0].role_code, 3);
+    assert_eq!(detail.replies[0].show_comment, 0);
+    assert_eq!(detail.thank_messages.len(), 2);
+
+    // Follow-up
+    client
+        .study_center()
+        .qa_replenish_ask(
+            &QaAnswerRequest {
+                qa_id: "9001".into(),
+                content: "如果属于特殊防卫呢？".into(),
+            },
+            Some("sku-55"),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // Unanswered check + edit original question
+    let chk = client
+        .study_center()
+        .qa_unanswered_check("9001")
+        .await
+        .unwrap();
+    assert!(chk.has_unanswered);
+    assert_eq!(chk.latest_unanswered_text.as_deref(), Some("原始未回复提问文本"));
+
+    client
+        .study_center()
+        .qa_modify(&QaModifyRequest {
+            qa_id: "9001".into(),
+            product_id: Some("prod-55".into()),
+            content: "修改后的完整问题".into(),
+            icon_list: vec![],
+        })
+        .await
+        .unwrap();
+
+    // Toggle collect
+    client
+        .study_center()
+        .qa_toggle_collect("90010", true)
+        .await
+        .unwrap();
+
+    // Teacher review config & submit
+    let cfg = client.study_center().qa_review_config().await.unwrap();
+    assert_eq!(cfg.config_id, "cfg-1");
+    assert_eq!(cfg.dimensions.len(), 2);
+    client
+        .study_center()
+        .qa_submit_review(&QaReviewSubmitRequest {
+            answer_id: "9101".into(),
+            parent_id: "9001".into(),
+            config_id: cfg.config_id,
+            teacher_id: Some("t-88".into()),
+            product_id: Some("prod-55".into()),
+            business_type: BusinessType::Fakao,
+            desc: "讲解非常透彻".into(),
+            dimensions: vec![
+                QaReviewDimensionScore {
+                    key: "专业度".into(),
+                    value: 5,
+                },
+                QaReviewDimensionScore {
+                    key: "响应速度".into(),
+                    value: 5,
+                },
+            ],
+        })
+        .await
+        .unwrap();
+
+    // Thank and close
+    client
+        .study_center()
+        .qa_thank_close(&QaThankCloseRequest {
+            qa_id: "9001".into(),
+            thank_texts: vec!["非常清晰，谢谢老师！".into()],
+        })
+        .await
+        .unwrap();
+
+    let log = recorded.lock().unwrap();
+    let collect_body: Value = serde_json::from_str(
+        &log.iter()
+            .find(|r| r.path == "/api/app/professionalQa/qaCollect")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(collect_body["collectStatus"], 1);
+    assert_eq!(collect_body["qaId"], 90010);
+
+    let review_body: Value = serde_json::from_str(
+        &log.iter()
+            .find(|r| r.path == "/api/app/professionalQa/saveQaData")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(review_body["reviewDimensions"][0]["value"], 5);
+    assert_eq!(review_body["teacherId"], "t-88");
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn module4_quiz_subjects_calendar_task_start_and_four_books() {
+    use qingmei_shared::{QuizBookGroupMode, QuizBookSection};
+
+    let handler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        "/api/classroom/listUserSkuFromClassroom" => ok_json(json!([
+            { "skuId": "sku-900", "productId": "prod-900", "title": "2026客观题全程班" }
+        ])),
+        "/api/simulation/classroom/getSubject" => ok_json(json!([
+            { "id": "sub-1", "name": "刑法" },
+            { "id": "sub-2", "name": "民法" }
+        ])),
+        "/api/simulation/classroom/getTaskStatus" => ok_json(json!([
+            { "status": "2", "statusLabel": "未打卡" },
+            { "status": "3", "statusLabel": "已打卡" }
+        ])),
+        "/api/today/task/taskCalendar" => ok_json(json!({
+            "yearMonthLabel": "2026-12",
+            "calendarDataList": [
+                {
+                    "taskDate": 1796054400000i64,
+                    "dayNum": 1,
+                    "nowPeriodFlag": true,
+                    "taskStatus": 3
+                },
+                {
+                    "taskDate": 1796140800000i64,
+                    "dayNum": 2,
+                    "nowPeriodFlag": true,
+                    "taskStatus": 2
+                },
+                {
+                    "taskDate": 1796227200000i64,
+                    "dayNum": 3,
+                    "nowPeriodFlag": true,
+                    "taskStatus": 4
+                }
+            ]
+        })),
+        "/api/today/task/taskStart" => ok_json(json!({
+            "code": 1,
+            "answerStatus": 1,
+            "practiceAnswerId": "pa-777",
+            "questionSetId": "qs-777",
+            "practiceId": "p-777",
+            "skuId": "sku-900",
+            "businessTypeId": 104,
+            "isContinue": true
+        })),
+        "/api/classRoomPracticeExtend/pageRecordByTestPaper" => ok_json(json!({
+            "total": 1,
+            "records": [{
+                "id": "rec-1",
+                "classroomPracticeId": "cp-1",
+                "classroomPracticeName": "刑法总则随堂测",
+                "subjectName": "刑法",
+                "wrongCount": 3,
+                "questionNum": 20
+            }]
+        })),
+        "/api/classRoomPracticeExtend/countWrongQuestionTotal" => ok_json(json!({
+            "totalCount": 14
+        })),
+        "/api/classRoomPracticeExtend/pageRecordByDate" => ok_json(json!({
+            "total": 1,
+            "records": [{
+                "id": "date-1",
+                "answerDate": "2026-12-30",
+                "count": 5
+            }]
+        })),
+        "/api/classRoomPracticeExtend/pageRecordBySingleQuestion" => ok_json(json!({
+            "total": 1,
+            "records": [{
+                "id": "sq-1",
+                "questionId": "q-501",
+                "questionStem": "关于正当防卫下列说法正确的是",
+                "noteValue": "注意特殊防卫条件"
+            }]
+        })),
+        "/api/classRoomPracticeExtend/pageClassroomAnswerHistory" => ok_json(json!({
+            "total": 1,
+            "records": [{
+                "practiceAnswerId": "hist-1",
+                "classroomPracticeId": "cp-1",
+                "classroomPracticeName": "民法物权分科测",
+                "userScore": 86.5,
+                "questionNum": 50,
+                "treatedCount": 50
+            }]
+        })),
+        other => panic!("unexpected module4 path: {other}"),
+    });
+
+    let (base_url, recorded, handle) = spawn_mock_server(handler).await;
+    let client =
+        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+
+    let skus = client
+        .quiz_news()
+        .quiz_skus_for_type(BusinessType::Fakao, "daily")
+        .await
+        .unwrap();
+    assert_eq!(skus.len(), 1);
+    assert_eq!(skus[0].product_id.as_deref(), Some("prod-900"));
+
+    let subjects = client
+        .quiz_news()
+        .quiz_subjects(BusinessType::Fakao)
+        .await
+        .unwrap();
+    assert_eq!(subjects.len(), 2);
+    assert_eq!(subjects[0].name, "刑法");
+
+    let statuses = client
+        .quiz_news()
+        .quiz_task_statuses(BusinessType::Fakao)
+        .await
+        .unwrap();
+    assert_eq!(statuses.len(), 2);
+    assert_eq!(statuses[1].label, "已打卡");
+
+    let cal = client
+        .study_center()
+        .task_calendar_for_course(Some("prod-900"), Some("sku-900"), "2026-12", 2)
+        .await
+        .unwrap();
+    assert_eq!(cal.len(), 3);
+    assert_eq!(cal[0].day_num, 1);
+    assert_eq!(cal[0].task_status, 3);
+    assert_eq!(cal[1].task_status, 2);
+    assert_eq!(cal[2].task_status, 4);
+
+    let start = client
+        .quiz_news()
+        .quiz_task_start(1796140800000, "p-777", "每日一练", Some("sku-900"), 1)
+        .await
+        .unwrap();
+    assert_eq!(start.code, 1);
+    assert!(start.is_continue);
+    assert_eq!(start.practice_answer_id.as_deref(), Some("pa-777"));
+
+    let wrong = client
+        .quiz_news()
+        .quiz_book_records(
+            BusinessType::Fakao,
+            QuizBookSection::Wrong,
+            QuizBookGroupMode::ByTestPaper,
+            0,
+            Some("sub-1"),
+            Some("sku-900"),
+            None,
+            false,
+            1,
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong.wrong_dedup_total, Some(14));
+    assert_eq!(wrong.records[0].wrong_count, 3);
+
+    let col_by_date = client
+        .quiz_news()
+        .quiz_book_records(
+            BusinessType::Fakao,
+            QuizBookSection::Collected,
+            QuizBookGroupMode::ByDate,
+            0,
+            None,
+            Some("sku-900"),
+            None,
+            false,
+            1,
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(col_by_date.records[0].date_label.as_deref(), Some("2026-12-30"));
+
+    let notes_single = client
+        .quiz_news()
+        .quiz_book_records(
+            BusinessType::Fakao,
+            QuizBookSection::Notes,
+            QuizBookGroupMode::BySingleQuestion,
+            1,
+            None,
+            Some("sku-900"),
+            None,
+            false,
+            1,
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        notes_single.records[0].note_text.as_deref(),
+        Some("注意特殊防卫条件")
+    );
+
+    let hist = client
+        .quiz_news()
+        .quiz_book_records(
+            BusinessType::Fakao,
+            QuizBookSection::History,
+            QuizBookGroupMode::ByTestPaper,
+            0,
+            None,
+            Some("sku-900"),
+            Some("topic"),
+            true,
+            1,
+            20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(hist.records[0].score, Some(86.5));
+
+    let log = recorded.lock().unwrap();
+    let hist_body: Value = serde_json::from_str(
+        &log.iter()
+            .find(|r| r.path == "/api/classRoomPracticeExtend/pageClassroomAnswerHistory")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(hist_body["wrongQuestionHistory"], true);
+    assert_eq!(hist_body["type"], "topic");
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn module5_suji_practice_system_and_course_daily_question() {
+    use qingmei_shared::{
+        DailyQuestionSubmitRequest, SujiSubmitAnswerItem, SujiSubmitRequest,
+    };
+
+    let handler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
+        "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
+        // --- Module 5A: Suji (kindId=3) ---
+        "/api/question/answer/indexShorthandDataStatistics" => ok_json(json!({
+            "sumAnswerNum": 360,
+            "todayAnswerNum": 25,
+            "accuracy": 88.5
+        })),
+        "/api/question/answer/mineQuestionBank" => ok_json(json!({
+            "faultNum": 18,
+            "collectNum": 12,
+            "noteNum": 5
+        })),
+        "/api/office/question/list/questionType" => ok_json(json!([
+            { "id": "301", "catalogId": "3000", "name": "法考速记", "subStatus": true }
+        ])),
+        "/api/question/list/selectCatalogByParentIdUserV2"
+        | "/api/office/question/list/selectCatalogByParentIdV2" => {
+            if req.body.contains("3000") {
+                ok_json(json!([
+                    { "id": "3100", "content": "刑法速记", "count": 120, "schedule": 40, "subStatus": true }
+                ]))
+            } else {
+                ok_json(json!([
+                    { "id": "3101", "content": "犯罪论速记", "count": 30, "schedule": 10, "subStatus": false }
+                ]))
+            }
+        }
+        "/api/office/question/answer/getAnswerByTypeId" => ok_json(json!({
+            "catalogId": "3101",
+            "catalogName": "犯罪论速记",
+            "questionTypeId": "301",
+            "schedule": 10,
+            "count": 30
+        })),
+        "/api/question/v2/lastAnswerPop" => ok_json(json!({
+            "canPop": true,
+            "popMsg": "上次已刷完本节，是否重新开始？"
+        })),
+        "/api/question/bank/shorthandQuestionList" => ok_json(json!({
+            "id": "sess-999",
+            "answerType": "1",
+            "catalogId": "3101",
+            "catalogName": "犯罪论速记",
+            "fullMark": 100.0,
+            "questions": [{
+                "id": "sq-101",
+                "kind": 3,
+                "answer": "02",
+                "testingCentreOne": "刑法总则",
+                "testingCentreTwo": "正当防卫",
+                "shortHand": {
+                    "question": [
+                        { "text": "对正在进行行凶等严重危及人身安全的暴力犯罪，", "isKeyWord": false },
+                        { "text": "不存在防卫过当", "isKeyWord": true }
+                    ],
+                    "rightAnswer": [
+                        { "text": "属于", "isKeyWord": false },
+                        { "text": "特殊防卫", "isKeyWord": true }
+                    ]
+                },
+                "userAnswerData": { "sumAnswerNum": 2 },
+                "globalAnswerData": { "accuracy": 91.5, "sumAnswerNum": 4200 },
+                "testingCentres": [{ "testingCentre": "特殊防卫", "path": "刑法>总则>正当防卫", "frequency": 5 }],
+                "collectStatus": true,
+                "noteValue": "重点记忆"
+            }]
+        })),
+        "/api/question/answer/record/answer" => ok_json(json!({})),
+        "/api/question/answer/catalogImpAnswerStatistics" => ok_json(json!({
+            "isComplete": true,
+            "parentName": "刑法速记",
+            "catalogName": "犯罪论速记",
+            "sumAnswerNum": 30,
+            "accuracy": 93.3,
+            "elapsedTime": 180
+        })),
+        "/api/question/v2/lastAnswerPopClear" => ok_json(json!({})),
+        "/api/question/list/selectCatalogByUserId" => ok_json(json!([
+            { "id": "3101", "content": "犯罪论错题", "count": 5 }
+        ])),
+        // --- Module 5B: Course Companion Daily Question ---
+        "/api/office/emall/product/selectTitleThumbSkuNameByProductIdAndSkuId" => ok_json(json!({
+            "productName": "2026客观题尊享班",
+            "skuName": "全科精讲",
+            "detailPage": "https://cdn.example.com/c.png"
+        })),
+        "/api/office/everydayOneQuestion/todayQuestion" => ok_json(json!({
+            "id": "dq-today",
+            "questionTime": 1798646400000i64,
+            "question": "<p>简述善意取得的构成要件。</p>",
+            "answerCount": 42,
+            "isAnswer": false
+        })),
+        "/api/office/everydayOneQuestion/getPastQuestions" => ok_json(json!({
+            "total": 1,
+            "records": [{
+                "id": "dq-past-1",
+                "questionTime": 1798560000000i64,
+                "question": "<p>简述表见代理的构成要件。</p>",
+                "answerCount": 128,
+                "isAnswer": true
+            }]
+        })),
+        "/api/office/everydayOneQuestion/getTodayQuestion" => ok_json(json!({
+            "id": "dq-today",
+            "questionTime": 1798646400000i64,
+            "question": "<p>简述善意取得的构成要件。</p>",
+            "answer": "<p>1.无权处分；2.受让人善意；3.合理价格；4.已登记或交付。</p>",
+            "answerCount": 43,
+            "isAnswer": true
+        })),
+        "/api/user/banned/check/result" => ok_json(json!({ "banned": false })),
+        "/api/office/everydayOneQuestion/answer" => ok_json(json!({})),
+        "/api/office/everydayOneQuestion/myAnswer" => ok_json(json!({
+            "id": "ma-1",
+            "nickname": "青梅考生",
+            "userAnswer": "无权处分+善意+合理对价+公示"
+        })),
+        "/api/office/everydayOneQuestion/otherAnswer" => ok_json(json!({
+            "records": [{
+                "id": "oa-1",
+                "nickname": "上岸学长",
+                "userAnswer": "参考民法典第311条四要件。"
+            }]
+        })),
+        other => panic!("unexpected module5 path: {other}"),
+    });
+
+    let (base_url, recorded, handle) = spawn_mock_server(handler).await;
+    let client =
+        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+
+    // 5A: Suji overview -> children -> question set -> submit -> restart -> mine catalog
+    let ov = client
+        .laws_recite()
+        .suji_overview(BusinessType::Fakao)
+        .await
+        .unwrap();
+    assert_eq!(ov.sum_answer_num, 360);
+    assert_eq!(ov.fault_num, 18);
+    assert_eq!(ov.catalogs.len(), 1);
+    assert_eq!(ov.last_practice.as_ref().unwrap().catalog_id, "3101");
+
+    let children = client
+        .laws_recite()
+        .suji_children(BusinessType::Fakao, "3100", "301")
+        .await
+        .unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].id, "3101");
+
+    let qset = client
+        .laws_recite()
+        .suji_question_list(BusinessType::Fakao, "3101", Some("301"), None)
+        .await
+        .unwrap();
+    assert!(qset.can_restart_pop);
+    assert_eq!(qset.cards.len(), 1);
+    assert_eq!(qset.cards[0].correct_code, "02");
+    assert_eq!(qset.cards[0].question_segments.len(), 2);
+    assert!(qset.cards[0].question_segments[1].is_keyword);
+    assert!(qset.cards[0].is_collected);
+
+    let comp = client
+        .laws_recite()
+        .suji_submit_answer(&SujiSubmitRequest {
+            session_id: qset.session_id.clone(),
+            catalog_id: "3101".into(),
+            question_type_id: Some("301".into()),
+            answer_type: qset.answer_type.clone(),
+            full_mark: qset.full_mark,
+            business_type: BusinessType::Fakao,
+            answers: vec![SujiSubmitAnswerItem {
+                question_id: "sq-101".into(),
+                kind: 3,
+                user_answer: "02".into(),
+                elapsed_time: 12,
+            }],
+        })
+        .await
+        .unwrap();
+    assert!(comp.is_complete);
+    assert_eq!(comp.sum_answer_num, 30);
+
+    client
+        .laws_recite()
+        .suji_restart_catalog(BusinessType::Fakao, "3101", "301")
+        .await
+        .unwrap();
+
+    let mine_cats = client
+        .laws_recite()
+        .suji_mine_catalog(BusinessType::Fakao, "01", Some("301"), None)
+        .await
+        .unwrap();
+    assert_eq!(mine_cats.len(), 1);
+
+    // 5B: Course companion Daily Question
+    let dq_page = client
+        .courses()
+        .daily_questions("prod-88", Some("sku-88"), 1, 10)
+        .await
+        .unwrap();
+    assert_eq!(dq_page.header.as_ref().unwrap().product_name, "2026客观题尊享班");
+    assert_eq!(dq_page.today.as_ref().unwrap().id, "dq-today");
+    assert_eq!(dq_page.past.records.len(), 1);
+
+    client
+        .courses()
+        .daily_question_submit(&DailyQuestionSubmitRequest {
+            question_id: "dq-today".into(),
+            product_id: "prod-88".into(),
+            sku_id: "sku-88".into(),
+            user_answer: "无权处分+善意+合理对价+公示".into(),
+        })
+        .await
+        .unwrap();
+
+    let detail = client
+        .courses()
+        .daily_question_detail("dq-today", Some("prod-88"))
+        .await
+        .unwrap();
+    assert!(!detail.is_banned);
+    assert!(detail.question.is_answered);
+    assert!(detail.question.reference_answer_html.is_some());
+    assert!(detail.my_answer.is_some());
+    assert_eq!(detail.other_answers.len(), 1);
+
+    let log = recorded.lock().unwrap();
+    let ans_body: Value = serde_json::from_str(
+        &log.iter()
+            .find(|r| r.path == "/api/office/everydayOneQuestion/answer")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(ans_body["skuId"], "sku-88");
+    assert_eq!(ans_body["productId"], "prod-88");
+
+    handle.abort();
+}

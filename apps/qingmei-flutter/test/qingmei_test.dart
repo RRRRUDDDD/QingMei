@@ -13,8 +13,13 @@ import 'package:qingmei/core/theme/qingmei_theme.dart';
 import 'package:qingmei/features/auth/aliyun_captcha_dialog.dart';
 import 'package:qingmei/features/auth/login_page.dart';
 import 'package:qingmei/features/cbt/cbt_exercise_page.dart';
+import 'package:qingmei/features/courses/daily_question_page.dart';
+import 'package:qingmei/features/discover/quizzes_page.dart';
+import 'package:qingmei/features/laws/laws_recite_page.dart';
 import 'package:qingmei/features/personal_bank/personal_bank_page.dart';
+import 'package:qingmei/features/question_bank/data_report_page.dart';
 import 'package:qingmei/features/selected_case/selected_case_page.dart';
+import 'package:qingmei/features/study/qa_page.dart';
 import 'package:qingmei/widgets/app_shell.dart';
 import 'package:qingmei/widgets/lesson_player_widget.dart';
 
@@ -241,6 +246,247 @@ class FakeQingMeiTransport implements QingMeiTransport {
         };
       case 'pb_delete_wrong_question':
         return null;
+      // --- Module 1: Data Report ---
+      case 'qb_report_overview':
+        return {
+          'businessType': 'fakao',
+          'user': {
+            'nickname': '青梅考生',
+            'joinedDays': 45,
+            'totalAnswered': 420,
+            'accuracyPercent': 78.5,
+            'totalElapsedSecs': 3600,
+          },
+          'periodStats': {
+            'totalAnswered': 75,
+            'correctCount': 60,
+            'wrongCount': 15,
+            'accuracyPercent': 80.0,
+          },
+          'masteryTop10': [
+            {
+              'catalogId': 'cat-101',
+              'title': '刑法总则',
+              'masteryPercent': 80.0,
+            },
+          ],
+          'distributionTop3': [
+            {'title': '刑法总则', 'doneCount': 40, 'totalCount': 50},
+          ],
+          'chapterTabs': [
+            {'questionTypeId': '101', 'catalogId': 'root-101', 'name': '真题'},
+          ],
+        };
+      case 'qb_report_chapters':
+        return [
+          {
+            'catalogId': 'cat-101',
+            'questionTypeId': '101',
+            'title': '刑法总则',
+            'totalAnswered': 40,
+            'masteryPercent': 68.0,
+            'accuracyPercent': 62.5,
+          },
+        ];
+      // --- Module 2: Law Tree & Recite ---
+      case 'law_check_version':
+        return {'version': '2026.1', 'totalLaws': 12, 'totalArticles': 4200};
+      case 'law_get_tree':
+        return [
+          {
+            'id': 'cat-civil',
+            'title': '民商法类',
+            'nodeType': 0,
+            'children': [
+              {
+                'id': 'law-civil-code',
+                'title': '中华人民共和国民法典',
+                'nodeType': 1,
+                'articleCount': 1260,
+                'children': [],
+              },
+            ],
+          },
+        ];
+      case 'law_get_articles':
+        return [
+          {
+            'id': 'art-1',
+            'lawId': 'law-civil-code',
+            'lawTitle': '中华人民共和国民法典',
+            'articleNo': '第一条',
+            'content': '为了保护民事主体的合法权益，调整民事关系...',
+          },
+        ];
+      case 'law_recite_stats':
+        return {
+          'totalCards': 100,
+          'graspedCount': 40,
+          'notGraspedCount': 20,
+          'unlearnedCount': 40,
+          'todayReviewed': 8,
+          'weekTrend': [3, 5, 8, 2, 6, 4, 8],
+        };
+      case 'law_recite_subjects':
+        return [
+          {'subjectId': 's-1', 'subjectName': '刑法学', 'totalCards': 50},
+        ];
+      case 'law_recite_cards':
+        return [];
+      // --- Module 3: QA Full Interactions ---
+      case 'study_qa_unread':
+        return {'hasUnread': true, 'unreadCount': 2};
+      case 'study_qa_subjects':
+        return [
+          {'subjectId': 'sub-1', 'subjectName': '刑法', 'businessType': 'fakao'},
+        ];
+      case 'study_qa_list':
+        return {
+          'records': [
+            {
+              'id': 'qa-1',
+              'title': '正当防卫与紧急避险的界限是什么？',
+              'contentHtml': '<p>老师好，请区分二者</p>',
+              'subjectName': '刑法',
+              'replyCount': 1,
+              'isResolved': true,
+              'isCollected': false,
+            },
+          ],
+          'total': 1,
+          'pageNum': 1,
+          'pageSize': 20,
+          'hasMore': false,
+        };
+      case 'study_qa_detail':
+        return {
+          'parent': {
+            'id': 'qa-1',
+            'title': '正当防卫与紧急避险的界限是什么？',
+            'contentHtml': '<p>老师好，请区分二者</p>',
+            'subjectName': '刑法',
+            'isResolved': true,
+          },
+          'replies': [
+            {
+              'id': 'ans-1',
+              'authorName': '张老师',
+              'authorRole': '刑法教研',
+              'roleCode': 3,
+              'showComment': 0,
+              'contentHtml': '<p>主要区别在于危险来源与损害对象。</p>',
+            },
+          ],
+          'btnStyle': 3,
+          'showButton': true,
+          'isClosed': false,
+          'thankMessages': ['谢谢老师！'],
+        };
+      case 'study_qa_toggle_collect':
+        return null;
+      // --- Module 4: Quiz Advanced ---
+      case 'quiz_types':
+        return [
+          {'id': 'topic', 'name': '随堂测试'},
+          {'id': 'daily', 'name': '每日打卡'},
+        ];
+      case 'quiz_subjects':
+        return [
+          {'id': 'sub-1', 'name': '刑法'},
+        ];
+      case 'quiz_task_statuses':
+        return [
+          {'status': '2', 'label': '未打卡'},
+          {'status': '3', 'label': '已打卡'},
+        ];
+      case 'quiz_sku_list':
+        return [
+          {'skuId': 'sku-1', 'productId': 'prod-1', 'name': '2026全程班'},
+        ];
+      case 'quiz_list':
+        return {
+          'records': [
+            {
+              'id': 'qz-1',
+              'paperId': 'p-1',
+              'title': '刑法总则随堂测',
+              'subjectName': '刑法',
+              'questionCount': 20,
+              'doneCount': 10,
+            },
+          ],
+          'total': 1,
+          'pageNum': 1,
+          'pageSize': 20,
+          'hasMore': false,
+        };
+      case 'quiz_book_records':
+        return {
+          'records': [
+            {
+              'id': 'br-1',
+              'title': '刑法总则随堂测',
+              'subjectName': '刑法',
+              'wrongCount': 3,
+            },
+          ],
+          'total': 1,
+          'wrongDedupTotal': 9,
+          'pageNum': 1,
+          'pageSize': 20,
+          'hasMore': false,
+        };
+      // --- Module 5A: Suji ---
+      case 'suji_overview':
+        return {
+          'sumAnswerNum': 180,
+          'todayAnswerNum': 15,
+          'accuracyPercent': 86.5,
+          'faultNum': 6,
+          'collectNum': 4,
+          'noteNum': 2,
+          'questionTypeId': '301',
+          'catalogs': [
+            {
+              'id': '3100',
+              'questionTypeId': '301',
+              'title': '刑法速记',
+              'totalCount': 60,
+              'doneCount': 20,
+              'hasChildren': true,
+            },
+          ],
+        };
+      // --- Module 5B: Course Daily Question ---
+      case 'course_daily_questions':
+        return {
+          'header': {
+            'productId': 'prod-88',
+            'skuId': 'sku-88',
+            'productName': '2026民法系统班',
+            'skuName': '尊享班',
+          },
+          'today': {
+            'id': 'dq-1',
+            'questionHtml': '<p>简述善意取得的构成要件。</p>',
+            'answerCount': 38,
+            'isAnswered': false,
+          },
+          'past': {
+            'records': [
+              {
+                'id': 'dq-0',
+                'questionHtml': '<p>简述表见代理的构成要件。</p>',
+                'answerCount': 99,
+                'isAnswered': true,
+              },
+            ],
+            'total': 1,
+            'pageNum': 1,
+            'pageSize': 10,
+            'hasMore': false,
+          },
+        };
       default:
         return {};
     }
@@ -918,6 +1164,133 @@ void main() {
 
       expect(find.text('精选案例仅适用于法考主观题'), findsOneWidget);
       expect(find.text('切换至法考'), findsOneWidget);
+    });
+  });
+
+  group('Upstream Core Learning Modules 1–5 Widget Regression Tests', () {
+    testWidgets('Module 1: DataReportPage loads overview & chapter drilldown',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const Scaffold(body: DataReportPage()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('qb_report_overview'));
+      expect(fake.invokedMethods, contains('qb_report_chapters'));
+      expect(find.textContaining('刷题数据报告'), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      expect(find.text('刑法总则'), findsWidgets);
+    });
+
+    testWidgets(
+        'Module 2 & 5A: LawsRecitePage renders law catalog tree and Suji practice tab',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const Scaffold(body: LawsRecitePage()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('law_get_tree'));
+      expect(find.text('民商法类'), findsOneWidget);
+
+      await tester.tap(find.text('速记刷题'));
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('suji_overview'));
+      expect(find.text('刑法速记'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Module 3: QaPage opens full interactive thread detail with collect/edit/rate/close',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const QaPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('正当防卫与紧急避险的界限是什么？'), findsOneWidget);
+      await tester.tap(find.text('正当防卫与紧急避险的界限是什么？'));
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('study_qa_detail'));
+      expect(find.text('编辑原问'), findsOneWidget);
+      expect(find.text('感谢并结束'), findsOneWidget);
+      expect(find.text('继续追问'), findsOneWidget);
+      expect(find.text('评价'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Module 4: QuizzesPage renders subject filter & exclusive 4-books modal',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const Scaffold(body: QuizzesPage()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('quiz_subjects'));
+      expect(find.text('错题/收藏/笔记'), findsOneWidget);
+
+      await tester.tap(find.text('错题/收藏/笔记'));
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('quiz_book_records'));
+      expect(find.text('去重错题共 9 题'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Module 5B: DailyQuestionPage displays today question and past questions',
+        (tester) async {
+      final fake = FakeQingMeiTransport();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          child: MaterialApp(
+            theme: QingMeiTheme.light(),
+            home: const Scaffold(
+              body: CourseDailyQuestionPage(
+                packageId: 'prod-88',
+                skuId: 'sku-88',
+                courseTitle: '2026民法系统班',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fake.invokedMethods, contains('course_daily_questions'));
+      expect(find.text('今日一题'), findsOneWidget);
+      expect(find.textContaining('善意取得'), findsOneWidget);
+      expect(find.textContaining('表见代理'), findsOneWidget);
     });
   });
 }
