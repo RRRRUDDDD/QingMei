@@ -415,6 +415,30 @@ class QingMeiApi {
   Future<LawVersionInfo> lawSyncStatutes() async =>
       LawVersionInfo.fromJson(_asMap(await transport.invoke('law_sync_statutes')));
 
+  Future<List<LawTreeNode>> lawGetTree() async {
+    final raw = await transport.invoke('law_get_tree');
+    return _asMapList(raw).map(LawTreeNode.fromJson).toList();
+  }
+
+  Future<List<LawArticle>> lawGetArticles(
+    String lawId, {
+    String? chapterTitle,
+    bool isLeaf = false,
+    String? lawTitle,
+    int offset = 0,
+    int limit = 100,
+  }) async {
+    final raw = await transport.invoke('law_get_articles', {
+      'law_id': lawId,
+      'chapter_title': ?chapterTitle,
+      'is_leaf': isLeaf,
+      'law_title': ?lawTitle,
+      'offset': offset,
+      'limit': limit,
+    });
+    return _asMapList(raw).map(LawArticle.fromJson).toList();
+  }
+
   Future<List<LawSearchHit>> lawSearchOffline(LawSearchQuery query) async {
     final raw = await transport.invoke('law_search_offline', {'query': query.toJson()});
     return _asMapList(raw).map(LawSearchHit.fromJson).toList();
@@ -423,8 +447,12 @@ class QingMeiApi {
   Future<ReciteGraspStats> lawReciteStats() async =>
       ReciteGraspStats.fromJson(_asMap(await transport.invoke('law_recite_stats')));
 
-  Future<List<ReciteSubjectOption>> lawReciteSubjects() async {
-    final raw = await transport.invoke('law_recite_subjects');
+  Future<List<ReciteSubjectOption>> lawReciteSubjects({
+    BusinessType? businessType,
+  }) async {
+    final raw = await transport.invoke('law_recite_subjects', {
+      if (businessType != null) 'business_type': businessType.toJson(),
+    });
     return _asMapList(raw).map(ReciteSubjectOption.fromJson).toList();
   }
 
@@ -443,6 +471,74 @@ class QingMeiApi {
       'answer_id': ?answerId,
       if (businessType != null) 'business_type': businessType.toJson(),
     });
+  }
+
+  Future<SujiOverview> sujiOverview(BusinessType businessType) async =>
+      SujiOverview.fromJson(_asMap(await transport.invoke('suji_overview', {
+        'business_type': businessType.toJson(),
+      })));
+
+  Future<List<SujiCatalogItem>> sujiChildren(
+    BusinessType businessType,
+    String parentCatalogId,
+    String questionTypeId,
+  ) async {
+    final raw = await transport.invoke('suji_children', {
+      'business_type': businessType.toJson(),
+      'parent_catalog_id': parentCatalogId,
+      'question_type_id': questionTypeId,
+    });
+    return _asMapList(raw).map(SujiCatalogItem.fromJson).toList();
+  }
+
+  Future<SujiQuestionSet> sujiQuestionList(
+    BusinessType businessType,
+    String catalogId, {
+    String? questionTypeId,
+    String? mineType,
+  }) async =>
+      SujiQuestionSet.fromJson(
+          _asMap(await transport.invoke('suji_question_list', {
+        'business_type': businessType.toJson(),
+        'catalog_id': catalogId,
+        if (questionTypeId != null && questionTypeId.isNotEmpty)
+          'question_type_id': questionTypeId,
+        if (mineType != null && mineType.isNotEmpty) 'mine_type': mineType,
+      })));
+
+  Future<SujiCompletionStats> sujiSubmitAnswer(SujiSubmitRequest request) async =>
+      SujiCompletionStats.fromJson(
+          _asMap(await transport.invoke('suji_submit_answer', {
+        'request': request.toJson(),
+      })));
+
+  Future<void> sujiRestartCatalog(
+    BusinessType businessType,
+    String catalogId,
+    String questionTypeId,
+  ) async {
+    await transport.invoke('suji_restart_catalog', {
+      'business_type': businessType.toJson(),
+      'catalog_id': catalogId,
+      'question_type_id': questionTypeId,
+    });
+  }
+
+  Future<List<SujiCatalogItem>> sujiMineCatalog(
+    BusinessType businessType,
+    String mineType, {
+    String? questionTypeId,
+    String? parentCatalogId,
+  }) async {
+    final raw = await transport.invoke('suji_mine_catalog', {
+      'business_type': businessType.toJson(),
+      'mine_type': mineType,
+      if (questionTypeId != null && questionTypeId.isNotEmpty)
+        'question_type_id': questionTypeId,
+      if (parentCatalogId != null && parentCatalogId.isNotEmpty)
+        'parent_catalog_id': parentCatalogId,
+    });
+    return _asMapList(raw).map(SujiCatalogItem.fromJson).toList();
   }
 
   // =========================================================================
@@ -627,6 +723,38 @@ class QingMeiApi {
         'period': period.toJson(),
       })));
 
+  Future<DailyQuestionPage> courseDailyQuestions(
+    String productId, {
+    String? skuId,
+    int pageNum = 1,
+    int pageSize = 10,
+  }) async =>
+      DailyQuestionPage.fromJson(
+          _asMap(await transport.invoke('course_daily_questions', {
+        'product_id': productId,
+        if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+        'page_num': pageNum,
+        'page_size': pageSize,
+      })));
+
+  Future<DailyQuestionDetail> courseDailyQuestionDetail(
+    String questionId, {
+    String? productId,
+  }) async =>
+      DailyQuestionDetail.fromJson(
+          _asMap(await transport.invoke('course_daily_question_detail', {
+        'question_id': questionId,
+        if (productId != null && productId.isNotEmpty) 'product_id': productId,
+      })));
+
+  Future<void> courseDailyQuestionSubmit(
+    DailyQuestionSubmitRequest request,
+  ) async {
+    await transport.invoke('course_daily_question_submit', {
+      'request': request.toJson(),
+    });
+  }
+
   // =========================================================================
   // 7. Study Center (18)
   // =========================================================================
@@ -771,6 +899,69 @@ class QingMeiApi {
     });
   }
 
+  Future<QaThreadDetail> studyQaDetail(
+    String parentId, {
+    String? productId,
+    String? skuId,
+    int pageNum = 1,
+    int pageSize = 20,
+  }) async =>
+      QaThreadDetail.fromJson(_asMap(await transport.invoke('study_qa_detail', {
+        'parent_id': parentId,
+        if (productId != null && productId.isNotEmpty) 'product_id': productId,
+        if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+        'page_num': pageNum,
+        'page_size': pageSize,
+      })));
+
+  Future<void> studyQaReplenishAsk(
+    QaAnswerRequest request, {
+    String? skuId,
+    List<String> iconList = const [],
+  }) async {
+    await transport.invoke('study_qa_replenish_ask', {
+      'request': request.toJson(),
+      if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+      if (iconList.isNotEmpty) 'icon_list': iconList,
+    });
+  }
+
+  Future<QaUnansweredCheck> studyQaUnansweredCheck(String qaId) async =>
+      QaUnansweredCheck.fromJson(_asMap(await transport.invoke(
+        'study_qa_unanswered_check',
+        {'qa_id': qaId},
+      )));
+
+  Future<void> studyQaModify(QaModifyRequest request) async {
+    await transport.invoke('study_qa_modify', {
+      'request': request.toJson(),
+    });
+  }
+
+  Future<void> studyQaToggleCollect(String qaId, bool collected) async {
+    await transport.invoke('study_qa_toggle_collect', {
+      'qa_id': qaId,
+      'collected': collected,
+    });
+  }
+
+  Future<QaReviewConfig> studyQaReviewConfig() async =>
+      QaReviewConfig.fromJson(
+        _asMap(await transport.invoke('study_qa_review_config')),
+      );
+
+  Future<void> studyQaSubmitReview(QaReviewSubmitRequest request) async {
+    await transport.invoke('study_qa_submit_review', {
+      'request': request.toJson(),
+    });
+  }
+
+  Future<void> studyQaThankClose(QaThankCloseRequest request) async {
+    await transport.invoke('study_qa_thank_close', {
+      'request': request.toJson(),
+    });
+  }
+
   Future<List<NoticeGroupSummary>> studyNoticeGroups() async {
     final raw = await transport.invoke('study_notice_groups');
     return _asMapList(raw).map(NoticeGroupSummary.fromJson).toList();
@@ -828,6 +1019,69 @@ class QingMeiApi {
     });
     return _asMapList(raw).map(QuizSkuOption.fromJson).toList();
   }
+
+  Future<List<QuizSubjectOption>> quizSubjects(BusinessType businessType) async {
+    final raw = await transport.invoke('quiz_subjects', {
+      'business_type': businessType.toJson(),
+    });
+    return _asMapList(raw).map(QuizSubjectOption.fromJson).toList();
+  }
+
+  Future<List<QuizTaskStatusOption>> quizTaskStatuses(
+    BusinessType businessType,
+  ) async {
+    final raw = await transport.invoke('quiz_task_statuses', {
+      'business_type': businessType.toJson(),
+    });
+    return _asMapList(raw).map(QuizTaskStatusOption.fromJson).toList();
+  }
+
+  Future<QuizTaskStartResult> quizTaskStart({
+    required int taskDateMs,
+    required String practiceId,
+    String practiceName = '',
+    String? skuId,
+    int taskType = 1,
+  }) async =>
+      QuizTaskStartResult.fromJson(_asMap(await transport.invoke(
+        'quiz_task_start',
+        {
+          'task_date_ms': taskDateMs,
+          'practice_id': practiceId,
+          'practice_name': practiceName,
+          if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+          'task_type': taskType,
+        },
+      )));
+
+  Future<QuizBookPageResult> quizBookRecords({
+    required BusinessType businessType,
+    required QuizBookSection section,
+    QuizBookGroupMode groupMode = QuizBookGroupMode.byTestPaper,
+    int legalQuestionType = 0,
+    String? subjectId,
+    String? skuId,
+    String? quizType,
+    bool wrongQuestionHistory = false,
+    int pageNum = 1,
+    int pageSize = 20,
+  }) async =>
+      QuizBookPageResult.fromJson(_asMap(await transport.invoke(
+        'quiz_book_records',
+        {
+          'business_type': businessType.toJson(),
+          'section': section.toJson(),
+          'group_mode': groupMode.toJson(),
+          'legal_question_type': legalQuestionType,
+          if (subjectId != null && subjectId.isNotEmpty)
+            'subject_id': subjectId,
+          if (skuId != null && skuId.isNotEmpty) 'sku_id': skuId,
+          if (quizType != null && quizType.isNotEmpty) 'quiz_type': quizType,
+          'wrong_question_history': wrongQuestionHistory,
+          'page_num': pageNum,
+          'page_size': pageSize,
+        },
+      )));
 
   Future<List<ExperienceCategoryTab>> expCategoryTabs({
     BusinessType? businessType,

@@ -846,3 +846,187 @@ class LiveEntryInfo {
         entryUrl: json['entryUrl']?.toString() ?? '',
       );
 }
+
+class DailyQuestionCourseHeader {
+  const DailyQuestionCourseHeader({
+    required this.productId,
+    required this.skuId,
+    required this.productName,
+    this.skuName,
+    this.detailPage,
+  });
+
+  final String productId;
+  final String skuId;
+  final String productName;
+  final String? skuName;
+  final String? detailPage;
+
+  factory DailyQuestionCourseHeader.fromJson(Map<String, dynamic> json) =>
+      DailyQuestionCourseHeader(
+        productId: json['productId']?.toString() ?? '',
+        skuId: json['skuId']?.toString() ?? '',
+        productName: json['productName']?.toString() ?? '',
+        skuName: json['skuName'] as String?,
+        detailPage: json['detailPage'] as String?,
+      );
+}
+
+class DailyQuestionItem {
+  const DailyQuestionItem({
+    required this.id,
+    this.questionTimeMs,
+    this.questionTime,
+    this.questionHtml = '',
+    this.referenceAnswerHtml,
+    this.answerCount = 0,
+    this.isAnswered = false,
+  });
+
+  final String id;
+  final int? questionTimeMs;
+  final String? questionTime;
+  final String questionHtml;
+  final String? referenceAnswerHtml;
+  final int answerCount;
+  final bool isAnswered;
+
+  factory DailyQuestionItem.fromJson(Map<String, dynamic> json) =>
+      DailyQuestionItem(
+        id: json['id']?.toString() ?? '',
+        questionTimeMs: (json['questionTimeMs'] as num?)?.toInt(),
+        questionTime: json['questionTime']?.toString(),
+        questionHtml: json['questionHtml']?.toString() ?? '',
+        referenceAnswerHtml: json['referenceAnswerHtml'] as String?,
+        answerCount: (json['answerCount'] as num?)?.toInt() ?? 0,
+        isAnswered: json['isAnswered'] as bool? ?? false,
+      );
+}
+
+class DailyQuestionPeerAnswer {
+  const DailyQuestionPeerAnswer({
+    required this.id,
+    required this.nickname,
+    this.avatarUrl,
+    this.answerTimeMs,
+    this.answerTime,
+    required this.userAnswer,
+    this.isMine = false,
+  });
+
+  final String id;
+  final String nickname;
+  final String? avatarUrl;
+  final int? answerTimeMs;
+  final String? answerTime;
+  final String userAnswer;
+  final bool isMine;
+
+  factory DailyQuestionPeerAnswer.fromJson(Map<String, dynamic> json) =>
+      DailyQuestionPeerAnswer(
+        id: json['id']?.toString() ?? '',
+        nickname: json['nickname']?.toString() ?? '',
+        avatarUrl: json['avatarUrl'] as String?,
+        answerTimeMs: (json['answerTimeMs'] as num?)?.toInt(),
+        answerTime: json['answerTime']?.toString(),
+        userAnswer: json['userAnswer']?.toString() ?? '',
+        isMine: json['isMine'] as bool? ?? false,
+      );
+}
+
+class DailyQuestionPage {
+  const DailyQuestionPage({
+    this.header,
+    this.today,
+    this.past = const PageResult<DailyQuestionItem>(
+      records: [],
+      total: 0,
+      pageNum: 1,
+      pageSize: 10,
+      hasMore: false,
+    ),
+  });
+
+  final DailyQuestionCourseHeader? header;
+  final DailyQuestionItem? today;
+  final PageResult<DailyQuestionItem> past;
+
+  factory DailyQuestionPage.fromJson(Map<String, dynamic> json) =>
+      DailyQuestionPage(
+        header: json['header'] is Map
+            ? DailyQuestionCourseHeader.fromJson(
+                Map<String, dynamic>.from(json['header'] as Map))
+            : null,
+        today: json['today'] is Map
+            ? DailyQuestionItem.fromJson(
+                Map<String, dynamic>.from(json['today'] as Map))
+            : null,
+        past: json['past'] is Map
+            ? PageResult.fromJson(
+                Map<String, dynamic>.from(json['past'] as Map),
+                DailyQuestionItem.fromJson,
+              )
+            : const PageResult<DailyQuestionItem>(
+                records: [],
+                total: 0,
+                pageNum: 1,
+                pageSize: 10,
+                hasMore: false,
+              ),
+      );
+}
+
+class DailyQuestionDetail {
+  const DailyQuestionDetail({
+    required this.question,
+    this.isBanned = false,
+    this.bannedMessage,
+    this.myAnswer,
+    this.otherAnswers = const [],
+  });
+
+  final DailyQuestionItem question;
+  final bool isBanned;
+  final String? bannedMessage;
+  final DailyQuestionPeerAnswer? myAnswer;
+  final List<DailyQuestionPeerAnswer> otherAnswers;
+
+  factory DailyQuestionDetail.fromJson(Map<String, dynamic> json) =>
+      DailyQuestionDetail(
+        question: DailyQuestionItem.fromJson(
+          Map<String, dynamic>.from(json['question'] as Map? ?? const {}),
+        ),
+        isBanned: json['isBanned'] as bool? ?? false,
+        bannedMessage: json['bannedMessage'] as String?,
+        myAnswer: json['myAnswer'] is Map
+            ? DailyQuestionPeerAnswer.fromJson(
+                Map<String, dynamic>.from(json['myAnswer'] as Map))
+            : null,
+        otherAnswers: (json['otherAnswers'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) =>
+                DailyQuestionPeerAnswer.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class DailyQuestionSubmitRequest {
+  const DailyQuestionSubmitRequest({
+    required this.questionId,
+    required this.productId,
+    required this.skuId,
+    required this.userAnswer,
+  });
+
+  final String questionId;
+  final String productId;
+  final String skuId;
+  final String userAnswer;
+
+  Map<String, dynamic> toJson() => {
+        'questionId': questionId,
+        'productId': productId,
+        'skuId': skuId,
+        'userAnswer': userAnswer,
+      };
+}
