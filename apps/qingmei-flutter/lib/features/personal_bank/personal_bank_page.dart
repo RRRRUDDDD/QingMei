@@ -5,12 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../widgets/adaptive_modal.dart';
+import '../../widgets/lesson_player_widget.dart';
 import '../../widgets/rich_content.dart';
 import '../../widgets/state_views.dart';
 
@@ -24,6 +26,7 @@ class PersonalBankPage extends ConsumerStatefulWidget {
 class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
   BusinessType? _loadedBiz;
   int _activeTab = 0; // 0: 错题本, 1: 收藏夹, 2: 题库笔记, 3: 做题历史
+  bool _isSubjective = false;
   PersonalBankGroupMode _groupMode = PersonalBankGroupMode.byKnowledgePoint;
   PracticeHistoryTab _historyFilter = PracticeHistoryTab.all;
 
@@ -38,13 +41,19 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
   PersonalBankGroupNode? _selectedGroup;
 
   bool _loadingDetail = false;
+  bool _loadingMoreDetail = false;
   Object? _detailError;
   List<QuestionItem> _detailQuestions = const [];
+  int _detailPage = 1;
+  bool _detailHasMore = false;
 
   // Practice history
   bool _loadingHistory = false;
+  bool _loadingMoreHistory = false;
   Object? _historyError;
   List<PracticeHistoryItem> _historyItems = const [];
+  int _historyPage = 1;
+  bool _historyHasMore = false;
 
   bool _exporting = false;
 
@@ -68,6 +77,9 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
   Future<void> _loadInitial() async {
     final biz = ref.read(activeBusinessTypeProvider);
     _loadedBiz = biz;
+    if (biz != BusinessType.fakao && _isSubjective) {
+      _isSubjective = false;
+    }
     await Future.wait([
       _loadStats(biz),
       if (_activeTab == 3) _loadHistory(biz) else _loadGroups(biz),
@@ -76,7 +88,9 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
 
   Future<void> _loadStats(BusinessType biz) async {
     try {
-      final stats = await ref.read(qingMeiApiProvider).pbStats(biz);
+      final stats = await ref
+          .read(qingMeiApiProvider)
+          .pbStats(biz, isSubjective: _isSubjective);
       if (!mounted) return;
       setState(() {
         _stats = stats;
@@ -92,12 +106,17 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
         _groupsError = null;
         _selectedGroup = null;
         _detailQuestions = const [];
+        _detailPage = 1;
+        _detailHasMore = false;
       });
     }
     try {
-      final list = await ref
-          .read(qingMeiApiProvider)
-          .pbListByKnowledge(biz, _currentSection, _groupMode);
+      final list = await ref.read(qingMeiApiProvider).pbListByKnowledge(
+            biz,
+            _currentSection,
+            _groupMode,
+            isSubjective: _isSubjective,
+          );
       if (!mounted) return;
       setState(() {
         _groups = list;
@@ -126,6 +145,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
       _selectedGroup = node;
       _loadingDetail = true;
       _detailError = null;
+      _detailPage = 1;
+      _detailHasMore = false;
     });
 
     final biz = ref.read(activeBusinessTypeProvider);
@@ -134,12 +155,17 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
             biz,
             _currentSection,
             node.id,
+            mode: _groupMode,
+            questionTypeId: node.questionTypeId,
+            isSubjective: _isSubjective,
             pageNum: 1,
             pageSize: 30,
           );
       if (!mounted) return;
       setState(() {
         _detailQuestions = page.records;
+        _detailPage = 1;
+        _detailHasMore = page.hasMore;
         _loadingDetail = false;
       });
 
@@ -163,11 +189,48 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
     }
   }
 
+  Future<void> _loadMoreDetail() async {
+    final node = _selectedGroup;
+    if (node == null || _loadingMoreDetail || !_detailHasMore) return;
+    setState(() => _loadingMoreDetail = true);
+    final biz = ref.read(activeBusinessTypeProvider);
+    final nextPage = _detailPage + 1;
+    try {
+      final page = await ref.read(qingMeiApiProvider).pbDetailByKnowledge(
+            biz,
+            _currentSection,
+            node.id,
+            mode: _groupMode,
+            questionTypeId: node.questionTypeId,
+            isSubjective: _isSubjective,
+            pageNum: nextPage,
+            pageSize: 30,
+          );
+      if (!mounted) return;
+      setState(() {
+        _detailQuestions = [..._detailQuestions, ...page.records];
+        _detailPage = nextPage;
+        _detailHasMore = page.hasMore;
+        _loadingMoreDetail = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingMoreDetail = false);
+      showQingMeiSnackBar(
+        context,
+        e is ApiErrorDto ? e.message : '加载更多失败：$e',
+        isError: true,
+      );
+    }
+  }
+
   Future<void> _loadHistory(BusinessType biz) async {
     if (mounted) {
       setState(() {
         _loadingHistory = true;
         _historyError = null;
+        _historyPage = 1;
+        _historyHasMore = false;
       });
     }
     try {
@@ -180,6 +243,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
       if (!mounted) return;
       setState(() {
         _historyItems = page.records;
+        _historyPage = 1;
+        _historyHasMore = page.hasMore;
         _loadingHistory = false;
       });
     } catch (e) {
@@ -189,6 +254,158 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
         _loadingHistory = false;
       });
     }
+  }
+
+  Future<void> _loadMoreHistory() async {
+    if (_loadingMoreHistory || !_historyHasMore) return;
+    setState(() => _loadingMoreHistory = true);
+    final biz = ref.read(activeBusinessTypeProvider);
+    final nextPage = _historyPage + 1;
+    try {
+      final page = await ref.read(qingMeiApiProvider).pbPracticeHistory(
+            biz,
+            _historyFilter,
+            pageNum: nextPage,
+            pageSize: 30,
+          );
+      if (!mounted) return;
+      setState(() {
+        _historyItems = [..._historyItems, ...page.records];
+        _historyPage = nextPage;
+        _historyHasMore = page.hasMore;
+        _loadingMoreHistory = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingMoreHistory = false);
+      showQingMeiSnackBar(
+        context,
+        e is ApiErrorDto ? e.message : '加载更多失败：$e',
+        isError: true,
+      );
+    }
+  }
+
+  String _buildGroupRedoRoute(PersonalBankGroupNode node) {
+    final params = <String, String>{
+      'title': node.name,
+      'subjective': '$_isSubjective',
+      if (_activeTab == 0) 'wrongRedo': 'true',
+      if (_activeTab == 0) 'groupMode': _groupMode.toJson(),
+      if (node.questionTypeId != null && node.questionTypeId!.isNotEmpty)
+        'questionTypeId': node.questionTypeId!,
+    };
+    return Uri(
+      path: '/exercise/${Uri.encodeComponent(node.id)}',
+      queryParameters: params,
+    ).toString();
+  }
+
+  Future<void> _deleteWrongQuestion(QuestionItem q) async {
+    final confirmed = await showAdaptiveDialogOrSheet<bool>(
+      context: context,
+      title: '移除错题',
+      builder: (ctx) => const Text('确认从错题本中删除该题吗？'),
+      actionsBuilder: (ctx) => [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: const Text('删除'),
+        ),
+      ],
+    );
+    if (confirmed != true || !mounted) return;
+    final biz = ref.read(activeBusinessTypeProvider);
+    try {
+      await ref.read(qingMeiApiProvider).pbDeleteWrongQuestion(
+            q.id,
+            businessType: biz,
+            questionTypeId: _selectedGroup?.questionTypeId,
+            isSubjective: _isSubjective,
+          );
+      if (!mounted) return;
+      setState(() {
+        _detailQuestions = _detailQuestions.where((e) => e.id != q.id).toList();
+      });
+      _loadStats(biz);
+      showQingMeiSnackBar(context, '已从错题本删除');
+    } catch (e) {
+      if (!mounted) return;
+      showQingMeiSnackBar(
+        context,
+        e is ApiErrorDto ? e.message : '删除失败：$e',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _openTeacherVideoDialog(QuestionItem q) async {
+    final videoId = q.videoId ?? q.id;
+    await showAdaptiveDialogOrSheet<void>(
+      context: context,
+      title: '视频解析',
+      builder: (ctx) {
+        return FutureBuilder<TeacherVideoSignInfo>(
+          future: ref.read(qingMeiApiProvider).pbTeacherVideoSign(
+                TeacherVideoSignRequest(questionId: q.id, videoId: videoId),
+              ),
+          builder: (ctx, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (snap.hasError) {
+              return Text('获取视频失败：${snap.error}');
+            }
+            final info = snap.data!;
+            final playInfo = LessonPlayInfo.fromTeacherVideoSign(
+              info,
+              questionId: q.id,
+            );
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (playInfo.isPlayable) ...[
+                    LessonPlayerWidget(playInfo: playInfo, compact: true),
+                    if (info.videoUrl != null && info.videoUrl!.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () async {
+                            final uri = Uri.tryParse(info.videoUrl!);
+                            if (uri != null) {
+                              await launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                          label: const Text('外部打开'),
+                        ),
+                      ),
+                    ],
+                  ] else
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text('暂无可播放的视频地址'),
+                    ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _updateWrongRemovalRule(WrongRemovalRule rule) async {
@@ -218,7 +435,12 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
   Future<void> _toggleFavorite(QuestionItem q) async {
     final next = !q.isFavorited;
     try {
-      await ref.read(qingMeiApiProvider).pbToggleFavorite(q.id, next);
+      await ref.read(qingMeiApiProvider).pbToggleFavorite(
+            q.id,
+            next,
+            businessType: ref.read(activeBusinessTypeProvider),
+            questionTypeId: _selectedGroup?.questionTypeId,
+          );
       if (!mounted) return;
       setState(() {
         _detailQuestions = [
@@ -280,6 +502,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                   controller: ctrl,
                   minLines: 4,
                   maxLines: 8,
+                  maxLength: 1000,
                   decoration: const InputDecoration(
                     hintText: '写下笔记...',
                   ),
@@ -299,6 +522,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                           : () async {
                               setModalState(() => saving = true);
                               try {
+                                final isUpdate = q.noteContent != null &&
+                                    q.noteContent!.trim().isNotEmpty;
                                 final saved = await ref
                                     .read(qingMeiApiProvider)
                                     .pbSaveNote(
@@ -306,6 +531,10 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                                         questionId: q.id,
                                         content: ctrl.text.trim(),
                                       ),
+                                      businessType:
+                                          ref.read(activeBusinessTypeProvider),
+                                      catalogId: _selectedGroup?.id,
+                                      isUpdate: isUpdate,
                                     );
                                 if (mounted) {
                                   setState(() {
@@ -502,13 +731,25 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton.icon(
-                onPressed: _exporting ? null : _exportCurrentGroup,
-                icon: const Icon(Icons.ios_share_rounded, size: 17),
-                label: const Text('导出本组'),
-              ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.end,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    context.push(_buildGroupRedoRoute(node));
+                  },
+                  icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                  label: Text(_activeTab == 0 ? '重刷错题' : '重刷本组'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _exporting ? null : _exportCurrentGroup,
+                  icon: const Icon(Icons.ios_share_rounded, size: 17),
+                  label: const Text('导出本组'),
+                ),
+              ],
             ),
             const SizedBox(height: 10),
             for (int i = 0; i < _detailQuestions.length; i++) ...[
@@ -518,6 +759,13 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                 question: _detailQuestions[i],
                 onToggleFavorite: () => _toggleFavorite(_detailQuestions[i]),
                 onEditNote: () => _editNote(_detailQuestions[i]),
+                onDeleteWrong: _activeTab == 0
+                    ? () => _deleteWrongQuestion(_detailQuestions[i])
+                    : null,
+                onOpenVideo: (_detailQuestions[i].hasVideoAnalysis ||
+                        (_detailQuestions[i].videoId?.isNotEmpty == true))
+                    ? () => _openTeacherVideoDialog(_detailQuestions[i])
+                    : null,
               ),
             ],
           ],
@@ -622,6 +870,30 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (biz == BusinessType.fakao) ...[
+                  ChoiceChip(
+                    label: const Text('客观题'),
+                    selected: !_isSubjective,
+                    onSelected: (_) {
+                      if (_isSubjective) {
+                        setState(() => _isSubjective = false);
+                        _loadStats(biz);
+                        _loadGroups(biz);
+                      }
+                    },
+                  ),
+                  ChoiceChip(
+                    label: const Text('主观题'),
+                    selected: _isSubjective,
+                    onSelected: (_) {
+                      if (!_isSubjective) {
+                        setState(() => _isSubjective = true);
+                        _loadStats(biz);
+                        _loadGroups(biz);
+                      }
+                    },
+                  ),
+                ],
                 ChoiceChip(
                   label: const Text('按知识点'),
                   selected: _groupMode == PersonalBankGroupMode.byKnowledgePoint,
@@ -696,6 +968,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                     (PracticeHistoryTab.all, '全部'),
                     (PracticeHistoryTab.chapter, '考点刷题'),
                     (PracticeHistoryTab.paper, '整卷真题'),
+                    (PracticeHistoryTab.afterClass, '课后练习'),
+                    (PracticeHistoryTab.subjectPastExam, '学科真题'),
                     (PracticeHistoryTab.objective, '客观题'),
                     (PracticeHistoryTab.subjective, '主观题'),
                     (PracticeHistoryTab.selectedCase, '精选案例'),
@@ -824,27 +1098,60 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                                   ),
                                 ),
                                 FilledButton.tonalIcon(
-                                  onPressed: () => context.go(
-                                    '/exercise/${Uri.encodeComponent(_selectedGroup!.id)}?title=${Uri.encodeComponent(_selectedGroup!.name)}&subjective=false',
+                                  onPressed: () => context.push(
+                                    _buildGroupRedoRoute(_selectedGroup!),
                                   ),
                                   icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                                  label: const Text('重刷本组'),
+                                  label: Text(_activeTab == 0 ? '重刷错题' : '重刷本组'),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 12),
                             Expanded(
                               child: ListView.separated(
-                                itemCount: _detailQuestions.length,
+                                itemCount: _detailQuestions.length +
+                                    (_detailHasMore ? 1 : 0),
                                 separatorBuilder: (_, _) =>
                                     const SizedBox(height: 12),
-                                itemBuilder: (ctx, i) => _QuestionDetailCard(
-                                  index: i,
-                                  question: _detailQuestions[i],
-                                  onToggleFavorite: () =>
-                                      _toggleFavorite(_detailQuestions[i]),
-                                  onEditNote: () => _editNote(_detailQuestions[i]),
-                                ),
+                                itemBuilder: (ctx, i) {
+                                  if (i >= _detailQuestions.length) {
+                                    return Center(
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 8,
+                                        ),
+                                        child: OutlinedButton(
+                                          onPressed: _loadingMoreDetail
+                                              ? null
+                                              : _loadMoreDetail,
+                                          child: _loadingMoreDetail
+                                              ? const SizedBox(
+                                                  width: 16,
+                                                  height: 16,
+                                                  child: CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                  ),
+                                                )
+                                              : const Text('加载更多'),
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                  final q = _detailQuestions[i];
+                                  return _QuestionDetailCard(
+                                    index: i,
+                                    question: q,
+                                    onToggleFavorite: () => _toggleFavorite(q),
+                                    onEditNote: () => _editNote(q),
+                                    onDeleteWrong: _activeTab == 0
+                                        ? () => _deleteWrongQuestion(q)
+                                        : null,
+                                    onOpenVideo: (q.hasVideoAnalysis ||
+                                            (q.videoId?.isNotEmpty == true))
+                                        ? () => _openTeacherVideoDialog(q)
+                                        : null,
+                                  );
+                                },
                               ),
                             ),
                           ],
@@ -879,16 +1186,43 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
     }
 
     return ListView.separated(
-      itemCount: _historyItems.length,
+      itemCount: _historyItems.length + (_historyHasMore ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, idx) {
+        if (idx >= _historyItems.length) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: OutlinedButton(
+                onPressed: _loadingMoreHistory ? null : _loadMoreHistory,
+                child: _loadingMoreHistory
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('加载更多'),
+              ),
+            ),
+          );
+        }
         final item = _historyItems[idx];
+        final isSubj = item.tab == PracticeHistoryTab.subjective ||
+            item.tab == PracticeHistoryTab.selectedCase;
+        final route = Uri(
+          path: '/exercise/${Uri.encodeComponent(item.paperId)}',
+          queryParameters: {
+            'recordId': item.recordId,
+            'title': item.title,
+            'subjective': '$isSubj',
+            if (item.isFinished && item.recordId.isNotEmpty)
+              'viewReport': 'true',
+          },
+        ).toString();
         return QingMeiSectionCard(
           color: ext.surfacePaper,
           padding: const EdgeInsets.all(16),
-          onTap: () => context.go(
-            '/exercise/${Uri.encodeComponent(item.paperId)}?recordId=${Uri.encodeComponent(item.recordId)}&title=${Uri.encodeComponent(item.title)}&subjective=${item.tab == PracticeHistoryTab.subjective}',
-          ),
+          onTap: () => context.push(route),
           child: Row(
             children: [
               Container(
@@ -926,6 +1260,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
                     Text(
                       [
                         '已答 ${item.doneCount}/${item.totalCount}',
+                        if (item.score != null)
+                          '得分 ${item.score!.toStringAsFixed(1)}${item.maxScore != null ? "/${item.maxScore!.toStringAsFixed(0)}" : ""}',
                         if (item.accuracy != null)
                           '正确率 ${item.accuracy!.toStringAsFixed(1)}%',
                         if (item.updatedAt.isNotEmpty)
@@ -941,10 +1277,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
               ),
               const SizedBox(width: 8),
               FilledButton.tonal(
-                onPressed: () => context.go(
-                  '/exercise/${Uri.encodeComponent(item.paperId)}?recordId=${Uri.encodeComponent(item.recordId)}&title=${Uri.encodeComponent(item.title)}&subjective=${item.tab == PracticeHistoryTab.subjective}',
-                ),
-                child: Text(item.isFinished ? '查看' : '继续'),
+                onPressed: () => context.push(route),
+                child: Text(item.isFinished ? '查看报告' : '继续'),
               ),
             ],
           ),
@@ -1041,12 +1375,16 @@ class _QuestionDetailCard extends StatelessWidget {
     required this.question,
     required this.onToggleFavorite,
     required this.onEditNote,
+    this.onDeleteWrong,
+    this.onOpenVideo,
   });
 
   final int index;
   final QuestionItem question;
   final VoidCallback onToggleFavorite;
   final VoidCallback onEditNote;
+  final VoidCallback? onDeleteWrong;
+  final VoidCallback? onOpenVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -1087,6 +1425,28 @@ class _QuestionDetailCard extends StatelessWidget {
                 ),
               ],
               const Spacer(),
+              if (onOpenVideo != null)
+                IconButton(
+                  tooltip: '视频解析',
+                  onPressed: onOpenVideo,
+                  icon: Icon(
+                    Icons.play_circle_outline_rounded,
+                    size: 20,
+                    color: cs.primary,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                ),
+              if (onDeleteWrong != null)
+                IconButton(
+                  tooltip: '删除错题',
+                  onPressed: onDeleteWrong,
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    size: 20,
+                    color: cs.error,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                ),
               IconButton(
                 tooltip: question.isFavorited ? '取消收藏' : '加入收藏',
                 onPressed: onToggleFavorite,

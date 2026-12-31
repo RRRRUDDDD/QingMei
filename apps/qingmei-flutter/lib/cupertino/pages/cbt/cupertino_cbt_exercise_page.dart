@@ -34,6 +34,15 @@ class CupertinoCbtExercisePage extends ConsumerStatefulWidget {
     this.kindId,
     this.code,
     this.singleQuestionMode = false,
+    this.questionCount,
+    this.startYear,
+    this.endYear,
+    this.excludeDone = false,
+    this.onlyWrong = false,
+    this.deduplicateKnowledge = false,
+    this.wrongRedoMode = false,
+    this.groupMode,
+    this.viewReportOnly = false,
   });
 
   final String paperId;
@@ -44,6 +53,15 @@ class CupertinoCbtExercisePage extends ConsumerStatefulWidget {
   final int? kindId;
   final int? code;
   final bool singleQuestionMode;
+  final int? questionCount;
+  final int? startYear;
+  final int? endYear;
+  final bool excludeDone;
+  final bool onlyWrong;
+  final bool deduplicateKnowledge;
+  final bool wrongRedoMode;
+  final String? groupMode;
+  final bool viewReportOnly;
 
   @override
   ConsumerState<CupertinoCbtExercisePage> createState() =>
@@ -104,19 +122,55 @@ class _CupertinoCbtExercisePageState
       _error = null;
     });
     try {
+      final api = ref.read(qingMeiApiProvider);
       final biz = ref.read(activeBusinessTypeProvider);
       final prefs = ref.read(preferencesProvider);
-      final paper = await ref.read(qingMeiApiProvider).exerciseGetPaper(
-            biz,
-            widget.paperId,
-            settings: PracticeSettings(
-              questionCount: prefs.defaultQuestionCount,
-              questionTypeId: widget.questionTypeId,
-              kindId: widget.kindId,
-              code: widget.code,
-              singleQuestionMode: widget.singleQuestionMode,
-            ),
-          );
+      PracticeReport? initialReport;
+      ExercisePaper paper;
+      if (widget.viewReportOnly &&
+          widget.recordId != null &&
+          widget.recordId!.isNotEmpty) {
+        initialReport = await api.exerciseGetReport(widget.recordId!);
+        paper = ExercisePaper(
+          paperId: initialReport.paperId.isNotEmpty
+              ? initialReport.paperId
+              : widget.paperId,
+          recordId: initialReport.recordId,
+          title: initialReport.title.isNotEmpty
+              ? initialReport.title
+              : (widget.title ?? '历史报告'),
+          isSubjective: widget.isSubjective,
+          elapsedSecs: initialReport.elapsedSecs,
+        );
+      } else if (widget.wrongRedoMode) {
+        final mode = widget.groupMode == PersonalBankGroupMode.byPaper.toJson()
+            ? PersonalBankGroupMode.byPaper
+            : PersonalBankGroupMode.byKnowledgePoint;
+        paper = await api.pbWrongRedoPaper(
+          biz,
+          widget.paperId,
+          mode: mode,
+          questionTypeId: widget.questionTypeId,
+          isSubjective: widget.isSubjective,
+        );
+      } else {
+        paper = await api.exerciseGetPaper(
+          biz,
+          widget.paperId,
+          settings: PracticeSettings(
+            questionCount: widget.questionCount ?? prefs.defaultQuestionCount,
+            startYear: widget.startYear,
+            endYear: widget.endYear,
+            excludeDone: widget.excludeDone,
+            onlyWrong: widget.onlyWrong,
+            deduplicateKnowledge: widget.deduplicateKnowledge,
+            questionTypeId: widget.questionTypeId,
+            kindId: widget.kindId,
+            code: widget.code,
+            singleQuestionMode: widget.singleQuestionMode,
+          ),
+        );
+      }
       if (!mounted) return;
       _answers.clear();
       _subAnswers.clear();
@@ -137,10 +191,13 @@ class _CupertinoCbtExercisePageState
       }
       setState(() {
         _paper = paper;
-        _elapsedSecs = paper.elapsedSecs;
+        _report = initialReport;
+        _elapsedSecs = initialReport?.elapsedSecs ?? paper.elapsedSecs;
         _loading = false;
       });
-      _startTimer();
+      if (initialReport == null) {
+        _startTimer();
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -372,6 +429,7 @@ class _CupertinoCbtExercisePageState
   }
 
   Future<void> _submitPaper() async {
+    if (_report != null) return;
     final paper = _paper;
     if (paper == null || _submitting) return;
     final confirmed = await showCupertinoConfirmDialog(

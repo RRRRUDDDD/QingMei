@@ -20,6 +20,12 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
   CourseFilterTab _tab = CourseFilterTab.all;
   BusinessType? _loadedBiz;
 
+  List<CourseProductType> _myTypes = const [];
+  String? _selectedProductType;
+  OpenCourseFilterOptions? _openFilters;
+  String? _selectedOpenCategoryId;
+  String? _selectedOpenTeacherId;
+
   final List<CourseSummary> _courses = [];
   int _pageNum = 1;
   int _total = 0;
@@ -32,8 +38,28 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _loadCourses(reset: true);
+      if (mounted) {
+        _loadFilterMeta();
+        _loadCourses(reset: true);
+      }
     });
+  }
+
+  Future<void> _loadFilterMeta() async {
+    final biz = ref.read(activeBusinessTypeProvider);
+    final api = ref.read(qingMeiApiProvider);
+    try {
+      final types = await api.courseMyTypes(biz);
+      if (mounted) {
+        setState(() => _myTypes = types);
+      }
+    } catch (_) {}
+    try {
+      final filters = await api.courseOpenFilters(biz);
+      if (mounted) {
+        setState(() => _openFilters = filters);
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadCourses({bool reset = true}) async {
@@ -59,6 +85,8 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
           ? await api.courseOpenList(
               OpenCourseQuery(
                 businessType: biz,
+                categoryId: _selectedOpenCategoryId,
+                teacherId: _selectedOpenTeacherId,
                 pageNum: nextPage,
                 pageSize: 20,
               ),
@@ -66,6 +94,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
           : await api.courseMyList(
               biz,
               _tab,
+              productTypeId: _selectedProductType,
               pageNum: nextPage,
               pageSize: 20,
             );
@@ -102,7 +131,15 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
     final biz = ref.watch(activeBusinessTypeProvider);
     if (_loadedBiz != null && _loadedBiz != biz && !_loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadCourses(reset: true);
+        if (mounted) {
+          setState(() {
+            _selectedProductType = null;
+            _selectedOpenCategoryId = null;
+            _selectedOpenTeacherId = null;
+          });
+          _loadFilterMeta();
+          _loadCourses(reset: true);
+        }
       });
     }
 
@@ -165,6 +202,79 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
                       ],
                     ),
                   ),
+                  if (_tab != CourseFilterTab.open && _myTypes.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: const Text('全部分类'),
+                            selected: _selectedProductType == null,
+                            onSelected: (_) {
+                              if (_selectedProductType != null) {
+                                setState(() => _selectedProductType = null);
+                                _loadCourses(reset: true);
+                              }
+                            },
+                          ),
+                          const SizedBox(width: 8),
+                          for (final t in _myTypes) ...[
+                            ChoiceChip(
+                              label: Text(t.name),
+                              selected: _selectedProductType == t.id,
+                              onSelected: (_) {
+                                if (_selectedProductType != t.id) {
+                                  setState(() => _selectedProductType = t.id);
+                                  _loadCourses(reset: true);
+                                }
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (_tab == CourseFilterTab.open &&
+                      _openFilters != null &&
+                      (_openFilters!.categories.isNotEmpty ||
+                          _openFilters!.teachers.isNotEmpty)) ...[
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: const Text('全部专题'),
+                            selected: _selectedOpenCategoryId == null,
+                            onSelected: (_) {
+                              if (_selectedOpenCategoryId != null) {
+                                setState(
+                                    () => _selectedOpenCategoryId = null);
+                                _loadCourses(reset: true);
+                              }
+                            },
+                          ),
+                          const SizedBox(width: 8),
+                          for (final c in _openFilters!.categories) ...[
+                            ChoiceChip(
+                              label: Text(c.name),
+                              selected: _selectedOpenCategoryId == c.id,
+                              onSelected: (_) {
+                                if (_selectedOpenCategoryId != c.id) {
+                                  setState(
+                                      () => _selectedOpenCategoryId = c.id);
+                                  _loadCourses(reset: true);
+                                }
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

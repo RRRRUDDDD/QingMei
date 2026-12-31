@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
@@ -31,6 +32,9 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
   CoursePackageDetail? _detail;
   List<CourseChapterNode> _chapters = const [];
   final Set<String> _expandedChapterIds = <String>{};
+  final Map<String, List<CourseLessonNode>> _subVideosByLessonId = {};
+  final Set<String> _loadingSubVideoIds = <String>{};
+  final Set<String> _expandedSubVideoIds = <String>{};
   bool _showIntro = false;
   bool _loading = true;
   Object? _error;
@@ -100,7 +104,78 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
     return search(nodes) ?? firstAny;
   }
 
-  void _openLesson(CourseLessonNode lesson) {
+  Future<void> _toggleSubVideos(CourseLessonNode lesson) async {
+    final lid = lesson.lessonId;
+    if (_expandedSubVideoIds.contains(lid)) {
+      setState(() => _expandedSubVideoIds.remove(lid));
+      return;
+    }
+    setState(() => _expandedSubVideoIds.add(lid));
+    if (_subVideosByLessonId.containsKey(lid) ||
+        _loadingSubVideoIds.contains(lid)) {
+      return;
+    }
+    setState(() => _loadingSubVideoIds.add(lid));
+    try {
+      final resolvedSku = (_detail?.skuId?.isNotEmpty ?? false)
+          ? _detail!.skuId
+          : widget.skuId;
+      final subs = await ref.read(qingMeiApiProvider).courseSubVideos(
+            widget.packageId,
+            lid,
+            skuId: resolvedSku,
+          );
+      if (!mounted) return;
+      setState(() {
+        _subVideosByLessonId[lid] = subs;
+        _loadingSubVideoIds.remove(lid);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingSubVideoIds.remove(lid));
+      showQingMeiSnackBar(context, '加载子课节失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _openLiveLesson(CourseLessonNode lesson) async {
+    final detail = _detail;
+    final courseId = (detail?.courseId.isNotEmpty ?? false)
+        ? detail!.courseId
+        : widget.packageId;
+    final resolvedSku = (detail?.skuId?.isNotEmpty ?? false)
+        ? detail!.skuId!
+        : (widget.skuId ?? '');
+    final serial = (lesson.videoId?.isNotEmpty ?? false)
+        ? lesson.videoId!
+        : lesson.lessonId;
+    try {
+      final entry = await ref.read(qingMeiApiProvider).courseLiveEntry(
+            serial,
+            courseId,
+            skuId: resolvedSku.isNotEmpty ? resolvedSku : null,
+          );
+      if (!mounted) return;
+      if (entry.entryUrl.isNotEmpty) {
+        final uri = Uri.tryParse(entry.entryUrl);
+        if (uri != null &&
+            await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+          return;
+        }
+      }
+      if (!mounted) return;
+      showQingMeiSnackBar(context, '暂未获取到直播间入口，将尝试进入录播回放');
+    } catch (_) {
+      if (!mounted) return;
+      showQingMeiSnackBar(context, '直播尚未开播或已转为录播，正在进入课时页');
+    }
+    _openLesson(lesson, bypassLiveCheck: true);
+  }
+
+  void _openLesson(CourseLessonNode lesson, {bool bypassLiveCheck = false}) {
+    if (lesson.isLive && !bypassLiveCheck) {
+      _openLiveLesson(lesson);
+      return;
+    }
     final detail = _detail;
     final courseId = (detail?.courseId.isNotEmpty ?? false)
         ? detail!.courseId
@@ -114,6 +189,8 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
       'courseId': courseId,
       'title': lesson.title,
       if (resolvedSku.isNotEmpty) 'specId': resolvedSku,
+      if (lesson.isSubVideo) 'isSubVideo': 'true',
+      if (lesson.isLive) 'isLive': 'true',
     };
     context.push('/course/$pkgEnc/lesson/$lessonEnc?${Uri(queryParameters: params).query}');
   }
@@ -556,7 +633,50 @@ class _CourseDetailPageState extends ConsumerState<CourseDetailPage> {
                   _LessonTile(
                     lesson: lesson,
                     onTap: () => _openLesson(lesson),
+                    subVideosExpanded:
+                        _expandedSubVideoIds.contains(lesson.lessonId),
+                    loadingSubVideos:
+                        _loadingSubVideoIds.contains(lesson.lessonId),
+                    onToggleSubVideos: lesson.hasSubVideo
+                        ? () => _toggleSubVideos(lesson)
+                        : null,
                   ),
+                  if (_expandedSubVideoIds.contains(lesson.lessonId))
+                    Padding(
+                      padding: const EdgeInsets.only(left: 20, top: 6),
+                      child: _loadingSubVideoIds.contains(lesson.lessonId)
+                          ? const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 8),
+                              child: LinearProgressIndicator(minHeight: 2.5),
+                            )
+                          : (_subVideosByLessonId[lesson.lessonId]?.isEmpty ??
+                                  true)
+                              ? Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Text(
+                                    '暂无子课节',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                )
+                              : Column(
+                                  children: [
+                                    for (final sub in _subVideosByLessonId[
+                                        lesson.lessonId]!) ...[
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 6),
+                                        child: _LessonTile(
+                                          lesson: sub,
+                                          onTap: () => _openLesson(sub),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                    ),
                 ],
               ],
             ),
@@ -649,9 +769,18 @@ class _TeacherCapsule extends StatelessWidget {
 }
 
 class _LessonTile extends StatelessWidget {
-  const _LessonTile({required this.lesson, required this.onTap});
+  const _LessonTile({
+    required this.lesson,
+    required this.onTap,
+    this.subVideosExpanded = false,
+    this.loadingSubVideos = false,
+    this.onToggleSubVideos,
+  });
   final CourseLessonNode lesson;
   final VoidCallback onTap;
+  final bool subVideosExpanded;
+  final bool loadingSubVideos;
+  final VoidCallback? onToggleSubVideos;
 
   @override
   Widget build(BuildContext context) {
@@ -704,6 +833,13 @@ class _LessonTile extends StatelessWidget {
                       runSpacing: 5,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        if (lesson.studyStatus == 1 && !lesson.isLearned)
+                          _SmallBadge(
+                            icon: Icons.history_rounded,
+                            label: '最近学习',
+                            bg: cs.primaryContainer,
+                            fg: cs.onPrimaryContainer,
+                          ),
                         if (lesson.durationSecs > 0)
                           _SmallBadge(
                             icon: Icons.schedule_rounded,
@@ -716,9 +852,16 @@ class _LessonTile extends StatelessWidget {
                         if (lesson.isLive)
                           _SmallBadge(
                             icon: Icons.live_tv_rounded,
-                            label: '直播',
+                            label: '直播课',
                             bg: cs.tertiaryContainer,
                             fg: cs.onTertiaryContainer,
+                          ),
+                        if (lesson.isSubVideo)
+                          _SmallBadge(
+                            icon: Icons.subdirectory_arrow_right_rounded,
+                            label: '子课节',
+                            bg: ext.surfaceContainer,
+                            fg: cs.primary,
                           ),
                         if (lesson.hasWare)
                           _SmallBadge(
@@ -746,7 +889,27 @@ class _LessonTile extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
+              if (onToggleSubVideos != null) ...[
+                const SizedBox(width: 4),
+                TextButton.icon(
+                  onPressed: loadingSubVideos ? null : onToggleSubVideos,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  icon: Icon(
+                    subVideosExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.video_library_outlined,
+                    size: 16,
+                  ),
+                  label: Text(
+                    subVideosExpanded ? '收起' : '子视频',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 4),
               Icon(
                 Icons.chevron_right_rounded,
                 size: 20,

@@ -23,6 +23,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
   bool _loadingLobby = true;
   Object? _lobbyError;
   QuestionBankLobby? _lobby;
+  QuestionBankTab? _selectedLobbyTab;
   CatalogMode _catalogMode = CatalogMode.knowledgeNetwork;
   final Set<String> _expandedSubjectIds = <String>{};
   final Map<String, List<CatalogNode>> _subjectTrees = {};
@@ -65,6 +66,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
   Future<void> _loadAllForCurrentBiz() async {
     final biz = ref.read(activeBusinessTypeProvider);
     _loadedBiz = biz;
+    _selectedLobbyTab = null;
     _expandedSubjectIds.clear();
     _subjectTrees.clear();
     _selectedSmartSubjects.clear();
@@ -178,6 +180,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
             subject.id,
             parentId: subject.subjectId,
             mode: _catalogMode,
+            isSubjective: subject.isSubjective,
           );
       if (!mounted) return;
       setState(() {
@@ -208,6 +211,14 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
       'subjective': '$isSubjective',
       'kindId': '$kindId',
       'code': '${code ?? kindId}',
+      'questionCount': '${_practiceSettings.questionCount}',
+      if (_practiceSettings.startYear != null)
+        'startYear': '${_practiceSettings.startYear}',
+      if (_practiceSettings.endYear != null)
+        'endYear': '${_practiceSettings.endYear}',
+      if (_practiceSettings.excludeDone) 'excludeDone': 'true',
+      if (_practiceSettings.onlyWrong) 'onlyWrong': 'true',
+      if (_practiceSettings.deduplicateKnowledge) 'deduplicateKnowledge': 'true',
       if (questionTypeId != null && questionTypeId.isNotEmpty)
         'questionTypeId': questionTypeId,
     };
@@ -219,7 +230,9 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     setState(() => _generatingSmart = true);
     try {
       final biz = ref.read(activeBusinessTypeProvider);
-      final created = await ref.read(qingMeiApiProvider).qbGenerateSmartVolume(
+      final paper = await ref
+          .read(qingMeiApiProvider)
+          .qbGenerateSmartVolumePaper(
             SmartVolumeRequest(
               businessType: biz,
               subjectIds: _selectedSmartSubjects.toList(),
@@ -231,12 +244,27 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
             ),
           );
       if (!mounted) return;
+      final created = SmartVolumeCatalogItem(
+        id: paper.paperId,
+        title: paper.title.isNotEmpty ? paper.title : '智能组卷',
+        totalCount: paper.questions.length,
+        doneCount: 0,
+      );
       setState(() {
-        _smartVolumes = [created, ..._smartVolumes];
+        _smartVolumes = [
+          created,
+          ..._smartVolumes.where((e) => e.id != created.id),
+        ];
         _generatingSmart = false;
       });
       showQingMeiSnackBar(context, '已生成试卷：「${created.title}」');
-      _openExercise(created.id, created.title, isSubjective: false);
+      _openExercise(
+        paper.paperId,
+        created.title,
+        isSubjective: paper.isSubjective,
+        kindId: 1,
+        code: 9,
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _generatingSmart = false);
@@ -252,6 +280,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     int count = _practiceSettings.questionCount;
     bool excludeDone = _practiceSettings.excludeDone;
     bool onlyWrong = _practiceSettings.onlyWrong;
+    bool deduplicateKnowledge = _practiceSettings.deduplicateKnowledge;
     final startYearCtrl = TextEditingController(
       text: _practiceSettings.startYear?.toString() ?? '',
     );
@@ -301,6 +330,13 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                   title: const Text('仅刷错题'),
                   value: onlyWrong,
                   onChanged: (v) => setModalState(() => onlyWrong = v),
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('考点去重'),
+                  value: deduplicateKnowledge,
+                  onChanged: (v) =>
+                      setModalState(() => deduplicateKnowledge = v),
                 ),
                 const SizedBox(height: 12),
                 Text(
@@ -368,6 +404,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
           endYear: endYear,
           excludeDone: excludeDone,
           onlyWrong: onlyWrong,
+          deduplicateKnowledge: deduplicateKnowledge,
         );
       });
       final prefs = ref.read(preferencesProvider);
@@ -384,9 +421,24 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
   }
 
   Future<void> _showClearRecordsModal() async {
+    final biz = ref.read(activeBusinessTypeProvider);
     ClearRecordScope scope = ClearRecordScope.objective1;
+    String cleanUpType = '0'; // "0": 考点/知识点, "1": 试卷, "2": 课后练
     bool clearAll = true;
     bool submitting = false;
+
+    final scopeOptions = biz == BusinessType.fashuo
+        ? const [
+            (ClearRecordScope.objective1, '基础课/综合课'),
+            (ClearRecordScope.subjective, '主观题'),
+            (ClearRecordScope.suji, '速记/法条'),
+          ]
+        : const [
+            (ClearRecordScope.objective1, '客观卷一'),
+            (ClearRecordScope.objective2, '客观卷二'),
+            (ClearRecordScope.subjective, '主观题'),
+            (ClearRecordScope.suji, '速记/法条'),
+          ];
 
     await showAdaptiveDialogOrSheet<void>(
       context: context,
@@ -431,16 +483,37 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final entry in const [
-                      (ClearRecordScope.objective1, '客观卷一'),
-                      (ClearRecordScope.objective2, '客观卷二'),
-                      (ClearRecordScope.subjective, '主观题'),
-                      (ClearRecordScope.suji, '速记/法条'),
-                    ])
+                    for (final entry in scopeOptions)
                       ChoiceChip(
                         label: Text(entry.$2),
                         selected: scope == entry.$1,
                         onSelected: (_) => setModalState(() => scope = entry.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '清空维度',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in const [
+                      ('0', '按知识点'),
+                      ('1', '按试卷'),
+                      ('2', '课后练习'),
+                    ])
+                      ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: cleanUpType == entry.$1,
+                        onSelected: (_) =>
+                            setModalState(() => cleanUpType = entry.$1),
                       ),
                   ],
                 ),
@@ -470,7 +543,6 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                           : () async {
                               setModalState(() => submitting = true);
                               try {
-                                final biz = ref.read(activeBusinessTypeProvider);
                                 await ref
                                     .read(qingMeiApiProvider)
                                     .qbClearRecords(
@@ -479,6 +551,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                                         scope: scope,
                                         clearAll: clearAll,
                                       ),
+                                      cleanUpType: cleanUpType,
                                     );
                                 if (ctx.mounted) Navigator.of(ctx).pop();
                                 if (mounted) {
@@ -542,8 +615,22 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
               delegate: SliverChildListDelegate([
                 QingMeiPageHeader(
                   title: '${biz.displayName}题库',
+                  subtitle: _lobby != null && _lobby!.subjects.isNotEmpty
+                      ? (() {
+                          final total = _lobby!.subjects
+                              .fold<int>(0, (s, e) => s + e.totalCount);
+                          final done = _lobby!.subjects
+                              .fold<int>(0, (s, e) => s + e.doneCount);
+                          return total > 0 ? '已刷 $done / $total 题' : null;
+                        })()
+                      : null,
                   icon: Icons.quiz_rounded,
                   actions: [
+                    FilledButton.tonalIcon(
+                      onPressed: () => context.push('/data-report'),
+                      icon: const Icon(Icons.insights_rounded, size: 17),
+                      label: const Text('数据报告'),
+                    ),
                     OutlinedButton.icon(
                       onPressed: _showPracticeSettingsModal,
                       icon: const Icon(Icons.tune_rounded, size: 17),
@@ -665,8 +752,41 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
         onRetry: () => _loadLobby(ref.read(activeBusinessTypeProvider)),
       );
     }
-    final subjects = _lobby?.subjects ?? const <QuestionTypeItem>[];
-    if (subjects.isEmpty) {
+    final allSubjects = _lobby?.subjects ?? const <QuestionTypeItem>[];
+    final tabs = _lobby?.tabs ?? const <QuestionBankTab>[];
+    final activeTab = _selectedLobbyTab;
+    final subjects = activeTab == null
+        ? allSubjects
+        : allSubjects.where((s) {
+            switch (activeTab) {
+              case QuestionBankTab.fakaoSubjective:
+              case QuestionBankTab.fashuoSubjective:
+                return s.isSubjective;
+              case QuestionBankTab.fakaoObjective1:
+                return !s.isSubjective &&
+                    (s.name.contains('卷一') ||
+                        s.name.contains('刑') ||
+                        s.name.contains('行政') ||
+                        s.name.contains('法理') ||
+                        s.name.contains('宪法') ||
+                        s.name.contains('理论') ||
+                        s.name.contains('三国') ||
+                        s.name.contains('司职'));
+              case QuestionBankTab.fakaoObjective2:
+                return !s.isSubjective &&
+                    !(s.name.contains('卷一') ||
+                        s.name.contains('刑') ||
+                        s.name.contains('行政') ||
+                        s.name.contains('法理') ||
+                        s.name.contains('宪法') ||
+                        s.name.contains('理论') ||
+                        s.name.contains('三国') ||
+                        s.name.contains('司职'));
+              case QuestionBankTab.fashuoObjective:
+                return !s.isSubjective;
+            }
+          }).toList();
+    if (allSubjects.isEmpty) {
       return const QingMeiEmptyView(
         icon: Icons.folder_open_rounded,
         title: '暂无科目',
@@ -676,6 +796,36 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (tabs.length > 1) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('全部板块'),
+                  selected: _selectedLobbyTab == null,
+                  onSelected: (_) {
+                    if (_selectedLobbyTab != null) {
+                      setState(() => _selectedLobbyTab = null);
+                    }
+                  },
+                ),
+                const SizedBox(width: 8),
+                for (final tab in tabs) ...[
+                  ChoiceChip(
+                    label: Text(tab.label),
+                    selected: _selectedLobbyTab == tab,
+                    onSelected: (_) {
+                      setState(() => _selectedLobbyTab = tab);
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -1260,6 +1410,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                   onTap: () => _openExercise(
                     _smartVolumes[i].id,
                     _smartVolumes[i].title,
+                    code: 9,
                   ),
                   child: Row(
                     children: [
@@ -1313,6 +1464,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                         onPressed: () => _openExercise(
                           _smartVolumes[i].id,
                           _smartVolumes[i].title,
+                          code: 9,
                         ),
                         child: const Text('进入'),
                       ),
@@ -1411,6 +1563,7 @@ class _CatalogTreeTileState extends ConsumerState<_CatalogTreeTile> {
               widget.node.questionTypeId ?? widget.subjectId,
               parentId: widget.node.id,
               mode: widget.catalogMode,
+              isSubjective: widget.isSubjective,
             );
         if (!mounted) return;
         setState(() {

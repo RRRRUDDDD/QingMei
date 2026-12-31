@@ -398,6 +398,22 @@ class _CupertinoQuestionBankPageState
                         vertical: 7,
                       ),
                       minimumSize: Size.zero,
+                      onPressed: () => context.push('/data-report'),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(CupertinoIcons.chart_bar_alt_fill, size: 15),
+                          SizedBox(width: 5),
+                          Text('数据报告', style: TextStyle(fontSize: 13.5)),
+                        ],
+                      ),
+                    ),
+                    CupertinoButton.tinted(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      minimumSize: Size.zero,
                       onPressed: _showPracticeSettingsModal,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -490,36 +506,31 @@ class _CupertinoQuestionBankPageState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            const CupertinoSectionHeader(
-              title: '目录维度',
-              padding: EdgeInsets.zero,
-            ),
-            const Spacer(),
-            CupertinoSlidingSegmentedControl<CatalogMode>(
-              groupValue: _catalogMode,
-              children: const {
-                CatalogMode.knowledgeNetwork: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  child: Text('考点网络', style: TextStyle(fontSize: 12.5)),
-                ),
-                CatalogMode.chapter: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  child: Text('章节目录', style: TextStyle(fontSize: 12.5)),
-                ),
-              },
-              onValueChanged: (mode) {
-                if (mode == null || mode == _catalogMode) return;
-                setState(() => _catalogMode = mode);
-                for (final s in subjects) {
-                  if (_expandedSubjectIds.contains(s.id)) {
-                    _fetchSubjectTree(s);
-                  }
+        CupertinoSectionHeader(
+          title: '目录维度',
+          padding: EdgeInsets.zero,
+          trailing: CupertinoSlidingSegmentedControl<CatalogMode>(
+            groupValue: _catalogMode,
+            children: const {
+              CatalogMode.knowledgeNetwork: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                child: Text('考点网络', style: TextStyle(fontSize: 12.5)),
+              ),
+              CatalogMode.chapter: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                child: Text('章节目录', style: TextStyle(fontSize: 12.5)),
+              ),
+            },
+            onValueChanged: (mode) {
+              if (mode == null || mode == _catalogMode) return;
+              setState(() => _catalogMode = mode);
+              for (final s in subjects) {
+                if (_expandedSubjectIds.contains(s.id)) {
+                  _fetchSubjectTree(s);
                 }
-              },
-            ),
-          ],
+              }
+            },
+          ),
         ),
         const SizedBox(height: 12),
         for (final subject in subjects) ...[
@@ -745,32 +756,27 @@ class _CupertinoQuestionBankPageState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            const CupertinoSectionHeader(
-              title: '真题试卷',
-              padding: EdgeInsets.zero,
-            ),
-            const Spacer(),
-            CupertinoSlidingSegmentedControl<bool>(
-              groupValue: _pastExamsSubjective,
-              children: const {
-                false: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  child: Text('客观卷', style: TextStyle(fontSize: 12.5)),
-                ),
-                true: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  child: Text('主观卷', style: TextStyle(fontSize: 12.5)),
-                ),
-              },
-              onValueChanged: (v) {
-                if (v == null || v == _pastExamsSubjective) return;
-                setState(() => _pastExamsSubjective = v);
-                _loadPastExams(biz);
-              },
-            ),
-          ],
+        CupertinoSectionHeader(
+          title: '真题试卷',
+          padding: EdgeInsets.zero,
+          trailing: CupertinoSlidingSegmentedControl<bool>(
+            groupValue: _pastExamsSubjective,
+            children: const {
+              false: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                child: Text('客观卷', style: TextStyle(fontSize: 12.5)),
+              ),
+              true: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                child: Text('主观卷', style: TextStyle(fontSize: 12.5)),
+              ),
+            },
+            onValueChanged: (v) {
+              if (v == null || v == _pastExamsSubjective) return;
+              setState(() => _pastExamsSubjective = v);
+              _loadPastExams(biz);
+            },
+          ),
         ),
         const SizedBox(height: 12),
         if (_loadingPastExams)

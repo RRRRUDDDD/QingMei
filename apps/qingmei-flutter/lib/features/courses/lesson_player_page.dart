@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
@@ -23,6 +26,9 @@ class LessonPlayerPage extends ConsumerStatefulWidget {
     this.courseId,
     this.specId,
     this.lessonTitle,
+    this.isSubVideo = false,
+    this.isLive = false,
+    this.initialPositionSecs,
   });
 
   final String packageId;
@@ -30,6 +36,9 @@ class LessonPlayerPage extends ConsumerStatefulWidget {
   final String? courseId;
   final String? specId;
   final String? lessonTitle;
+  final bool isSubVideo;
+  final bool isLive;
+  final int? initialPositionSecs;
 
   @override
   ConsumerState<LessonPlayerPage> createState() => _LessonPlayerPageState();
@@ -45,7 +54,13 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
 
   late String _activeLessonId;
   String? _activeLessonTitle;
+  late bool _activeIsSubVideo;
+  late bool _activeIsLive;
   String? _resolvedSpecId;
+  String? _resolvedCourseId;
+  final Map<String, List<CourseLessonNode>> _subVideosByLessonId = {};
+  final Set<String> _expandedSubVideoIds = <String>{};
+  final Set<String> _loadingSubVideoIds = <String>{};
 
   LessonPlayInfo? _playInfo;
   bool _loadingPlay = true;
@@ -80,9 +95,11 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   int _currentPositionSecs = 0;
 
   String get _effectiveCourseId =>
-      (widget.courseId != null && widget.courseId!.isNotEmpty)
-          ? widget.courseId!
-          : widget.packageId;
+      (_resolvedCourseId != null && _resolvedCourseId!.isNotEmpty)
+          ? _resolvedCourseId!
+          : ((widget.courseId != null && widget.courseId!.isNotEmpty)
+              ? widget.courseId!
+              : widget.packageId);
 
   String? get _effectiveSpecId =>
       (_resolvedSpecId != null && _resolvedSpecId!.isNotEmpty)
@@ -97,10 +114,18 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     _tabController = TabController(length: 5, vsync: this);
     _activeLessonId = widget.lessonId;
     _activeLessonTitle = widget.lessonTitle;
+    _activeIsSubVideo = widget.isSubVideo;
+    _activeIsLive = widget.isLive;
     _resolvedSpecId = widget.specId;
+    _resolvedCourseId = widget.courseId;
     _loadCatalog();
     _loadRank();
-    _loadLessonBundle(_activeLessonId);
+    _loadLessonBundle(
+      _activeLessonId,
+      isSubVideo: _activeIsSubVideo,
+      isLive: _activeIsLive,
+      overrideStartPosSecs: widget.initialPositionSecs,
+    );
   }
 
   @override
@@ -131,8 +156,11 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         skuId: _effectiveSpecId,
       );
       final hadSpec = _effectiveSpecId != null;
+      final prevCourseId = _effectiveCourseId;
       final nextSpec =
           (detail.skuId != null && detail.skuId!.isNotEmpty) ? detail.skuId : _resolvedSpecId;
+      final nextCourseId =
+          detail.courseId.isNotEmpty ? detail.courseId : _resolvedCourseId;
       var chapters = detail.chapters;
       if (chapters.isEmpty) {
         chapters = await api.courseMainVideos(
@@ -144,11 +172,23 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       setState(() {
         _chapters = chapters;
         _resolvedSpecId = nextSpec;
+        _resolvedCourseId = nextCourseId;
         _loadingCatalog = false;
       });
-      if (!hadSpec && nextSpec != null && nextSpec.isNotEmpty) {
+      final specResolved = !hadSpec && nextSpec != null && nextSpec.isNotEmpty;
+      final courseChanged =
+          nextCourseId != null && nextCourseId.isNotEmpty && nextCourseId != prevCourseId;
+      if (specResolved || courseChanged) {
         _loadRank();
         _loadNote(_activeLessonId);
+        _loadWares(_activeLessonId);
+        if (_playError != null || _playInfo == null) {
+          _loadLessonBundle(
+            _activeLessonId,
+            isSubVideo: _activeIsSubVideo,
+            isLive: _activeIsLive,
+          );
+        }
       }
     } catch (_) {
       if (!mounted) return;
@@ -156,9 +196,16 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     }
   }
 
-  Future<void> _loadLessonBundle(String lessonId) async {
+  Future<void> _loadLessonBundle(
+    String lessonId, {
+    bool isSubVideo = false,
+    bool isLive = false,
+    int? overrideStartPosSecs,
+  }) async {
     setState(() {
       _activeLessonId = lessonId;
+      _activeIsSubVideo = isSubVideo;
+      _activeIsLive = isLive;
       _loadingPlay = true;
       _playError = null;
       _playInfo = null;
@@ -174,7 +221,10 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     final api = ref.read(qingMeiApiProvider);
     final catalogLesson = _findLessonInCatalog(_chapters, lessonId);
     String? resolvedVideoId = catalogLesson?.fileId ?? catalogLesson?.videoId;
-    bool isSubVideo = false;
+    bool effectiveIsSubVideo = isSubVideo || (catalogLesson?.isSubVideo ?? false);
+    if (catalogLesson?.isLive == true) {
+      _activeIsLive = true;
+    }
 
     // Kick off wares & note immediately (independent of play info)
     final independentTasks = Future.wait([
@@ -184,24 +234,50 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
 
     // Load play info first so decrypted fileId & videoMark are available for AI summary & exercises
     try {
-      final info = await api.courseLessonPlayInfo(
+      final rawInfo = await api.courseLessonPlayInfo(
         lessonId,
         productId: _effectiveCourseId,
         skuId: _effectiveSpecId,
+        isSubVideo: effectiveIsSubVideo,
       );
       if (!mounted || _activeLessonId != lessonId) return;
+      final startSecs = (overrideStartPosSecs != null && overrideStartPosSecs > 0)
+          ? overrideStartPosSecs
+          : rawInfo.lastPlayPosition;
+      final info = (overrideStartPosSecs != null && overrideStartPosSecs > 0)
+          ? LessonPlayInfo(
+              lessonId: rawInfo.lessonId,
+              title: rawInfo.title,
+              appId: rawInfo.appId,
+              fileId: rawInfo.fileId,
+              videoSign: rawInfo.videoSign,
+              psign: rawInfo.psign,
+              audioPsign: rawInfo.audioPsign,
+              licenseUrl: rawInfo.licenseUrl,
+              playUrl: rawInfo.playUrl,
+              audioUrl: rawInfo.audioUrl,
+              waterMarkDto: rawInfo.waterMarkDto,
+              lastPlayPosition: startSecs,
+              durationSecs: rawInfo.durationSecs,
+              hasBuy: rawInfo.hasBuy,
+              audition: rawInfo.audition,
+              saleModel: rawInfo.saleModel,
+              supportsAudioOnly: rawInfo.supportsAudioOnly,
+              videoMark: rawInfo.videoMark,
+            )
+          : rawInfo;
       setState(() {
         _playInfo = info;
         if (info.title.isNotEmpty) _activeLessonTitle = info.title;
-        _currentPositionSecs = info.lastPlayPosition;
-        _playerController.currentPositionSecs = info.lastPlayPosition;
+        _currentPositionSecs = startSecs;
+        _playerController.currentPositionSecs = startSecs;
         _loadingPlay = false;
       });
 
       if (info.fileId != null && info.fileId!.isNotEmpty) {
         resolvedVideoId = info.fileId;
       }
-      isSubVideo = info.videoMark == 1;
+      effectiveIsSubVideo = effectiveIsSubVideo || info.videoMark == 1;
     } catch (e) {
       if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
@@ -218,9 +294,98 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       _loadExercises(
         lessonId,
         videoId: resolvedVideoId,
-        isSubVideo: isSubVideo,
+        isSubVideo: effectiveIsSubVideo,
       ),
     ]);
+  }
+
+  void _handlePlaybackHeartbeat({
+    required int positionSecs,
+    required int durationSecs,
+    required double playbackRate,
+    required bool isPaused,
+    required bool isEnded,
+    required int viewTimeMs,
+  }) {
+    final info = _playInfo;
+    if (info == null) return;
+    final api = ref.read(qingMeiApiProvider);
+    unawaited(
+      api
+          .courseReportHeartbeat(
+            LessonHeartbeatRequest(
+              lessonId: _activeLessonId,
+              productId: _effectiveCourseId,
+              skuId: _effectiveSpecId,
+              playPosSecs: positionSecs.toDouble(),
+              durationSecs: (durationSecs > 0 ? durationSecs : info.durationSecs)
+                  .toDouble(),
+              playbackRate: playbackRate,
+              isPaused: isPaused,
+              isEnded: isEnded,
+              isLive: _activeIsLive,
+              whetherAudition: info.audition,
+              viewTimeMs: viewTimeMs,
+            ),
+          )
+          .catchError((_) {}),
+    );
+  }
+
+  Future<void> _openLiveRoom() async {
+    final serial = (_playInfo?.fileId?.isNotEmpty ?? false)
+        ? _playInfo!.fileId!
+        : _activeLessonId;
+    try {
+      final entry = await ref.read(qingMeiApiProvider).courseLiveEntry(
+            serial,
+            _effectiveCourseId,
+            skuId: _effectiveSpecId,
+          );
+      if (!mounted) return;
+      if (entry.entryUrl.isNotEmpty) {
+        final uri = Uri.tryParse(entry.entryUrl);
+        if (uri != null &&
+            await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+          return;
+        }
+      }
+      if (!mounted) return;
+      showQingMeiSnackBar(context, '暂未获取到直播间入口，请稍后再试', isError: true);
+    } catch (e) {
+      if (mounted) {
+        showQingMeiSnackBar(context, '获取直播间入口失败：$e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _toggleSubVideosInCatalog(CourseLessonNode lesson) async {
+    final lid = lesson.lessonId;
+    if (_expandedSubVideoIds.contains(lid)) {
+      setState(() => _expandedSubVideoIds.remove(lid));
+      return;
+    }
+    setState(() => _expandedSubVideoIds.add(lid));
+    if (_subVideosByLessonId.containsKey(lid) ||
+        _loadingSubVideoIds.contains(lid)) {
+      return;
+    }
+    setState(() => _loadingSubVideoIds.add(lid));
+    try {
+      final subs = await ref.read(qingMeiApiProvider).courseSubVideos(
+            widget.packageId,
+            lid,
+            skuId: _effectiveSpecId,
+          );
+      if (!mounted) return;
+      setState(() {
+        _subVideosByLessonId[lid] = subs;
+        _loadingSubVideoIds.remove(lid);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingSubVideoIds.remove(lid));
+    }
   }
 
   Future<void> _loadAiSummary(String fileId) async {
@@ -450,6 +615,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         key: _playerWidgetKey,
         playInfo: _playInfo!,
         controller: _playerController,
+        onHeartbeat: _handlePlaybackHeartbeat,
         onPositionChanged: (secs) {
           if (mounted && secs != _currentPositionSecs) {
             setState(() => _currentPositionSecs = secs);
@@ -611,9 +777,26 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
 
     if (_playError != null || _playInfo == null) {
       return QingMeiSectionCard(
-        child: QingMeiErrorView(
-          error: _playError ?? '无法获取播放地址',
-          onRetry: () => _loadLessonBundle(_activeLessonId),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QingMeiErrorView(
+              error: _playError ?? '无法获取播放地址',
+              onRetry: () => _loadLessonBundle(
+                _activeLessonId,
+                isSubVideo: _activeIsSubVideo,
+                isLive: _activeIsLive,
+              ),
+            ),
+            if (_activeIsLive) ...[
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: _openLiveRoom,
+                icon: const Icon(Icons.live_tv_rounded, size: 17),
+                label: const Text('进入官方直播间'),
+              ),
+            ],
+          ],
         ),
       );
     }
@@ -626,6 +809,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
           key: _playerWidgetKey,
           playInfo: info,
           controller: _playerController,
+          onHeartbeat: _handlePlaybackHeartbeat,
           onPositionChanged: (secs) {
             if (mounted && secs != _currentPositionSecs) {
               setState(() => _currentPositionSecs = secs);
@@ -638,6 +822,17 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
             }
           },
         ),
+        if (_activeIsLive) ...[
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton.tonalIcon(
+              onPressed: _openLiveRoom,
+              icon: const Icon(Icons.live_tv_rounded, size: 16),
+              label: const Text('打开拓课云直播间'),
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         QingMeiSectionCard(
           padding: const EdgeInsets.all(14),
@@ -922,81 +1117,173 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
             Builder(
               builder: (context) {
                 final isCurrent = lesson.lessonId == _activeLessonId;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Material(
-                    color: isCurrent ? cs.primaryContainer : ext.surfacePaper,
-                    borderRadius: BorderRadius.circular(12),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () {
-                        if (!isCurrent) {
-                          _activeLessonTitle = lesson.title;
-                          _loadLessonBundle(lesson.lessonId);
-                        }
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
+                final subsExpanded =
+                    _expandedSubVideoIds.contains(lesson.lessonId);
+                final subsLoading =
+                    _loadingSubVideoIds.contains(lesson.lessonId);
+                final subs = _subVideosByLessonId[lesson.lessonId] ?? const [];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Material(
+                        color:
+                            isCurrent ? cs.primaryContainer : ext.surfacePaper,
+                        borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isCurrent ? cs.primary : ext.borderSubtle,
+                          onTap: () {
+                            if (!isCurrent) {
+                              _activeLessonTitle = lesson.title;
+                              _loadLessonBundle(
+                                lesson.lessonId,
+                                isSubVideo: lesson.isSubVideo,
+                                isLive: lesson.isLive,
+                              );
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color:
+                                    isCurrent ? cs.primary : ext.borderSubtle,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isCurrent
+                                      ? Icons.equalizer_rounded
+                                      : (lesson.isLearned
+                                          ? Icons.check_circle_rounded
+                                          : Icons.play_circle_outline_rounded),
+                                  size: 18,
+                                  color: isCurrent
+                                      ? cs.primary
+                                      : (lesson.isLearned
+                                          ? ext.success
+                                          : cs.onSurfaceVariant),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    lesson.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: isCurrent
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: isCurrent
+                                          ? cs.onPrimaryContainer
+                                          : cs.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                if (lesson.hasSubVideo)
+                                  IconButton(
+                                    tooltip: subsExpanded ? '收起子课节' : '展开子课节',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: subsLoading
+                                        ? null
+                                        : () =>
+                                            _toggleSubVideosInCatalog(lesson),
+                                    icon: Icon(
+                                      subsExpanded
+                                          ? Icons.expand_less_rounded
+                                          : Icons.expand_more_rounded,
+                                      size: 18,
+                                    ),
+                                  ),
+                                if (lesson.durationSecs > 0) ...[
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    formatDurationSecs(lesson.durationSecs),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: isCurrent
+                                          ? cs.onPrimaryContainer
+                                          : cs.onSurfaceVariant,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              isCurrent
-                                  ? Icons.equalizer_rounded
-                                  : (lesson.isLearned
-                                      ? Icons.check_circle_rounded
-                                      : Icons.play_circle_outline_rounded),
-                              size: 18,
-                              color: isCurrent
-                                  ? cs.primary
-                                  : (lesson.isLearned
-                                      ? ext.success
-                                      : cs.onSurfaceVariant),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                lesson.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight:
-                                      isCurrent ? FontWeight.w700 : FontWeight.w500,
-                                  color: isCurrent
-                                      ? cs.onPrimaryContainer
-                                      : cs.onSurface,
-                                ),
-                              ),
-                            ),
-                            if (lesson.durationSecs > 0) ...[
-                              const SizedBox(width: 6),
-                              Text(
-                                formatDurationSecs(lesson.durationSecs),
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: isCurrent
-                                      ? cs.onPrimaryContainer
-                                      : cs.onSurfaceVariant,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
                         ),
                       ),
                     ),
-                  ),
+                    if (subsExpanded)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 16, bottom: 6),
+                        child: subsLoading
+                            ? const LinearProgressIndicator(minHeight: 2)
+                            : Column(
+                                children: [
+                                  for (final sub in subs)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: Material(
+                                        color: sub.lessonId == _activeLessonId
+                                            ? cs.primaryContainer
+                                            : ext.surfaceContainerLow,
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          onTap: () {
+                                            if (sub.lessonId !=
+                                                _activeLessonId) {
+                                              _activeLessonTitle = sub.title;
+                                              _loadLessonBundle(
+                                                sub.lessonId,
+                                                isSubVideo: true,
+                                                isLive: sub.isLive,
+                                              );
+                                            }
+                                          },
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 8),
+                                            child: Row(
+                                              children: [
+                                                Icon(
+                                                  Icons
+                                                      .subdirectory_arrow_right_rounded,
+                                                  size: 15,
+                                                  color: cs.primary,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: Text(
+                                                    sub.title,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                        fontSize: 12.5),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                      ),
+                  ],
                 );
               },
             ),

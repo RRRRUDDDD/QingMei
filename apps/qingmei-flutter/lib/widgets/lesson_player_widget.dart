@@ -412,11 +412,18 @@ String buildLessonPlayerHtml(
               try {
                 var r = Number(player.playbackRate && player.playbackRate()) || 1.0;
                 currentRate = r;
+                postToNative({ type: 'ratechange', rate: r });
               } catch (e) {}
             });
             player.on('play', function () { postToNative({ type: 'playing', playing: true }); });
             player.on('pause', function () { postToNative({ type: 'playing', playing: false }); });
-            player.on('ended', function () { postToNative({ type: 'playing', playing: false }); });
+            player.on('ended', function () {
+              postToNative({
+                type: 'ended',
+                position: Math.floor(getCurrentTime()),
+                duration: Math.floor(getDuration())
+              });
+            });
             player.on('error', function (err) {
               var msg = (err && err.data && (err.data.message || err.data.code)) || (err && err.message) || '视频加载异常';
               postToNative({ type: 'error', message: String(msg) });
@@ -515,10 +522,17 @@ String buildLessonPlayerHtml(
         });
         video.addEventListener('ratechange', function () {
           currentRate = Number(video.playbackRate) || 1.0;
+          postToNative({ type: 'ratechange', rate: currentRate });
         });
         video.addEventListener('play', function () { postToNative({ type: 'playing', playing: true }); });
         video.addEventListener('pause', function () { postToNative({ type: 'playing', playing: false }); });
-        video.addEventListener('ended', function () { postToNative({ type: 'playing', playing: false }); });
+        video.addEventListener('ended', function () {
+          postToNative({
+            type: 'ended',
+            position: Math.floor(getCurrentTime()),
+            duration: Math.floor(getDuration())
+          });
+        });
         video.addEventListener('error', function () {
           postToNative({ type: 'error', message: '音视频加载失败，请检查网络后重试' });
         });
@@ -596,6 +610,15 @@ String buildLessonPlayerHtml(
 ''';
 }
 
+typedef LessonHeartbeatCallback = void Function({
+  required int positionSecs,
+  required int durationSecs,
+  required double playbackRate,
+  required bool isPaused,
+  required bool isEnded,
+  required int viewTimeMs,
+});
+
 /// Unified compliant lesson & teacher-video player built on `flutter_inappwebview`:
 /// - Hosts official TCPlayer v5.1.0 for encrypted Tencent Cloud VOD (zero DRM bypass) and
 ///   HTML5 `<video>` + `hls.js` for direct streams inside a single Windows/Android WebView container.
@@ -608,6 +631,7 @@ class LessonPlayerWidget extends ConsumerStatefulWidget {
     this.controller,
     this.onPositionChanged,
     this.onInsertTimestamp,
+    this.onHeartbeat,
     this.compact = false,
   });
 
@@ -615,6 +639,7 @@ class LessonPlayerWidget extends ConsumerStatefulWidget {
   final QingMeiLessonPlayerController? controller;
   final ValueChanged<int>? onPositionChanged;
   final VoidCallback? onInsertTimestamp;
+  final LessonHeartbeatCallback? onHeartbeat;
 
   /// When `true` (e.g. inside the teacher-video explanation modal), hides the outer study toolbar
   /// and does not toggle the app-shell fullscreen provider.
@@ -633,6 +658,10 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
   bool _isFullscreen = false;
   int _positionSecs = 0;
   int _durationSecs = 0;
+  double _playbackRate = 1.0;
+  bool _hasStartedPlayback = false;
+  DateTime? _lastHeartbeatAt;
+  Timer? _heartbeatTimer;
 
   bool _preparing = true;
   bool _missingWebView2 = false;
@@ -666,10 +695,20 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
     if (oldWidget.playInfo.lessonId != widget.playInfo.lessonId ||
         oldWidget.playInfo.fileId != widget.playInfo.fileId ||
         oldWidget.playInfo.playUrl != widget.playInfo.playUrl) {
+      if (_hasStartedPlayback) {
+        _emitHeartbeat(
+          isPaused: true,
+          isEnded: false,
+          overrideCallback: oldWidget.onHeartbeat,
+        );
+      }
+      _stopHeartbeatTimer();
       _positionSecs = widget.playInfo.lastPlayPosition;
       _durationSecs = widget.playInfo.durationSecs;
       _audioOnly = false;
       _isPlaying = false;
+      _hasStartedPlayback = false;
+      _lastHeartbeatAt = null;
       _playerError = null;
       _setWakelock(false);
       _reloadCurrentPlayInfo();
@@ -678,6 +717,10 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
 
   @override
   void dispose() {
+    if (_hasStartedPlayback || _positionSecs > 0) {
+      _emitHeartbeat(isPaused: true, isEnded: true);
+    }
+    _stopHeartbeatTimer();
     widget.controller?._seekCallback = null;
     widget.controller?._pauseCallback = null;
     _setWakelock(false);
@@ -688,6 +731,42 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
     _loopbackHost = null;
     _webController = null;
     super.dispose();
+  }
+
+  void _startHeartbeatTimer() {
+    _heartbeatTimer?.cancel();
+    _lastHeartbeatAt ??= DateTime.now();
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (!mounted || !_isPlaying) return;
+      _emitHeartbeat(isPaused: false, isEnded: false);
+    });
+  }
+
+  void _stopHeartbeatTimer() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  void _emitHeartbeat({
+    required bool isPaused,
+    required bool isEnded,
+    LessonHeartbeatCallback? overrideCallback,
+  }) {
+    final cb = overrideCallback ?? widget.onHeartbeat;
+    if (cb == null) return;
+    final now = DateTime.now();
+    final elapsedMs = _lastHeartbeatAt != null
+        ? now.difference(_lastHeartbeatAt!).inMilliseconds.clamp(1000, 60000)
+        : 60000;
+    _lastHeartbeatAt = now;
+    cb(
+      positionSecs: _positionSecs,
+      durationSecs: _durationSecs,
+      playbackRate: _playbackRate,
+      isPaused: isPaused,
+      isEnded: isEnded,
+      viewTimeMs: elapsedMs,
+    );
   }
 
   Future<void> _setWakelock(bool enabled) async {
@@ -823,12 +902,38 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
         case 'duration':
           final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
           if (dur > 0) setState(() => _durationSecs = dur);
+        case 'ratechange':
+          final rate = (decoded['rate'] as num?)?.toDouble();
+          if (rate != null && rate > 0) {
+            _playbackRate = rate;
+          }
         case 'playing':
           final playing = decoded['playing'] == true;
           if (playing != _isPlaying) {
             setState(() => _isPlaying = playing);
             unawaited(_setWakelock(playing));
+            if (playing) {
+              _hasStartedPlayback = true;
+              _lastHeartbeatAt = DateTime.now();
+              _startHeartbeatTimer();
+            } else {
+              _stopHeartbeatTimer();
+              if (_hasStartedPlayback) {
+                _emitHeartbeat(isPaused: true, isEnded: false);
+              }
+            }
           }
+        case 'ended':
+          final pos = (decoded['position'] as num?)?.toInt() ?? _positionSecs;
+          final dur = (decoded['duration'] as num?)?.toInt() ?? _durationSecs;
+          _stopHeartbeatTimer();
+          setState(() {
+            _isPlaying = false;
+            _positionSecs = pos;
+            if (dur > 0) _durationSecs = dur;
+          });
+          unawaited(_setWakelock(false));
+          _emitHeartbeat(isPaused: true, isEnded: true);
         case 'error':
           final msg = decoded['message']?.toString();
           if (msg != null && msg.isNotEmpty) {
@@ -997,14 +1102,14 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
                       tooltip: '后退 15 秒',
                       visualDensity: VisualDensity.compact,
                       onPressed: () => _seekTo(_positionSecs - 15),
-                      icon: const Icon(Icons.replay_10_rounded, size: 19),
+                      icon: const Icon(Icons.fast_rewind_rounded, size: 19),
                     ),
                     const SizedBox(width: 6),
                     IconButton.filledTonal(
                       tooltip: '快进 15 秒',
                       visualDensity: VisualDensity.compact,
                       onPressed: () => _seekTo(_positionSecs + 15),
-                      icon: const Icon(Icons.forward_10_rounded, size: 19),
+                      icon: const Icon(Icons.fast_forward_rounded, size: 19),
                     ),
                     const SizedBox(width: 10),
                     Text(

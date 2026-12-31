@@ -29,6 +29,15 @@ class CbtExercisePage extends ConsumerStatefulWidget {
     this.kindId,
     this.code,
     this.singleQuestionMode = false,
+    this.questionCount,
+    this.startYear,
+    this.endYear,
+    this.excludeDone = false,
+    this.onlyWrong = false,
+    this.deduplicateKnowledge = false,
+    this.wrongRedoMode = false,
+    this.groupMode,
+    this.viewReportOnly = false,
   });
 
   final String paperId;
@@ -39,6 +48,15 @@ class CbtExercisePage extends ConsumerStatefulWidget {
   final int? kindId;
   final int? code;
   final bool singleQuestionMode;
+  final int? questionCount;
+  final int? startYear;
+  final int? endYear;
+  final bool excludeDone;
+  final bool onlyWrong;
+  final bool deduplicateKnowledge;
+  final bool wrongRedoMode;
+  final String? groupMode;
+  final bool viewReportOnly;
 
   @override
   ConsumerState<CbtExercisePage> createState() => _CbtExercisePageState();
@@ -74,6 +92,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   // Timer & Submission
   int _elapsedSecs = 0;
   Timer? _timer;
+  Timer? _subSaveDebounce;
   bool _submitting = false;
   PracticeReport? _report;
 
@@ -94,6 +113,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   @override
   void dispose() {
     _timer?.cancel();
+    _subSaveDebounce?.cancel();
     _statuteDebounce?.cancel();
     _keyboardFocusNode.dispose();
     _statuteSearchCtrl.dispose();
@@ -110,19 +130,114 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       _error = null;
     });
     try {
+      final api = ref.read(qingMeiApiProvider);
       final biz = ref.read(activeBusinessTypeProvider);
       final prefs = ref.read(preferencesProvider);
-      final paper = await ref.read(qingMeiApiProvider).exerciseGetPaper(
-            biz,
-            widget.paperId,
-            settings: PracticeSettings(
-              questionCount: prefs.defaultQuestionCount,
-              questionTypeId: widget.questionTypeId,
-              kindId: widget.kindId,
-              code: widget.code,
-              singleQuestionMode: widget.singleQuestionMode,
-            ),
+
+      PracticeReport? initialReport;
+      ExercisePaper paper;
+
+      if (widget.viewReportOnly &&
+          widget.recordId != null &&
+          widget.recordId!.isNotEmpty) {
+        final report = await api.exerciseGetReport(widget.recordId!);
+        initialReport = report;
+        ExercisePaper? fetchedPaper;
+        if (widget.paperId.isNotEmpty && widget.paperId != widget.recordId) {
+          try {
+            fetchedPaper = await api.exerciseGetPaper(
+              biz,
+              widget.paperId,
+              settings: PracticeSettings(
+                questionCount: widget.questionCount ?? prefs.defaultQuestionCount,
+                startYear: widget.startYear,
+                endYear: widget.endYear,
+                excludeDone: widget.excludeDone,
+                onlyWrong: widget.onlyWrong,
+                deduplicateKnowledge: widget.deduplicateKnowledge,
+                questionTypeId: widget.questionTypeId,
+                kindId: widget.kindId,
+                code: widget.code,
+                singleQuestionMode: widget.singleQuestionMode,
+              ),
+            );
+          } catch (_) {
+            fetchedPaper = null;
+          }
+        }
+        if (fetchedPaper != null && fetchedPaper.questions.isNotEmpty) {
+          paper = fetchedPaper;
+        } else if (report.items.isNotEmpty) {
+          final qIds = report.items
+              .map((e) => e.questionId)
+              .where((e) => e.isNotEmpty)
+              .toList();
+          List<QuestionItem> hydrated = const [];
+          if (qIds.isNotEmpty) {
+            try {
+              hydrated = await api.exerciseGetQuestionList(widget.recordId!, qIds);
+            } catch (_) {
+              hydrated = const [];
+            }
+          }
+          paper = ExercisePaper(
+            paperId: report.paperId.isNotEmpty ? report.paperId : widget.paperId,
+            recordId: report.recordId,
+            title: report.title.isNotEmpty ? report.title : (widget.title ?? '历史报告'),
+            isSubjective: widget.isSubjective,
+            elapsedSecs: report.elapsedSecs,
+            questions: hydrated.isNotEmpty
+                ? hydrated
+                : [
+                    for (final item in report.items)
+                      QuestionItem(
+                        id: item.questionId,
+                        questionNo: '${item.index}',
+                        stemHtml: '第 ${item.index} 题（ID: ${item.questionId}）',
+                        correctAnswer: item.correctAnswer,
+                        userAnswer: item.userAnswer,
+                        isCorrect: item.isCorrect,
+                      ),
+                  ],
           );
+        } else {
+          paper = ExercisePaper(
+            paperId: report.paperId.isNotEmpty ? report.paperId : widget.paperId,
+            recordId: report.recordId,
+            title: report.title.isNotEmpty ? report.title : (widget.title ?? '历史报告'),
+            isSubjective: widget.isSubjective,
+            elapsedSecs: report.elapsedSecs,
+          );
+        }
+      } else if (widget.wrongRedoMode) {
+        final mode = widget.groupMode == PersonalBankGroupMode.byPaper.toJson()
+            ? PersonalBankGroupMode.byPaper
+            : PersonalBankGroupMode.byKnowledgePoint;
+        paper = await api.pbWrongRedoPaper(
+          biz,
+          widget.paperId,
+          mode: mode,
+          questionTypeId: widget.questionTypeId,
+          isSubjective: widget.isSubjective,
+        );
+      } else {
+        paper = await api.exerciseGetPaper(
+          biz,
+          widget.paperId,
+          settings: PracticeSettings(
+            questionCount: widget.questionCount ?? prefs.defaultQuestionCount,
+            startYear: widget.startYear,
+            endYear: widget.endYear,
+            excludeDone: widget.excludeDone,
+            onlyWrong: widget.onlyWrong,
+            deduplicateKnowledge: widget.deduplicateKnowledge,
+            questionTypeId: widget.questionTypeId,
+            kindId: widget.kindId,
+            code: widget.code,
+            singleQuestionMode: widget.singleQuestionMode,
+          ),
+        );
+      }
       if (!mounted) return;
 
       _answers.clear();
@@ -152,20 +267,36 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
           _ensureSubController(key, initText);
         }
       }
+      if (initialReport != null) {
+        for (final item in initialReport.items) {
+          if (item.userAnswer != null && item.userAnswer!.isNotEmpty) {
+            _answers.putIfAbsent(item.questionId, () => item.userAnswer!);
+          }
+        }
+      }
 
       setState(() {
         _paper = paper;
-        _elapsedSecs = paper.elapsedSecs;
+        _report = initialReport;
+        _elapsedSecs = initialReport?.elapsedSecs ?? paper.elapsedSecs;
         _currentIndex = 0;
         _loading = false;
       });
 
       _timer?.cancel();
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted && _report == null) {
-          setState(() => _elapsedSecs += 1);
-        }
-      });
+      if (initialReport == null) {
+        _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (mounted && _report == null) {
+            setState(() => _elapsedSecs += 1);
+          }
+        });
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _report != null) {
+            _showReportModal(_report!);
+          }
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -201,7 +332,12 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       _redoStacks[key]?.clear();
     }
     setState(() {});
-    _autoSaveAnswer(q.id, value, subQuestionId: subId);
+    _subSaveDebounce?.cancel();
+    _subSaveDebounce = Timer(const Duration(milliseconds: 600), () {
+      if (mounted) {
+        _autoSaveAnswer(q.id, value, subQuestionId: subId);
+      }
+    });
   }
 
   void _undoSub(QuestionItem q, String? subId) {
@@ -319,7 +455,13 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       }
     });
     try {
-      await ref.read(qingMeiApiProvider).pbToggleFavorite(q.id, next);
+      await ref.read(qingMeiApiProvider).pbToggleFavorite(
+            q.id,
+            next,
+            businessType: ref.read(activeBusinessTypeProvider),
+            questionTypeId: widget.questionTypeId,
+            kindId: widget.kindId,
+          );
       if (mounted) {
         showQingMeiSnackBar(context, next ? '已收藏' : '已取消收藏');
       }
@@ -358,6 +500,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   controller: ctrl,
                   maxLines: 6,
                   minLines: 4,
+                  maxLength: 1000,
                   decoration: const InputDecoration(
                     hintText: '写下解题思路或笔记...',
                   ),
@@ -377,6 +520,8 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                           : () async {
                               setModalState(() => saving = true);
                               try {
+                                final isUpdate =
+                                    (_notes[q.id]?.trim().isNotEmpty == true);
                                 final saved = await ref
                                     .read(qingMeiApiProvider)
                                     .pbSaveNote(
@@ -384,6 +529,12 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                                         questionId: q.id,
                                         content: ctrl.text.trim(),
                                       ),
+                                      businessType:
+                                          ref.read(activeBusinessTypeProvider),
+                                      catalogId: _paper?.paperId ?? widget.paperId,
+                                      kindId: widget.kindId,
+                                      answerId: _paper?.recordId ?? widget.recordId,
+                                      isUpdate: isUpdate,
                                     );
                                 if (mounted) {
                                   setState(() => _notes[q.id] = saved.content);
@@ -556,6 +707,10 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   }
 
   Future<void> _submitPaper() async {
+    if (_report != null) {
+      await _showReportModal(_report!);
+      return;
+    }
     final paper = _paper;
     if (paper == null || _submitting) return;
 
@@ -971,6 +1126,10 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
         LogicalKeyboardKey.keyC: 'C',
         LogicalKeyboardKey.digit4: 'D',
         LogicalKeyboardKey.keyD: 'D',
+        LogicalKeyboardKey.digit5: 'E',
+        LogicalKeyboardKey.keyE: 'E',
+        LogicalKeyboardKey.digit6: 'F',
+        LogicalKeyboardKey.keyF: 'F',
       };
       final mapped = keyMap[key];
       if (mapped != null) {
@@ -1017,7 +1176,13 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 children: [
                   IconButton(
                     tooltip: '退出',
-                    onPressed: () => context.go('/question-bank'),
+                    onPressed: () {
+                      if (Navigator.of(context).canPop()) {
+                        Navigator.of(context).pop();
+                      } else {
+                        context.go('/question-bank');
+                      }
+                    },
                     icon: const Icon(
                       Icons.arrow_back_rounded,
                       color: Colors.white,
@@ -1701,6 +1866,60 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                 ),
               ],
             ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                ActionChip(
+                  avatar: Icon(
+                    _markedIds.contains(q.id)
+                        ? Icons.flag_rounded
+                        : Icons.outlined_flag_rounded,
+                    size: 15,
+                    color: _markedIds.contains(q.id)
+                        ? palette.accent
+                        : palette.mutedText,
+                  ),
+                  label: Text(_markedIds.contains(q.id) ? '已标记' : '标记'),
+                  onPressed: () => _toggleMark(q),
+                ),
+                ActionChip(
+                  avatar: Icon(
+                    _favoritedIds.contains(q.id)
+                        ? Icons.star_rounded
+                        : Icons.star_border_rounded,
+                    size: 15,
+                    color: _favoritedIds.contains(q.id)
+                        ? Colors.amber.shade700
+                        : palette.mutedText,
+                  ),
+                  label: Text(_favoritedIds.contains(q.id) ? '已收藏' : '收藏'),
+                  onPressed: () => _toggleFavorite(q),
+                ),
+                ActionChip(
+                  avatar: Icon(
+                    Icons.edit_note_rounded,
+                    size: 15,
+                    color: (_notes[q.id]?.isNotEmpty == true)
+                        ? palette.accent
+                        : palette.mutedText,
+                  ),
+                  label: Text((_notes[q.id]?.isNotEmpty == true) ? '编辑笔记' : '笔记'),
+                  onPressed: () => _openNoteModal(q),
+                ),
+                if (q.hasVideoAnalysis || (q.videoId?.isNotEmpty == true))
+                  ActionChip(
+                    avatar: Icon(
+                      Icons.play_circle_outline_rounded,
+                      size: 15,
+                      color: palette.accent,
+                    ),
+                    label: const Text('视频解析'),
+                    onPressed: () => _openTeacherVideoDialog(q),
+                  ),
+              ],
+            ),
             const SizedBox(height: 10),
             HighlightableCaseText(
               key: ValueKey('case_${q.id}'),
@@ -1722,6 +1941,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               id: 'main',
               index: 1,
               promptHtml: q.stemHtml,
+              referenceAnswerHtml: q.correctAnswer,
               analysisHtml: q.analysisHtml,
             ),
           ];
@@ -2087,7 +2307,11 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
               ),
               const Spacer(),
               FilledButton.icon(
-                onPressed: _submitting ? null : _submitPaper,
+                onPressed: _submitting
+                    ? null
+                    : (_report != null
+                        ? () => _showReportModal(_report!)
+                        : _submitPaper),
                 style: FilledButton.styleFrom(
                   backgroundColor: palette.accent,
                   foregroundColor: palette.isDark ? Colors.black : Colors.white,
@@ -2101,7 +2325,12 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                           color: Colors.white,
                         ),
                       )
-                    : const Icon(Icons.send_rounded, size: 17),
+                    : Icon(
+                        _report != null
+                            ? Icons.assessment_rounded
+                            : Icons.send_rounded,
+                        size: 17,
+                      ),
                 label: Text(_report != null ? '查看报告' : '交卷'),
               ),
             ],
