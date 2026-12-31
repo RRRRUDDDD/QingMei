@@ -654,38 +654,6 @@ impl QingMeiDatabase {
         })
     }
 
-    /// Lists all locally stored statute articles for a given `law_id`.
-    pub fn list_statutes_by_law(&self, law_id: &str) -> QingMeiResult<Vec<LawArticle>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                r#"
-                SELECT id, law_id, law_title, chapter_title, article_no, title, content, content_html, sort_order
-                FROM statutes
-                WHERE law_id = ?1
-                ORDER BY sort_order ASC, id ASC
-                "#,
-            )?;
-            let rows = stmt.query_map(params![law_id], |row| {
-                Ok(LawArticle {
-                    id: row.get(0)?,
-                    law_id: row.get(1)?,
-                    law_title: row.get(2)?,
-                    chapter_title: row.get(3)?,
-                    article_no: row.get(4)?,
-                    title: row.get(5)?,
-                    content: row.get(6)?,
-                    content_html: row.get(7)?,
-                    sort_order: row.get(8)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
-        })
-    }
-
     /// Upserts an offline answer draft into the sync queue (merging by paper/question/submit flag).
     pub fn upsert_offline_draft(&self, draft: &OfflineDraftItem) -> QingMeiResult<i64> {
         let now = if draft.updated_at > 0 {
