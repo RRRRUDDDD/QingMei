@@ -62,10 +62,15 @@ class _HomePageState extends ConsumerState<HomePage> {
 
     try {
       await Future.wait([
+        safeCall(() async => await api.sessionGetBusinessTypes()),
         safeCall(() async => express = await api.sessionNavbarExpress(biz)),
         safeCall(() async => lobby = await api.qbLobby(biz)),
         safeCall(() async {
-          final res = await api.expList(pageNum: 1, pageSize: 4);
+          final res = await api.expList(
+            businessType: biz,
+            pageNum: 1,
+            pageSize: 4,
+          );
           expPosts = res.records;
         }),
         if (session.isAuthenticated) ...[
@@ -97,8 +102,15 @@ class _HomePageState extends ConsumerState<HomePage> {
     final paperId = _lobby?.continuePaperId;
     if (paperId != null && paperId.isNotEmpty) {
       final title = _lobby?.continuePaperTitle ?? '继续刷题';
-      context.go(
-        '/exercise/${Uri.encodeComponent(paperId)}?title=${Uri.encodeComponent(title)}&subjective=false',
+      final isSubj = title.contains('主观') || title.contains('案例');
+      context.push(
+        Uri(
+          path: '/exercise/${Uri.encodeComponent(paperId)}',
+          queryParameters: {
+            'title': title,
+            'subjective': '$isSubj',
+          },
+        ).toString(),
       );
     } else {
       context.go('/question-bank');
@@ -858,8 +870,24 @@ class _TaskRow extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       onTap: () {
         if (task.courseId != null && task.lessonId != null) {
-          context.go(
-            '/course/${Uri.encodeComponent(task.courseId!)}/lesson/${Uri.encodeComponent(task.lessonId!)}?title=${Uri.encodeComponent(task.title)}',
+          final params = <String, String>{
+            'title': task.title,
+            if (task.skuId != null && task.skuId!.isNotEmpty)
+              'skuId': task.skuId!,
+            'courseId': task.courseId!,
+          };
+          context.push(
+            '/course/${Uri.encodeComponent(task.courseId!)}/lesson/${Uri.encodeComponent(task.lessonId!)}?${Uri(queryParameters: params).query}',
+          );
+        } else if (task.paperId != null && task.paperId!.isNotEmpty) {
+          final params = <String, String>{
+            'title': task.title,
+            if (task.practiceAnswerId != null &&
+                task.practiceAnswerId!.isNotEmpty)
+              'recordId': task.practiceAnswerId!,
+          };
+          context.push(
+            '/exercise/${Uri.encodeComponent(task.paperId!)}?${Uri(queryParameters: params).query}',
           );
         } else {
           context.go('/schedule');

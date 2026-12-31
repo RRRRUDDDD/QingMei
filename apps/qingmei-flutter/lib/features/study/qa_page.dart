@@ -91,6 +91,7 @@ class _QaPageState extends ConsumerState<QaPage> {
       } else {
         res = await api.studyQaList(
           _activeTab,
+          businessType: biz,
           subjectId: _selectedSubjectId,
           pageNum: targetPage,
           pageSize: _pageSize,
@@ -289,6 +290,93 @@ class _QaPageState extends ConsumerState<QaPage> {
     }
   }
 
+  Future<void> _openReplyModal(QaItem item) async {
+    final ctrl = TextEditingController();
+    bool submitting = false;
+    final sent = await showAdaptiveDialogOrSheet<bool>(
+      context: context,
+      title: '追问 / 回复',
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                item.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(ctx)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                enabled: !submitting,
+                minLines: 3,
+                maxLines: 6,
+                decoration: const InputDecoration(
+                  labelText: '补充追问内容',
+                  hintText: '写下您的追问或回复...',
+                  alignLabelWithHint: true,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+      actionsBuilder: (ctx) => [
+        TextButton(
+          onPressed: submitting ? null : () => Navigator.of(ctx).pop(false),
+          child: const Text('取消'),
+        ),
+        StatefulBuilder(
+          builder: (ctx, setBtnState) => FilledButton.icon(
+            onPressed: submitting
+                ? null
+                : () async {
+                    final text = ctrl.text.trim();
+                    if (text.isEmpty) {
+                      showQingMeiSnackBar(context, '请输入回复内容', isError: true);
+                      return;
+                    }
+                    setBtnState(() => submitting = true);
+                    try {
+                      await ref.read(qingMeiApiProvider).studyQaAnswer(
+                            QaAnswerRequest(
+                              qaId: item.id,
+                              content: text,
+                            ),
+                          );
+                      if (ctx.mounted) Navigator.of(ctx).pop(true);
+                    } catch (e) {
+                      setBtnState(() => submitting = false);
+                      if (mounted) {
+                        showQingMeiSnackBar(context, '发送失败：$e', isError: true);
+                      }
+                    }
+                  },
+            icon: submitting
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.send_rounded, size: 17),
+            label: Text(submitting ? '发送中...' : '发送'),
+          ),
+        ),
+      ],
+    );
+    ctrl.dispose();
+    if (sent == true && mounted) {
+      showQingMeiSnackBar(context, '回复已发送');
+      await _loadItems(reset: true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final biz = ref.watch(activeBusinessTypeProvider);
@@ -297,6 +385,7 @@ class _QaPageState extends ConsumerState<QaPage> {
     ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
       if (prev != next) {
         _selectedSubjectId = null;
+        _loadMeta();
         _loadItems(reset: true);
       }
     });
@@ -501,6 +590,7 @@ class _QaPageState extends ConsumerState<QaPage> {
                       item: item,
                       expanded: expanded,
                       fontScale: fontScale,
+                      onReply: () => _openReplyModal(item),
                       onToggleExpand: () {
                         setState(() {
                           if (!_expandedIds.remove(item.id)) {
@@ -525,12 +615,14 @@ class _QaCard extends StatelessWidget {
     required this.expanded,
     required this.fontScale,
     required this.onToggleExpand,
+    this.onReply,
   });
 
   final QaItem item;
   final bool expanded;
   final double fontScale;
   final VoidCallback onToggleExpand;
+  final VoidCallback? onReply;
 
   @override
   Widget build(BuildContext context) {
@@ -753,6 +845,17 @@ class _QaCard extends StatelessWidget {
                         fontScale: fontScale,
                       ),
                     ],
+                  if (onReply != null) ...[
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: OutlinedButton.icon(
+                        onPressed: onReply,
+                        icon: const Icon(Icons.reply_rounded, size: 17),
+                        label: const Text('追问 / 回复'),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

@@ -412,20 +412,28 @@ class _NewsPageState extends ConsumerState<NewsPage> {
                               size: 15, color: cs.onSurfaceVariant),
                           const SizedBox(width: 6),
                           for (final tag in _hotTags) ...[
-                            FilterChip(
-                              label: Text(
-                                tag.count != null
-                                    ? '${tag.name} (${tag.count})'
-                                    : tag.name,
-                              ),
-                              selected: _selectedTag == tag.name,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (selected) {
-                                final next = selected ? tag.name : null;
-                                if (next != _selectedTag) {
-                                  setState(() => _selectedTag = next);
-                                  _loadNewsList(biz, reset: true);
-                                }
+                            Builder(
+                              builder: (_) {
+                                final tagKey = (tag.id != null &&
+                                        tag.id!.trim().isNotEmpty)
+                                    ? tag.id!.trim()
+                                    : tag.name;
+                                return FilterChip(
+                                  label: Text(
+                                    tag.count != null
+                                        ? '${tag.name} (${tag.count})'
+                                        : tag.name,
+                                  ),
+                                  selected: _selectedTag == tagKey,
+                                  visualDensity: VisualDensity.compact,
+                                  onSelected: (selected) {
+                                    final next = selected ? tagKey : null;
+                                    if (next != _selectedTag) {
+                                      setState(() => _selectedTag = next);
+                                      _loadNewsList(biz, reset: true);
+                                    }
+                                  },
+                                );
                               },
                             ),
                             const SizedBox(width: 6),

@@ -43,14 +43,17 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadCategories();
-      _loadPosts(reset: true);
+      final biz = ref.read(activeBusinessTypeProvider);
+      _loadCategories(biz);
+      _loadPosts(reset: true, bizOverride: biz);
     });
   }
 
-  Future<void> _loadCategories() async {
+  Future<void> _loadCategories(BusinessType biz) async {
     try {
-      final tabs = await ref.read(qingMeiApiProvider).expCategoryTabs();
+      final tabs = await ref
+          .read(qingMeiApiProvider)
+          .expCategoryTabs(businessType: biz);
       tabs.sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
       if (!mounted) return;
       setState(() => _tabs = tabs);
@@ -59,7 +62,10 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
     }
   }
 
-  Future<void> _loadPosts({required bool reset}) async {
+  Future<void> _loadPosts({
+    required bool reset,
+    BusinessType? bizOverride,
+  }) async {
     if (reset) {
       setState(() {
         _loading = true;
@@ -71,9 +77,11 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
       setState(() => _loadingMore = true);
     }
 
+    final biz = bizOverride ?? ref.read(activeBusinessTypeProvider);
     final targetPage = reset ? 1 : _pageNum + 1;
     try {
       final res = await ref.read(qingMeiApiProvider).expList(
+            businessType: biz,
             categoryId: _selectedCategoryId,
             pageNum: targetPage,
             pageSize: _pageSize,
@@ -248,6 +256,17 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
   @override
   Widget build(BuildContext context) {
     final fontScale = ref.watch(preferencesProvider).fontScale;
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != next) {
+        setState(() {
+          _selectedCategoryId = null;
+          _selectedPostId = null;
+          _activeDetail = null;
+        });
+        _loadCategories(next);
+        _loadPosts(reset: true, bizOverride: next);
+      }
+    });
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -296,7 +315,8 @@ class _ExperiencePageState extends ConsumerState<ExperiencePage> {
   }) {
     return RefreshIndicator(
       onRefresh: () async {
-        await Future.wait([_loadCategories(), _loadPosts(reset: true)]);
+        final biz = ref.read(activeBusinessTypeProvider);
+        await Future.wait([_loadCategories(biz), _loadPosts(reset: true)]);
       },
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),

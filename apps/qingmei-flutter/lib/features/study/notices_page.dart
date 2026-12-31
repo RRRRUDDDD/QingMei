@@ -25,6 +25,8 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
 
   final List<NoticeItem> _notices = [];
   final Set<String> _expandedIds = <String>{};
+  List<NoticeGroupSummary> _serverGroups = const [];
+  String? _selectedGroupId;
   NoticeGroupType? _groupFilter;
 
   bool _loading = true;
@@ -37,7 +39,16 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
   @override
   void initState() {
     super.initState();
+    _loadGroups();
     _loadNotices(reset: true);
+  }
+
+  Future<void> _loadGroups() async {
+    try {
+      final groups = await ref.read(qingMeiApiProvider).studyNoticeGroups();
+      if (!mounted) return;
+      setState(() => _serverGroups = groups);
+    } catch (_) {}
   }
 
   Future<void> _loadNotices({required bool reset}) async {
@@ -55,6 +66,7 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
     final targetPage = reset ? 1 : _pageNum + 1;
     try {
       final res = await ref.read(qingMeiApiProvider).studyNoticesList(
+            groupId: _selectedGroupId,
             pageNum: targetPage,
             pageSize: _pageSize,
           );
@@ -191,7 +203,9 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
     final visible = _filteredNotices;
 
     return RefreshIndicator(
-      onRefresh: () => _loadNotices(reset: true),
+      onRefresh: () async {
+        await Future.wait([_loadGroups(), _loadNotices(reset: true)]);
+      },
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
@@ -226,22 +240,60 @@ class _NoticesPageState extends ConsumerState<NoticesPage> {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        ChoiceChip(
-                          label: const Text('全部'),
-                          selected: _groupFilter == null,
-                          onSelected: (_) =>
-                              setState(() => _groupFilter = null),
-                        ),
-                        const SizedBox(width: 8),
-                        for (final g in NoticeGroupType.values) ...[
+                        if (_serverGroups.isNotEmpty) ...[
                           ChoiceChip(
-                            label: Text(_groupLabel(g)),
-                            selected: _groupFilter == g,
-                            onSelected: (selected) => setState(
-                              () => _groupFilter = selected ? g : null,
-                            ),
+                            label: const Text('全部'),
+                            selected: _selectedGroupId == null,
+                            onSelected: (_) {
+                              if (_selectedGroupId != null) {
+                                setState(() {
+                                  _selectedGroupId = null;
+                                  _groupFilter = null;
+                                });
+                                _loadNotices(reset: true);
+                              }
+                            },
                           ),
                           const SizedBox(width: 8),
+                          for (final g in _serverGroups) ...[
+                            ChoiceChip(
+                              label: Text(
+                                g.unreadCount > 0
+                                    ? '${g.title} (${g.unreadCount})'
+                                    : g.title,
+                              ),
+                              selected: _selectedGroupId == g.groupId,
+                              onSelected: (selected) {
+                                final next = selected ? g.groupId : null;
+                                if (next != _selectedGroupId) {
+                                  setState(() {
+                                    _selectedGroupId = next;
+                                    _groupFilter = null;
+                                  });
+                                  _loadNotices(reset: true);
+                                }
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                        ] else ...[
+                          ChoiceChip(
+                            label: const Text('全部'),
+                            selected: _groupFilter == null,
+                            onSelected: (_) =>
+                                setState(() => _groupFilter = null),
+                          ),
+                          const SizedBox(width: 8),
+                          for (final g in NoticeGroupType.values) ...[
+                            ChoiceChip(
+                              label: Text(_groupLabel(g)),
+                              selected: _groupFilter == g,
+                              onSelected: (selected) => setState(
+                                () => _groupFilter = selected ? g : null,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
                         ],
                       ],
                     ),

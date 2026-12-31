@@ -6,6 +6,7 @@ import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../widgets/adaptive_modal.dart';
 import '../../widgets/state_views.dart';
 
 /// 学习效果测试页：
@@ -23,8 +24,13 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
   static const int _pageSize = 20;
 
   QuizCategory _category = QuizCategory.classroom;
+  List<QuizTypeOption> _quizTypes = const [];
+  String? _selectedTestType;
   String? _selectedSkuId;
   List<QuizSkuOption> _skus = const [];
+  int? _exerciseStatus; // 1: 未开始, 2: 进行中, 3: 已结束
+  int? _completedStatus; // 0: 未完成, 1: 已完成
+  final TextEditingController _searchCtrl = TextEditingController();
 
   final List<QuizItem> _items = [];
   bool _loading = true;
@@ -39,14 +45,38 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final biz = ref.read(activeBusinessTypeProvider);
-      _loadSkus(biz);
+      _loadTypesAndSkus(biz);
       _loadQuizzes(biz, reset: true);
     });
   }
 
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadTypesAndSkus(BusinessType biz) async {
+    try {
+      final types = await ref.read(qingMeiApiProvider).quizTypes(biz);
+      if (mounted && types.isNotEmpty) {
+        setState(() {
+          _quizTypes = types;
+          if (_selectedTestType == null ||
+              !types.any((e) => e.id == _selectedTestType)) {
+            _selectedTestType = types.first.id;
+          }
+        });
+      }
+    } catch (_) {}
+    await _loadSkus(biz);
+  }
+
   Future<void> _loadSkus(BusinessType biz) async {
     try {
-      final list = await ref.read(qingMeiApiProvider).quizSkuList(biz);
+      final list = await ref
+          .read(qingMeiApiProvider)
+          .quizSkuList(biz, testType: _selectedTestType);
       if (!mounted) return;
       setState(() {
         _skus = list;
@@ -74,14 +104,19 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
 
     final targetPage = reset ? 1 : _pageNum + 1;
     try {
+      final kw = _searchCtrl.text.trim();
       final res = await ref.read(qingMeiApiProvider).quizList(
             QuizFilterParams(
               businessType: biz,
               category: _category,
               skuId: _selectedSkuId,
+              status: _exerciseStatus?.toString(),
+              completion: _completedStatus?.toString(),
               pageNum: targetPage,
               pageSize: _pageSize,
             ),
+            explicitTypeId: _selectedTestType,
+            keyword: kw.isEmpty ? null : kw,
           );
       if (!mounted) return;
       setState(() {
@@ -119,9 +154,107 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
         (item.paperId != null && item.paperId!.trim().isNotEmpty)
             ? item.paperId!
             : item.id;
-    final route =
-        '/exercise/${Uri.encodeComponent(targetId)}?title=${Uri.encodeComponent(item.title)}';
-    context.go(route);
+    final isCompleted =
+        item.questionCount > 0 && item.doneCount >= item.questionCount;
+    final params = <String, String>{
+      'title': item.title,
+      if (item.practiceAnswerId != null && item.practiceAnswerId!.isNotEmpty)
+        'recordId': item.practiceAnswerId!,
+      if (isCompleted &&
+          item.practiceAnswerId != null &&
+          item.practiceAnswerId!.isNotEmpty)
+        'viewReport': 'true',
+    };
+    context.push(
+      '/exercise/${Uri.encodeComponent(targetId)}?${Uri(queryParameters: params).query}',
+    );
+  }
+
+  Future<void> _openCheckInCalendar() async {
+    final now = DateTime.now();
+    final monthStr =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    await showAdaptiveDialogOrSheet<void>(
+      context: context,
+      title: '学习打卡日历（$monthStr）',
+      builder: (ctx) {
+        return FutureBuilder<List<TaskCalendarDay>>(
+          future: ref.read(qingMeiApiProvider).studyTaskCalendar(
+                monthStr,
+                skuId: _selectedSkuId,
+              ),
+          builder: (ctx, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (snap.hasError) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Text('加载打卡日历失败：${snap.error}'),
+              );
+            }
+            final days = snap.data ?? const <TaskCalendarDay>[];
+            if (days.isEmpty) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text('本月暂无打卡记录'),
+              );
+            }
+            final cs = Theme.of(ctx).colorScheme;
+            final ext = ctx.qmColors;
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final d in days)
+                  Container(
+                    width: 68,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: d.completedTasks > 0
+                          ? ext.successContainer
+                          : (d.totalTasks > 0
+                              ? cs.primaryContainer.withValues(alpha: 0.45)
+                              : ext.surfaceContainer),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          d.date.length >= 10 ? d.date.substring(5) : d.date,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          d.completedTasks > 0
+                              ? '已完成 ${d.completedTasks}'
+                              : (d.totalTasks > 0 ? '待完成 ${d.totalTasks}' : '无'),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: d.completedTasks > 0
+                                ? ext.success
+                                : cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   @override
@@ -129,8 +262,11 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
     final biz = ref.watch(activeBusinessTypeProvider);
     ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
       if (prev != next) {
-        setState(() => _selectedSkuId = null);
-        _loadSkus(next);
+        setState(() {
+          _selectedSkuId = null;
+          _selectedTestType = null;
+        });
+        _loadTypesAndSkus(next);
         _loadQuizzes(next, reset: true);
       }
     });
@@ -161,6 +297,11 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                     icon: Icons.fact_check_rounded,
                     actions: [
                       OutlinedButton.icon(
+                        onPressed: _openCheckInCalendar,
+                        icon: const Icon(Icons.calendar_month_rounded, size: 18),
+                        label: const Text('打卡日历'),
+                      ),
+                      OutlinedButton.icon(
                         onPressed: _loading
                             ? null
                             : () => _loadQuizzes(biz, reset: true),
@@ -170,26 +311,112 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: SegmentedButton<QuizCategory>(
-                      showSelectedIcon: false,
-                      selected: {_category},
-                      onSelectionChanged: (selection) {
-                        final next = selection.first;
-                        if (next != _category) {
-                          setState(() => _category = next);
-                          _loadQuizzes(biz, reset: true);
-                        }
-                      },
-                      segments: [
-                        for (final cat in QuizCategory.values)
-                          ButtonSegment<QuizCategory>(
-                            value: cat,
-                            label: Text(cat.label),
-                          ),
-                      ],
+                  if (_quizTypes.isNotEmpty)
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final qt in _quizTypes) ...[
+                            ChoiceChip(
+                              label: Text(qt.name),
+                              selected: _selectedTestType == qt.id,
+                              onSelected: (_) {
+                                if (_selectedTestType != qt.id) {
+                                  setState(() => _selectedTestType = qt.id);
+                                  _loadSkus(biz);
+                                  _loadQuizzes(biz, reset: true);
+                                }
+                              },
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                        ],
+                      ),
+                    )
+                  else
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SegmentedButton<QuizCategory>(
+                        showSelectedIcon: false,
+                        selected: {_category},
+                        onSelectionChanged: (selection) {
+                          final next = selection.first;
+                          if (next != _category) {
+                            setState(() => _category = next);
+                            _loadQuizzes(biz, reset: true);
+                          }
+                        },
+                        segments: [
+                          for (final cat in QuizCategory.values)
+                            ButtonSegment<QuizCategory>(
+                              value: cat,
+                              label: Text(cat.label),
+                            ),
+                        ],
+                      ),
                     ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      for (final st in const [
+                        (null, '全部状态'),
+                        (2, '进行中'),
+                        (1, '未开始'),
+                        (3, '已结束'),
+                      ])
+                        ChoiceChip(
+                          label: Text(st.$2),
+                          selected: _exerciseStatus == st.$1,
+                          onSelected: (_) {
+                            if (_exerciseStatus != st.$1) {
+                              setState(() => _exerciseStatus = st.$1);
+                              _loadQuizzes(biz, reset: true);
+                            }
+                          },
+                        ),
+                      for (final cp in const [
+                        (null, '全部完成度'),
+                        (0, '未完成'),
+                        (1, '已完成'),
+                      ])
+                        ChoiceChip(
+                          label: Text(cp.$2),
+                          selected: _completedStatus == cp.$1,
+                          onSelected: (_) {
+                            if (_completedStatus != cp.$1) {
+                              setState(() => _completedStatus = cp.$1);
+                              _loadQuizzes(biz, reset: true);
+                            }
+                          },
+                        ),
+                      SizedBox(
+                        width: isPhone ? double.infinity : 220,
+                        child: TextField(
+                          controller: _searchCtrl,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: (_) => _loadQuizzes(biz, reset: true),
+                          decoration: InputDecoration(
+                            hintText: '搜索测试标题...',
+                            isDense: true,
+                            prefixIcon:
+                                const Icon(Icons.search_rounded, size: 18),
+                            suffixIcon: _searchCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.close_rounded,
+                                        size: 16),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      _loadQuizzes(biz, reset: true);
+                                    },
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   if (_skus.isNotEmpty) ...[
                     const SizedBox(height: 12),

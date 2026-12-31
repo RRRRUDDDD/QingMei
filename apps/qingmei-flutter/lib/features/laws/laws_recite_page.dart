@@ -38,6 +38,8 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
   bool _loadingRecite = true;
   Object? _reciteError;
   ReciteGraspStats? _reciteStats;
+  List<ReciteSubjectOption> _reciteSubjects = const [];
+  String? _selectedSubjectId;
   List<ReciteCardItem> _allCards = const [];
   int _cardFilter = 0; // 0: 全部, 1: 未掌握, 2: 重点
   int _cardIndex = 0;
@@ -175,12 +177,17 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
     try {
       _loadedBiz = ref.read(activeBusinessTypeProvider);
       final api = ref.read(qingMeiApiProvider);
+      List<ReciteSubjectOption> subjects = _reciteSubjects;
+      try {
+        subjects = await api.lawReciteSubjects();
+      } catch (_) {}
       final results = await Future.wait([
         api.lawReciteStats(),
-        api.lawReciteCards(),
+        api.lawReciteCards(subjectId: _selectedSubjectId),
       ]);
       if (!mounted) return;
       setState(() {
+        _reciteSubjects = subjects;
         _reciteStats = results[0] as ReciteGraspStats;
         _allCards = results[1] as List<ReciteCardItem>;
         _cardIndex = 0;
@@ -224,12 +231,15 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
 
     setState(() => _updatingCard = true);
     try {
+      final biz = ref.read(activeBusinessTypeProvider);
       await ref.read(qingMeiApiProvider).lawMarkReciteCard(
             UpdateReciteCardStatusRequest(
               cardId: current.id,
               graspStatus: status,
               isImportant: isImportant,
             ),
+            answerId: current.answerId,
+            businessType: current.businessType ?? biz,
           );
       if (!mounted) return;
 
@@ -696,6 +706,40 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
                 ),
               ),
               const SizedBox(height: 12),
+              if (_reciteSubjects.isNotEmpty) ...[
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      ChoiceChip(
+                        label: const Text('全部科目'),
+                        selected: _selectedSubjectId == null,
+                        onSelected: (_) {
+                          if (_selectedSubjectId != null) {
+                            setState(() => _selectedSubjectId = null);
+                            _loadReciteDeck();
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      for (final sub in _reciteSubjects) ...[
+                        ChoiceChip(
+                          label: Text(sub.name),
+                          selected: _selectedSubjectId == sub.id,
+                          onSelected: (_) {
+                            if (_selectedSubjectId != sub.id) {
+                              setState(() => _selectedSubjectId = sub.id);
+                              _loadReciteDeck();
+                            }
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               Wrap(
                 spacing: 8,
                 runSpacing: 8,

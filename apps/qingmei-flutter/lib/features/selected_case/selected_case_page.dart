@@ -109,6 +109,39 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
 
   @override
   Widget build(BuildContext context) {
+    final biz = ref.watch(activeBusinessTypeProvider);
+    if (biz != BusinessType.fakao) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: QingMeiEmptyView(
+            icon: Icons.balance_rounded,
+            title: '精选案例仅适用于法考主观题',
+            subtitle: '当前为法硕模式，可切换至法考查看精选案例，或返回法硕题库刷题。',
+            action: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: () {
+                    ref
+                        .read(sessionProvider.notifier)
+                        .switchBusinessType(BusinessType.fakao);
+                  },
+                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                  label: const Text('切换至法考'),
+                ),
+                OutlinedButton(
+                  onPressed: () => context.go('/question-bank'),
+                  child: const Text('返回题库'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;
     final width = MediaQuery.sizeOf(context).width;

@@ -460,7 +460,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                   ?.copyWith(fontWeight: FontWeight.w700),
                             ),
                             SegmentedButton<BusinessType>(
-                              selected: {prefs.defaultBusinessType},
+                              selected: {session.businessType},
                               showSelectedIcon: false,
                               segments: const [
                                 ButtonSegment(

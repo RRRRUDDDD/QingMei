@@ -73,8 +73,14 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
   void _resumeLesson(WatchHistoryItem item) {
     final cid = Uri.encodeComponent(item.courseId);
     final lid = Uri.encodeComponent(item.lessonId);
-    final title = Uri.encodeComponent(item.lessonTitle);
-    context.push('/course/$cid/lesson/$lid?courseId=$cid&title=$title');
+    final params = <String, String>{
+      'courseId': item.courseId,
+      'title': item.lessonTitle,
+      if (item.specId != null && item.specId!.isNotEmpty)
+        'skuId': item.specId!,
+      if (item.lastPlayPosition > 0) 'startPos': '${item.lastPlayPosition}',
+    };
+    context.push('/course/$cid/lesson/$lid?${Uri(queryParameters: params).query}');
   }
 
   @override
@@ -207,7 +213,12 @@ class _WatchHistoryCard extends StatelessWidget {
     final ext = context.qmColors;
     final progress = item.durationSecs > 0
         ? (item.lastPlayPosition / item.durationSecs).clamp(0.0, 1.0)
-        : 0.0;
+        : (item.lastStudyRate != null
+            ? (item.lastStudyRate! > 1
+                    ? item.lastStudyRate! / 100.0
+                    : item.lastStudyRate!)
+                .clamp(0.0, 1.0)
+            : 0.0);
     final pct = (progress * 100).round();
 
     final thumb = ClipRRect(

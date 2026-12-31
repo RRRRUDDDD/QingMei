@@ -121,6 +121,21 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
   @override
   Widget build(BuildContext context) {
     final biz = ref.watch(activeBusinessTypeProvider);
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != next) {
+        if (_submittedKeyword.isNotEmpty) {
+          _performSearch(_submittedKeyword, reset: true);
+        } else {
+          setState(() {
+            _results.clear();
+            _total = 0;
+            _hasMore = false;
+            _hasSearched = false;
+            _error = null;
+          });
+        }
+      }
+    });
     final prefs = ref.watch(preferencesProvider);
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;

@@ -59,6 +59,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
     final targetPage = reset ? 1 : _pageNum + 1;
     try {
       final res = await ref.read(qingMeiApiProvider).courseListNotes(
+            courseId: _selectedCourseId,
             pageNum: targetPage,
             pageSize: _pageSize,
           );
@@ -272,10 +273,54 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
     }
   }
 
+  Future<void> _deleteNote(CourseNoteItem note) async {
+    final confirmed = await showAdaptiveDialogOrSheet<bool>(
+      context: context,
+      title: '删除笔记',
+      builder: (ctx) => const Text('确定删除这条课程笔记吗？'),
+      actionsBuilder: (ctx) => [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: const Text('删除'),
+        ),
+      ],
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(qingMeiApiProvider).courseDeleteNote(note.id);
+      if (!mounted) return;
+      setState(() {
+        _notes.removeWhere((e) => e.id == note.id);
+        if (_total > 0) _total -= 1;
+      });
+      showQingMeiSnackBar(context, '笔记已删除');
+    } catch (e) {
+      if (!mounted) return;
+      showQingMeiSnackBar(
+        context,
+        e is ApiErrorDto ? e.message : '删除失败：$e',
+        isError: true,
+      );
+    }
+  }
+
   void _jumpToLesson(CourseNoteItem note) {
+    final params = <String, String>{
+      'courseId': note.courseId,
+      if (note.specId != null && note.specId!.isNotEmpty)
+        'skuId': note.specId!,
+      if (note.lessonTitle != null && note.lessonTitle!.isNotEmpty)
+        'title': note.lessonTitle!,
+      if (note.videoPositionSecs != null && note.videoPositionSecs! > 0)
+        'startPos': '${note.videoPositionSecs}',
+    };
     final route =
-        '/course/${Uri.encodeComponent(note.courseId)}/lesson/${Uri.encodeComponent(note.lessonId)}';
-    context.go(route);
+        '/course/${Uri.encodeComponent(note.courseId)}/lesson/${Uri.encodeComponent(note.lessonId)}?${Uri(queryParameters: params).query}';
+    context.push(route);
   }
 
   @override
@@ -343,8 +388,12 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                           ChoiceChip(
                             label: const Text('全部课程'),
                             selected: _selectedCourseId == null,
-                            onSelected: (_) =>
-                                setState(() => _selectedCourseId = null),
+                            onSelected: (_) {
+                              if (_selectedCourseId != null) {
+                                setState(() => _selectedCourseId = null);
+                                _loadNotes(reset: true);
+                              }
+                            },
                           ),
                           const SizedBox(width: 8),
                           for (final entry in courses.entries) ...[
@@ -354,10 +403,13 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                               selected: _selectedCourseId == entry.key,
-                              onSelected: (selected) => setState(
-                                () => _selectedCourseId =
-                                    selected ? entry.key : null,
-                              ),
+                              onSelected: (selected) {
+                                final next = selected ? entry.key : null;
+                                if (next != _selectedCourseId) {
+                                  setState(() => _selectedCourseId = next);
+                                  _loadNotes(reset: true);
+                                }
+                              },
                             ),
                             const SizedBox(width: 8),
                           ],
@@ -450,6 +502,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
                     note: note,
                     cs: cs,
                     onEdit: () => _openEditDialog(note),
+                    onDelete: () => _deleteNote(note),
                     onJump: () => _jumpToLesson(note),
                   );
                 },
@@ -466,12 +519,14 @@ class _CourseNoteCard extends StatelessWidget {
     required this.note,
     required this.cs,
     required this.onEdit,
+    required this.onDelete,
     required this.onJump,
   });
 
   final CourseNoteItem note;
   final ColorScheme cs;
   final VoidCallback onEdit;
+  final VoidCallback onDelete;
   final VoidCallback onJump;
 
   @override
@@ -561,6 +616,12 @@ class _CourseNoteCard extends StatelessWidget {
             runSpacing: 8,
             alignment: WrapAlignment.end,
             children: [
+              TextButton.icon(
+                onPressed: onDelete,
+                style: TextButton.styleFrom(foregroundColor: cs.error),
+                icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                label: const Text('删除'),
+              ),
               OutlinedButton.icon(
                 onPressed: onEdit,
                 icon: const Icon(Icons.edit_outlined, size: 17),
