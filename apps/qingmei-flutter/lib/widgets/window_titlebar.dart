@@ -137,44 +137,46 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
       return Expanded(child: area);
     }
 
-    return Material(
-      color: bg,
-      child: SizedBox(
-        height: widget.height,
-        child: Row(
-          children: [
-            if (widget.leading != null) ...[
-              const SizedBox(width: 12),
-              widget.leading!,
+    return RepaintBoundary(
+      child: Material(
+        color: bg,
+        child: SizedBox(
+          height: widget.height,
+          child: Row(
+            children: [
+              if (widget.leading != null) ...[
+                const SizedBox(width: 12),
+                widget.leading!,
+              ],
+              buildDragSpacer(),
+              if (widget.center != null) widget.center!,
+              buildDragSpacer(),
+              ...widget.trailing,
+              const SizedBox(width: 6),
+              _WindowCaptionButton(
+                tooltip: '最小化',
+                icon: Icons.remove_rounded,
+                color: fg,
+                onPressed: _minimize,
+              ),
+              _WindowCaptionButton(
+                tooltip: _isMaximized ? '还原' : '最大化',
+                icon: _isMaximized
+                    ? Icons.filter_none_rounded
+                    : Icons.crop_square_rounded,
+                iconSize: _isMaximized ? 15 : 16,
+                color: fg,
+                onPressed: _toggleMaximize,
+              ),
+              _WindowCaptionButton(
+                tooltip: '关闭',
+                icon: Icons.close_rounded,
+                color: fg,
+                isClose: true,
+                onPressed: _close,
+              ),
             ],
-            buildDragSpacer(),
-            if (widget.center != null) widget.center!,
-            buildDragSpacer(),
-            ...widget.trailing,
-            const SizedBox(width: 6),
-            _WindowCaptionButton(
-              tooltip: '最小化',
-              icon: Icons.remove_rounded,
-              color: fg,
-              onPressed: _minimize,
-            ),
-            _WindowCaptionButton(
-              tooltip: _isMaximized ? '还原' : '最大化',
-              icon: _isMaximized
-                  ? Icons.filter_none_rounded
-                  : Icons.crop_square_rounded,
-              iconSize: _isMaximized ? 15 : 16,
-              color: fg,
-              onPressed: _toggleMaximize,
-            ),
-            _WindowCaptionButton(
-              tooltip: '关闭',
-              icon: Icons.close_rounded,
-              color: fg,
-              isClose: true,
-              onPressed: _close,
-            ),
-          ],
+          ),
         ),
       ),
     );

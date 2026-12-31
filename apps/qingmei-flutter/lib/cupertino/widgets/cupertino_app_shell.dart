@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -235,6 +233,8 @@ class CupertinoAppShell extends ConsumerStatefulWidget {
 }
 
 class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
+  final GlobalKey _shellChildKey = GlobalKey();
+
   int _primaryIndexFor(String path) {
     final idx = kCupertinoPrimaryRoutes.indexWhere((r) {
       if (r == '/') return path == '/';
@@ -429,10 +429,27 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final prefs = ref.watch(preferencesProvider);
+    final uiThemeMode = ref.watch(
+      preferencesProvider.select((p) => p.uiThemeMode),
+    );
+    final sidebarCollapsed = ref.watch(
+      preferencesProvider.select((p) => p.sidebarCollapsed),
+    );
     final session = ref.watch(sessionProvider);
+    final isPlayerFullscreen = ref.watch(playerFullscreenProvider);
     final p = context.qmCupertino;
     final currentDest = _currentDestination(widget.currentPath);
+    final preservedChild = KeyedSubtree(
+      key: _shellChildKey,
+      child: widget.child,
+    );
+
+    if (isPlayerFullscreen) {
+      return CupertinoPageScaffold(
+        backgroundColor: const Color(0xFF0B1110),
+        child: preservedChild,
+      );
+    }
 
     final overlay = SystemUiOverlayStyle(
       statusBarColor: CupertinoColors.transparent,
@@ -469,26 +486,30 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
                   return _buildPhoneLayout(
                     context,
                     currentDest,
-                    prefs,
+                    uiThemeMode,
                     session,
                     p,
+                    preservedChild,
                   );
                 }
                 if (QingMeiBreakpoints.isPad(width)) {
                   return _buildPadLayout(
                     context,
                     currentDest,
-                    prefs,
+                    uiThemeMode,
                     session,
                     p,
+                    preservedChild,
                   );
                 }
                 return _buildDesktopLayout(
                   context,
                   currentDest,
-                  prefs,
+                  uiThemeMode,
+                  sidebarCollapsed,
                   session,
                   p,
+                  preservedChild,
                 );
               },
             ),
@@ -501,11 +522,15 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
   Widget _buildDesktopLayout(
     BuildContext context,
     CupertinoNavItem currentDest,
-    ClientPreferences prefs,
+    UiThemeMode uiThemeMode,
+    bool collapsed,
     AuthSessionInfo session,
     QingMeiCupertinoPalette p,
+    Widget preservedChild,
   ) {
-    final collapsed = prefs.sidebarCollapsed;
+    final sidebarWidth = collapsed
+        ? QingMeiCupertinoMetrics.sidebarCollapsedWidth
+        : QingMeiCupertinoMetrics.sidebarExpandedWidth;
     return CupertinoPageScaffold(
       backgroundColor: p.groupedBg,
       child: Column(
@@ -605,7 +630,7 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
                 minimumSize: const Size(30, 30),
                 onPressed: _cycleThemeMode,
                 child: Icon(
-                  _themeIcon(prefs.uiThemeMode),
+                  _themeIcon(uiThemeMode),
                   size: 17,
                   color: p.secondaryLabel,
                 ),
@@ -620,29 +645,38 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
           Expanded(
             child: Row(
               children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  width: collapsed
-                      ? QingMeiCupertinoMetrics.sidebarCollapsedWidth
-                      : QingMeiCupertinoMetrics.sidebarExpandedWidth,
-                  decoration: BoxDecoration(
-                    color: p.sidebarBg,
-                    border: Border(
-                      right: BorderSide(
-                        color: p.separator,
-                        width: QingMeiCupertinoMetrics.hairline,
+                RepaintBoundary(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    curve: Curves.easeOutCubic,
+                    width: sidebarWidth,
+                    decoration: BoxDecoration(
+                      color: p.sidebarBg,
+                      border: Border(
+                        right: BorderSide(
+                          color: p.separator,
+                          width: QingMeiCupertinoMetrics.hairline,
+                        ),
+                      ),
+                    ),
+                    child: ClipRect(
+                      child: OverflowBox(
+                        alignment: Alignment.topLeft,
+                        minWidth: sidebarWidth,
+                        maxWidth: sidebarWidth,
+                        child: collapsed
+                            ? _buildCollapsedRail(context, currentDest, p)
+                            : _buildExpandedSidebar(context, currentDest, p),
                       ),
                     ),
                   ),
-                  child: collapsed
-                      ? _buildCollapsedRail(context, currentDest, p)
-                      : _buildExpandedSidebar(context, currentDest, p),
                 ),
                 Expanded(
-                  child: ColoredBox(
-                    color: p.groupedBg,
-                    child: widget.child,
+                  child: RepaintBoundary(
+                    child: ColoredBox(
+                      color: p.groupedBg,
+                      child: preservedChild,
+                    ),
                   ),
                 ),
               ],
@@ -656,9 +690,10 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
   Widget _buildPadLayout(
     BuildContext context,
     CupertinoNavItem currentDest,
-    ClientPreferences prefs,
+    UiThemeMode uiThemeMode,
     AuthSessionInfo session,
     QingMeiCupertinoPalette p,
+    Widget preservedChild,
   ) {
     return CupertinoPageScaffold(
       backgroundColor: p.groupedBg,
@@ -715,7 +750,7 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
                     minimumSize: const Size(32, 32),
                     onPressed: _cycleThemeMode,
                     child: Icon(
-                      _themeIcon(prefs.uiThemeMode),
+                      _themeIcon(uiThemeMode),
                       size: 18,
                       color: p.secondaryLabel,
                     ),
@@ -732,20 +767,29 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
             Expanded(
               child: Row(
                 children: [
-                  Container(
-                    width: QingMeiCupertinoMetrics.sidebarCollapsedWidth,
-                    decoration: BoxDecoration(
-                      color: p.sidebarBg,
-                      border: Border(
-                        right: BorderSide(
-                          color: p.separator,
-                          width: QingMeiCupertinoMetrics.hairline,
+                  RepaintBoundary(
+                    child: Container(
+                      width: QingMeiCupertinoMetrics.sidebarCollapsedWidth,
+                      decoration: BoxDecoration(
+                        color: p.sidebarBg,
+                        border: Border(
+                          right: BorderSide(
+                            color: p.separator,
+                            width: QingMeiCupertinoMetrics.hairline,
+                          ),
                         ),
                       ),
+                      child: _buildCollapsedRail(context, currentDest, p),
                     ),
-                    child: _buildCollapsedRail(context, currentDest, p),
                   ),
-                  Expanded(child: widget.child),
+                  Expanded(
+                    child: RepaintBoundary(
+                      child: ColoredBox(
+                        color: p.groupedBg,
+                        child: preservedChild,
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -758,9 +802,10 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
   Widget _buildPhoneLayout(
     BuildContext context,
     CupertinoNavItem currentDest,
-    ClientPreferences prefs,
+    UiThemeMode uiThemeMode,
     AuthSessionInfo session,
     QingMeiCupertinoPalette p,
+    Widget preservedChild,
   ) {
     final primaries = kCupertinoPrimaryDestinations;
     final selectedIdx = _primaryIndexFor(widget.currentPath);
@@ -819,7 +864,7 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
               minimumSize: const Size(28, 28),
               onPressed: _cycleThemeMode,
               child: Icon(
-                _themeIcon(prefs.uiThemeMode),
+                _themeIcon(uiThemeMode),
                 size: 18,
                 color: p.accent,
               ),
@@ -832,7 +877,7 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
           Expanded(
             child: SafeArea(
               bottom: false,
-              child: widget.child,
+              child: RepaintBoundary(child: preservedChild),
             ),
           ),
           CupertinoTabBar(
@@ -1232,22 +1277,25 @@ class _SpotlightPaletteModalState extends State<_SpotlightPaletteModal> {
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 540, maxHeight: 500),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-              child: CupertinoPopupSurface(
-                isSurfacePainted: true,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: p.cardBg.withValues(alpha: p.isDark ? 0.92 : 0.96),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: p.separator,
-                      width: QingMeiCupertinoMetrics.hairline,
-                    ),
-                  ),
-                  child: Column(
+          child: Container(
+            decoration: BoxDecoration(
+              color: p.cardBg,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: p.separator,
+                width: QingMeiCupertinoMetrics.hairline,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: CupertinoColors.black
+                      .withValues(alpha: p.isDark ? 0.45 : 0.16),
+                  blurRadius: 24,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Padding(
@@ -1329,9 +1377,6 @@ class _SpotlightPaletteModalState extends State<_SpotlightPaletteModal> {
                       ),
                     ],
                   ),
-                ),
-              ),
-            ),
           ),
         ),
       ),

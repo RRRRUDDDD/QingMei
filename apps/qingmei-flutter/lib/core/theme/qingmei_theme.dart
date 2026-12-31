@@ -246,7 +246,14 @@ abstract final class QingMeiTheme {
     }
   }
 
-  static ThemeData light() {
+  static final ThemeData _lightTheme = _createLight();
+  static final ThemeData _darkTheme = _createDark();
+
+  static ThemeData light() => _lightTheme;
+
+  static ThemeData dark() => _darkTheme;
+
+  static ThemeData _createLight() {
     final base = ColorScheme.fromSeed(
       seedColor: seedColor,
       brightness: Brightness.light,
@@ -274,7 +281,7 @@ abstract final class QingMeiTheme {
     return _buildTheme(scheme, QingMeiColors.light);
   }
 
-  static ThemeData dark() {
+  static ThemeData _createDark() {
     final base = ColorScheme.fromSeed(
       seedColor: seedColor,
       brightness: Brightness.dark,

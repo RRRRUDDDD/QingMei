@@ -299,7 +299,12 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final prefs = ref.watch(preferencesProvider);
+    final uiThemeMode = ref.watch(
+      preferencesProvider.select((p) => p.uiThemeMode),
+    );
+    final sidebarCollapsed = ref.watch(
+      preferencesProvider.select((p) => p.sidebarCollapsed),
+    );
     final session = ref.watch(sessionProvider);
     final isPlayerFullscreen = ref.watch(playerFullscreenProvider);
     final cs = Theme.of(context).colorScheme;
@@ -353,7 +358,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                   return _buildPhoneLayout(
                     context,
                     currentDest,
-                    prefs,
+                    uiThemeMode,
                     session,
                     cs,
                     ext,
@@ -364,7 +369,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                   return _buildPadLayout(
                     context,
                     currentDest,
-                    prefs,
+                    uiThemeMode,
                     session,
                     cs,
                     ext,
@@ -374,7 +379,8 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                 return _buildDesktopLayout(
                   context,
                   currentDest,
-                  prefs,
+                  uiThemeMode,
+                  sidebarCollapsed,
                   session,
                   cs,
                   ext,
@@ -391,13 +397,14 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
   Widget _buildDesktopLayout(
     BuildContext context,
     NavDestinationItem currentDest,
-    ClientPreferences prefs,
+    UiThemeMode uiThemeMode,
+    bool collapsed,
     AuthSessionInfo session,
     ColorScheme cs,
     QingMeiColors ext,
     Widget preservedChild,
   ) {
-    final collapsed = prefs.sidebarCollapsed;
+    final sidebarWidth = collapsed ? 80.0 : 264.0;
     return Scaffold(
       backgroundColor: ext.canvas,
       body: Column(
@@ -470,10 +477,10 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
               const SyncBadge(),
               const SizedBox(width: 4),
               IconButton(
-                tooltip: '主题：${prefs.uiThemeMode.label}',
+                tooltip: '主题：${uiThemeMode.label}',
                 visualDensity: VisualDensity.compact,
                 onPressed: _cycleThemeMode,
-                icon: Icon(_themeIcon(prefs.uiThemeMode), size: 19),
+                icon: Icon(_themeIcon(uiThemeMode), size: 19),
               ),
               _UserChip(session: session, onTap: () => context.go(session.isAuthenticated ? '/settings' : '/login')),
             ],
@@ -481,13 +488,22 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
           Expanded(
             child: Row(
               children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  width: collapsed ? 80 : 264,
-                  child: collapsed
-                      ? _buildCollapsedRail(context, currentDest, cs)
-                      : _buildExpandedSidebar(context, currentDest, cs, ext),
+                RepaintBoundary(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    curve: Curves.easeOutCubic,
+                    width: sidebarWidth,
+                    child: ClipRect(
+                      child: OverflowBox(
+                        alignment: Alignment.topLeft,
+                        minWidth: sidebarWidth,
+                        maxWidth: sidebarWidth,
+                        child: collapsed
+                            ? _buildCollapsedRail(context, currentDest, cs)
+                            : _buildExpandedSidebar(context, currentDest, cs, ext),
+                      ),
+                    ),
+                  ),
                 ),
                 Expanded(
                   child: Padding(
@@ -506,7 +522,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
   Widget _buildPadLayout(
     BuildContext context,
     NavDestinationItem currentDest,
-    ClientPreferences prefs,
+    UiThemeMode uiThemeMode,
     AuthSessionInfo session,
     ColorScheme cs,
     QingMeiColors ext,
@@ -544,9 +560,9 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
                   const SizedBox(width: 8),
                   const SyncBadge(compact: true),
                   IconButton(
-                    tooltip: '主题：${prefs.uiThemeMode.label}',
+                    tooltip: '主题：${uiThemeMode.label}',
                     onPressed: _cycleThemeMode,
-                    icon: Icon(_themeIcon(prefs.uiThemeMode), size: 20),
+                    icon: Icon(_themeIcon(uiThemeMode), size: 20),
                   ),
                   _UserChip(
                     session: session,
@@ -559,9 +575,11 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
             Expanded(
               child: Row(
                 children: [
-                  SizedBox(
-                    width: 80,
-                    child: _buildCollapsedRail(context, currentDest, cs),
+                  RepaintBoundary(
+                    child: SizedBox(
+                      width: 80,
+                      child: _buildCollapsedRail(context, currentDest, cs),
+                    ),
                   ),
                   Expanded(
                     child: Padding(
@@ -581,7 +599,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
   Widget _buildPhoneLayout(
     BuildContext context,
     NavDestinationItem currentDest,
-    ClientPreferences prefs,
+    UiThemeMode uiThemeMode,
     AuthSessionInfo session,
     ColorScheme cs,
     QingMeiColors ext,
@@ -613,10 +631,10 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
           const SizedBox(width: 4),
           const SyncBadge(compact: true),
           IconButton(
-            tooltip: '主题：${prefs.uiThemeMode.label}',
+            tooltip: '主题：${uiThemeMode.label}',
             visualDensity: VisualDensity.compact,
             onPressed: _cycleThemeMode,
-            icon: Icon(_themeIcon(prefs.uiThemeMode), size: 20),
+            icon: Icon(_themeIcon(uiThemeMode), size: 20),
           ),
           const SizedBox(width: 4),
         ],
@@ -624,7 +642,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
       body: SafeArea(
         top: false,
         bottom: false,
-        child: preservedChild,
+        child: RepaintBoundary(child: preservedChild),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIdx,
@@ -704,6 +722,10 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
     ColorScheme cs,
     QingMeiColors ext,
   ) {
+    final biz = ref.watch(activeBusinessTypeProvider);
+    final destinations = kAllNavDestinations
+        .where((d) => biz == BusinessType.fakao || d.route != '/selected-case')
+        .toList();
     final groups = ['核心学习', '学习中心', '拓展与工具'];
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 16),
@@ -721,8 +743,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
               ),
             ),
           ),
-          for (final item
-              in kAllNavDestinations.where((d) => d.group == group))
+          for (final item in destinations.where((d) => d.group == group))
             _SidebarTile(
               item: item,
               selected: currentDest.route == item.route,
@@ -736,15 +757,22 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
   Widget _buildFullDrawer(BuildContext context, NavDestinationItem currentDest) {
     final cs = Theme.of(context).colorScheme;
     final session = ref.watch(sessionProvider);
+    final destinations = kAllNavDestinations
+        .where(
+          (d) =>
+              session.businessType == BusinessType.fakao ||
+              d.route != '/selected-case',
+        )
+        .toList();
     final groups = ['核心学习', '学习中心', '拓展与工具'];
 
     return NavigationDrawer(
-      selectedIndex: kAllNavDestinations
+      selectedIndex: destinations
           .indexWhere((d) => d.route == currentDest.route)
-          .clamp(0, kAllNavDestinations.length - 1),
+          .clamp(0, destinations.length - 1),
       onDestinationSelected: (idx) {
         Navigator.of(context).pop();
-        context.go(kAllNavDestinations[idx].route);
+        context.go(destinations[idx].route);
       },
       children: [
         Padding(
@@ -783,7 +811,7 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
               ),
             ),
           ),
-          for (final item in kAllNavDestinations.where((d) => d.group == group))
+          for (final item in destinations.where((d) => d.group == group))
             NavigationDrawerDestination(
               icon: Icon(item.icon),
               selectedIcon: Icon(item.selectedIcon),
@@ -803,14 +831,16 @@ class _NotebookPaperCabin extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ext = context.qmColors;
-    return Container(
-      decoration: BoxDecoration(
-        color: ext.surfacePaper,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: ext.borderSubtle, width: 1),
+    return RepaintBoundary(
+      child: Container(
+        decoration: BoxDecoration(
+          color: ext.surfacePaper,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: ext.borderSubtle, width: 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: child,
       ),
-      clipBehavior: Clip.antiAlias,
-      child: child,
     );
   }
 }

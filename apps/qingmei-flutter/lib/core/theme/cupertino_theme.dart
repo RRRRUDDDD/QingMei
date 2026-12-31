@@ -97,11 +97,11 @@ class QingMeiCupertinoPalette {
       secondaryLabel: r(CupertinoColors.secondaryLabel),
       tertiaryLabel: r(CupertinoColors.tertiaryLabel),
       barBg: isDark
-          ? const Color(0xCC1C1C1E)
-          : const Color(0xDCF9F9FB),
+          ? const Color(0xFF1C1C1E)
+          : const Color(0xFFF7F7FA),
       sidebarBg: isDark
-          ? const Color(0xEB161618)
-          : const Color(0xEBF2F2F7),
+          ? const Color(0xFF161618)
+          : const Color(0xFFF2F2F7),
       success: r(CupertinoColors.systemGreen),
       warning: r(CupertinoColors.systemOrange),
       destructive: r(CupertinoColors.systemRed),
@@ -119,9 +119,13 @@ extension QingMeiCupertinoContext on BuildContext {
 abstract final class QingMeiCupertinoTheme {
   static const CupertinoDynamicColor barBackgroundColor =
       CupertinoDynamicColor.withBrightness(
-    color: Color(0xDCF9F9FB),
-    darkColor: Color(0xCC1C1C1E),
+    color: Color(0xFFF7F7FA),
+    darkColor: Color(0xFF1C1C1E),
   );
+
+  static final CupertinoThemeData _systemTheme = _create(null);
+  static final CupertinoThemeData _lightTheme = _create(Brightness.light);
+  static final CupertinoThemeData _darkTheme = _create(Brightness.dark);
 
   static Brightness? toCupertinoBrightness(UiThemeMode mode) {
     switch (mode) {
@@ -135,7 +139,17 @@ abstract final class QingMeiCupertinoTheme {
   }
 
   static CupertinoThemeData build(UiThemeMode mode) {
-    final brightness = toCupertinoBrightness(mode);
+    switch (mode) {
+      case UiThemeMode.system:
+        return _systemTheme;
+      case UiThemeMode.light:
+        return _lightTheme;
+      case UiThemeMode.dark:
+        return _darkTheme;
+    }
+  }
+
+  static CupertinoThemeData _create(Brightness? brightness) {
     return CupertinoThemeData(
       brightness: brightness,
       primaryColor: CupertinoColors.systemBlue,

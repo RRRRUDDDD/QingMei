@@ -87,14 +87,16 @@ class _QingMeiAppState extends ConsumerState<QingMeiApp> {
       _rebuildRouterForStyle(next);
     });
 
-    final prefs = ref.watch(preferencesProvider);
+    final uiThemeMode = ref.watch(
+      preferencesProvider.select((p) => p.uiThemeMode),
+    );
 
     if (_activeStyle == UiDesignStyle.cupertino) {
       return CupertinoApp.router(
         key: const ValueKey('qingmei_cupertino_app'),
         title: '青梅',
         debugShowCheckedModeBanner: false,
-        theme: QingMeiCupertinoTheme.build(prefs.uiThemeMode),
+        theme: QingMeiCupertinoTheme.build(uiThemeMode),
         localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
           DefaultCupertinoLocalizations.delegate,
           DefaultMaterialLocalizations.delegate,
@@ -110,7 +112,8 @@ class _QingMeiAppState extends ConsumerState<QingMeiApp> {
       debugShowCheckedModeBanner: false,
       theme: QingMeiTheme.light(),
       darkTheme: QingMeiTheme.dark(),
-      themeMode: QingMeiTheme.toFlutterThemeMode(prefs.uiThemeMode),
+      themeMode: QingMeiTheme.toFlutterThemeMode(uiThemeMode),
+      themeAnimationDuration: const Duration(milliseconds: 120),
       routerConfig: _router,
     );
   }

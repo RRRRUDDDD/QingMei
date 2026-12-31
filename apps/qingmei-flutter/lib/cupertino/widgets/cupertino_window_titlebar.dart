@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -132,58 +130,55 @@ class _CupertinoWindowTitleBarState extends State<CupertinoWindowTitleBar> {
       return Expanded(child: area);
     }
 
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          height: widget.height,
-          decoration: BoxDecoration(
-            color: bg,
-            border: widget.showBottomBorder
-                ? Border(
-                    bottom: BorderSide(
-                      color: p.separator,
-                      width: QingMeiCupertinoMetrics.hairline,
-                    ),
-                  )
-                : null,
-          ),
-          child: Row(
-            children: [
-              if (widget.leading != null) ...[
-                const SizedBox(width: 10),
-                widget.leading!,
-              ],
-              buildDragSpacer(),
-              if (widget.center != null) widget.center!,
-              buildDragSpacer(),
-              ...widget.trailing,
-              const SizedBox(width: 6),
-              _CupertinoCaptionButton(
-                semanticsLabel: '最小化',
-                icon: CupertinoIcons.minus,
-                color: fg,
-                onPressed: _minimize,
-              ),
-              _CupertinoCaptionButton(
-                semanticsLabel: _isMaximized ? '还原' : '最大化',
-                icon: _isMaximized
-                    ? CupertinoIcons.square_on_square
-                    : CupertinoIcons.square,
-                iconSize: _isMaximized ? 13 : 13.5,
-                color: fg,
-                onPressed: _toggleMaximize,
-              ),
-              _CupertinoCaptionButton(
-                semanticsLabel: '关闭',
-                icon: CupertinoIcons.xmark,
-                iconSize: 14,
-                color: fg,
-                isClose: true,
-                onPressed: _close,
-              ),
+    return RepaintBoundary(
+      child: Container(
+        height: widget.height,
+        decoration: BoxDecoration(
+          color: bg,
+          border: widget.showBottomBorder
+              ? Border(
+                  bottom: BorderSide(
+                    color: p.separator,
+                    width: QingMeiCupertinoMetrics.hairline,
+                  ),
+                )
+              : null,
+        ),
+        child: Row(
+          children: [
+            if (widget.leading != null) ...[
+              const SizedBox(width: 10),
+              widget.leading!,
             ],
-          ),
+            buildDragSpacer(),
+            if (widget.center != null) widget.center!,
+            buildDragSpacer(),
+            ...widget.trailing,
+            const SizedBox(width: 6),
+            _CupertinoCaptionButton(
+              semanticsLabel: '最小化',
+              icon: CupertinoIcons.minus,
+              color: fg,
+              onPressed: _minimize,
+            ),
+            _CupertinoCaptionButton(
+              semanticsLabel: _isMaximized ? '还原' : '最大化',
+              icon: _isMaximized
+                  ? CupertinoIcons.square_on_square
+                  : CupertinoIcons.square,
+              iconSize: _isMaximized ? 13 : 13.5,
+              color: fg,
+              onPressed: _toggleMaximize,
+            ),
+            _CupertinoCaptionButton(
+              semanticsLabel: '关闭',
+              icon: CupertinoIcons.xmark,
+              iconSize: 14,
+              color: fg,
+              isClose: true,
+              onPressed: _close,
+            ),
+          ],
         ),
       ),
     );

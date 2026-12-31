@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 
@@ -100,58 +99,52 @@ class _CupertinoToastBannerState extends State<_CupertinoToastBanner>
               opacity: _opacity,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(22),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 11,
-                      ),
-                      decoration: BoxDecoration(
-                        color: p.isDark
-                            ? const Color(0xE02C2C2E)
-                            : const Color(0xEBFFFFFF),
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(
-                          color: p.separator,
-                          width: QingMeiCupertinoMetrics.hairline,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: CupertinoColors.black
-                                .withValues(alpha: p.isDark ? 0.36 : 0.12),
-                            blurRadius: 20,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            widget.isError
-                                ? CupertinoIcons.exclamationmark_circle_fill
-                                : CupertinoIcons.checkmark_circle_fill,
-                            size: 18,
-                            color: widget.isError ? p.destructive : p.success,
-                          ),
-                          const SizedBox(width: 9),
-                          Flexible(
-                            child: Text(
-                              widget.message,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w500,
-                                color: p.label,
-                                decoration: TextDecoration.none,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 11,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.isDark
+                        ? const Color(0xFF2C2C2E)
+                        : const Color(0xFFFFFFFF),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(
+                      color: p.separator,
+                      width: QingMeiCupertinoMetrics.hairline,
                     ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: CupertinoColors.black
+                            .withValues(alpha: p.isDark ? 0.36 : 0.14),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        widget.isError
+                            ? CupertinoIcons.exclamationmark_circle_fill
+                            : CupertinoIcons.checkmark_circle_fill,
+                        size: 18,
+                        color: widget.isError ? p.destructive : p.success,
+                      ),
+                      const SizedBox(width: 9),
+                      Flexible(
+                        child: Text(
+                          widget.message,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: p.label,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
