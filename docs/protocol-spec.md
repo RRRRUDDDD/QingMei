@@ -88,6 +88,7 @@ The request adapter checks in order:
    - `/api/zmweb/v1/user/qrLoginImage`
    - `/api/zmweb/v1/user/smsLoginCode`
    - `/api/h5/twolevelSale/loginByMobileTwoLevel`
+   - `/api/office/userLogin/logout`
    - `/api/x/sgn/revoke`
    - `/api/x/sgn/revokeAll`
 4. **Skip signing** if `x-dld` or `x-sign-device-id` header is already present.
@@ -364,7 +365,7 @@ Field mapping (`Pe(resp)`):
     plugins: data.waterMarkDto?.waterThirdMark && data.saleModel !== 0 ? {
       DynamicWatermark: {
         type: "text",
-        color: "rgba(255,255,255,0.28)",
+        color: "rgba(0,0,0,0.26)",
         content: "用户" + user.mobile,
         speed: 0.15,
         opacity: 1,
@@ -373,9 +374,9 @@ Field mapping (`Pe(resp)`):
     } : undefined
   });
   ```
-- **Flutter Native Bridge**: In `apps/qingmei-flutter`, the embedded container runs inside WebView2 over a local loopback HTTP server on Windows (`window.chrome.webview.postMessage`) and `webview_flutter` on Android (`window.QingMeiPlayer.postMessage`), syncing `loadedmetadata` / `timeupdate` / `play` / `pause` / `error` events back to native Flutter controls.
+- **Flutter Native Bridge**: In `apps/qingmei-flutter`, the embedded container runs inside `flutter_inappwebview` over a local loopback HTTP server on Windows/Android (`window.flutter_inappwebview.callHandler('qmPlayerEvent', ...)`), syncing `loadedmetadata` / `timeupdate` / `play` / `pause` / `ratechange` / `ended` / `error` events back to native Flutter controls and driving playback heartbeat reporting (`POST /api/heart/beat/jump`).
 - **Self Watermark**: Render static overlay `"用户" + user.mobile` when `waterMarkDto.waterSelfMark && saleModel != 0`.
-- **Playback Resume**: If `lastPlayPosition > 0` (seconds), display resume prompt / seek to `lastPlayPosition`.
+- **Playback Resume & Unit Normalization**: Upstream `getLessonsInfoV3` / `getSubLessonsInfoV2` returns `lastPlayPosition` in **milliseconds (ms)**. `qingmei-core` normalizes `LessonPlayInfo::last_play_position` to **seconds (s)** (`ms / 1000`) for uniform client usage, and converts seconds back to ms (`playPos`, `duration`) when reporting heartbeats to `POST /api/heart/beat/jump`.
 - **Playback Gate**: Playable when `(hasBuy || audition) && (validityPeriod == 0 || validityPeriod > currentTime)`.
 
 ### 4.2 Teacher Video Explanation (`office/tencent/sign`)
@@ -417,18 +418,19 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/office/question/list/selectCatalogByParentIdUserV2` | `MAIN` | `GET` | Signed | Query: `userId=<id>&parentId=<id>&questionTypeId=<id>&kindId=<k>&typeId=<biz>&tmp=<ms>` | Same array with populated user progress (`schedule`, `accuracy`, `proficiency`, `answerId`, `correctNum`) |
 | `/api/office/question/catalog/listCatalogCommonInfoByParentId` | `CDN` / `MAIN` | `GET` | Public | Query: `parentId=<id>&tmp=<ms>&knowledgeGradeList=A,B,C,D,E` (Fakao objective `104,0`) | `Array<{ id, content, count, answerType, createdAt }>` (live verified) |
 | `/api/office/question/catalog/listCatalogByParentIdWithUserInfo` | `MAIN` | `GET` | Signed | Query: `userId=<id>&parentId=<id>&questionTypeId=<id>&kindId=1&typeId=104&tmp=<ms>&isDrill=true&isKnowledgePointsRepeat=true&knowledgeGradeList=...` | Fakao objective catalog nodes with user mastery stats |
-| `/api/p3/question/list/appCatalog` | `MAIN` | `POST` | Signed | Body: `{"typeId":104\|90,"parentId":<catalogId>,"questionTypeId":<id>,"kindId":"2","legalQuestionType":0\|1}` (Past exams / 历年真题) | `Array<CatalogYearItem>` |
+| `/api/office/question/list/questionType` | `MAIN` | `POST` | Signed | Body: `{"businessTypeId":104\|90,"kindId":2,"legalQuestionType":0\|1}` (Past-exam root tabs) | `Array<{ id, catalogId, name, ... }>` |
+| `/api/p3/question/list/appCatalog` | `MAIN` | `POST` | Signed | Body: `{"typeId":104\|90,"parentId":<catalogId>,"questionTypeId":<id>,"kindId":"2","legalQuestionType":0\|1}` (Past exams / 历年真题; unpacks year `subList` into playable papers) | `Array<{ id, content, subList: Array<PastExamPaper> }>` |
 | **Selected Cases (`kindId=6`)** | `MAIN` | `GET` | Public/Signed | Step 1: `questionTypeV2?businessType=104&kindId=6&legalQuestionType=1&parentTypeId=0` (returns `综合版` id=708/catalogId=273 & `拆解版` id=709/catalogId=274). Step 2: `selectCatalogByParentIdV2` + `selectCatalogByParentIdUserV2` with `kindId=6`. | Case catalog tree |
-| `/api/intelligentTestPaper/getFilterCondition/{businessTypeId}` | `MAIN` | `GET` | Signed | Path param `104` or `90` | `{ typeDto: [{ testPaperType, volumeTypeDtoList: [{ volumeType, ... }] }] }` |
+| `/api/intelligentTestPaper/getFilterCondition/{businessTypeId}` | `MAIN` | `GET` | Signed | Path param `104` or `90` | `{ typeDto: [{ testPaperType, typeName, volumeTypeDtoList: [{ volumeType, volumeName }] }] }` |
 | `/api/question/catalog/listSmartGroupVolumesCatalog` | `MAIN` | `GET` | Signed | _(none)_ | `Array<{ subjectCode, catalogId, name, children: [...] }>` |
-| `/api/intelligentTestPaper/getAiQuestionList` | `MAIN` | `POST` | Signed | Body: smart group filter options (`businessTypeId`, `volumeType`, `testPaperType`, `catalogIds`, `count`, ...) | Paper object `{ id, catalogId, catalogName, businessTypeId, countdown, answerStatus, skip, questions: [...] }` |
+| `/api/intelligentTestPaper/getAiQuestionList` | `MAIN` | `POST` | Signed | Body: `{"businessTypeId":104\|90,"testPaperType":<int>,"volumeType":<int>}` (full-volume AI mock; free-drill uses `/api/question/v2/selectByCatalogId` with `code: 9`, `subjectCodeList`, `catalogList`, `questionNum`) | Paper object `{ id, catalogId, catalogName, businessTypeId, countdown, answerStatus, skip, questions: [...] }` |
 | `/api/question/copywriting/select` | `MAIN` | `POST` | Signed | Body: `{"businessTypeId":104\|90,"platform":"zhuma"}` (search rule hint copywriting) | `{ content: "<string>" }` |
 | `/api/question/bank/selectQuestionByLike` | `MAIN` | `POST` | Signed | Body: `{"businessTypeId":104\|90,"pageFlag":true,"pageSize":10,"pageNum":1,"word":"<keyword_or_id>"}` | `{ questions: [...], totality: <int> }` |
 | `/api/question/bank/selectQuestionByIds` | `MAIN` | `POST` | Signed | Body: `{"ids":["<questionId>"]}` | `{ questions: [...] }` |
 | `/api/p3/list/getTestPaper` | `MAIN` | `POST` | Signed | Body: `{"parentTypeId":0,"businessType":104\|90,"userId":"<id>","kindId":2}` (Clear records paper tabs) | `Array<TestPaperTab>` |
 | `/api/p3/list/getTestPaperList` | `MAIN` | `POST` | Signed | Body: `{"questionTypeId":<id>,"userId":"<id>","parentId":<id>,"kindId":2,"legalQuestionType":0\|1,"businessTypeId":104\|90,"testPaperType":<t>,"includeSingleJudgeQuestions":true}` | `Array<TestPaperItem>` |
 | `/api/question/history/afterClassPracticeHistoryListForClearPage` | `MAIN` | `POST` | Signed | Body: `{"questionTypeId":<id>,"userId":"<id>","businessTypeId":104\|90,"afterClassExercisesType":<t>,"pageNum":1,"pageSize":10}` | Paginated after-class items |
-| `/api/question/answer/record/delete` | `MAIN` | `POST` | Signed | Body: `{"cleanUpType":"0"\|"1"\|"2","parentIds":[...]}` (Clear practice records by catalog/paper/after-class) | `null` / `{}` |
+| `/api/question/answer/record/delete` | `MAIN` | `POST` | Signed | Body: `{"cleanUpType":"0"\|"1"\|"2","userId":"<uid>","questionTypeId":<id>,"businessTypeId":"104"\|"90","includeSingleJudgeQuestions":true,"parentIds":[...]}` (`"0"`=知识点, `"1"`=试卷, `"2"`=课后练) | `null` / `{}` |
 
 ### Domain 3: Exercise & CBT Simulation (`exercise.rs`)
 
@@ -450,7 +452,9 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/office/aiScoreQuestionBankInfo/keyword/analyze` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","userId":"<uid>","subKeyWordId":"<kwId>"}` | `{ suggestionAnalysis: "<text>" }` |
 | `/api/ai/comment/viewStudentAnswer` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","userId":"<uid>"}` (mark AI comment viewed) | `null` / `{}` |
 | `/api/office/question/answer/entiretyReport` | `MAIN` | `POST` | Signed | Body: `{"questionTypeId":<id>,"catalogId":<id>,"kindId":<k>,"businessTypeId":<biz>,"knowledgePracticeVersion":true,"isKnowledgePointsRepeat":true}` (also `/api/office/objective/question/report/entiretyReport` for `practiceWay == 1`) | `{ answerResult, aiSemanticScoreStatus, smartPracticeConfig, ... }` |
-| `/api/question/answer/answerResule` | `MAIN` | `POST` | Signed | Body: `{"id":"<answerId>","isKnowledgePointsRepeat":true}` _(note server spelling `answerResule`)_ | Single-paper report & question analysis |
+| `/api/question/answer/answerResule` | `MAIN` | `POST` | Signed | Body: `{"id":"<answerId>","isKnowledgePointsRepeat":true}` _(note server spelling `answerResule`)_ | `{ answerResult: { totalPoints, fullMark, questionNum, faultNum, elapsedTime }, questions }` |
+| `/api/office/question/v2/listQuestionAnalysis` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","isKnowledgePointsRepeat":true}` | Question analysis list (`answerRecordId`, per-question answers/correctness/scores) |
+| `/api/office/question/v2/getQuestionAnalysisById` | `MAIN` | `POST` | Signed | Body: `{"answerId":"<id>","questionId":"<qid>","answerRecordId":"<rid>"}` | Single question detailed analysis & AI semantic rubric scoring points (`subKeyWordList`) |
 
 ### Domain 4: Personal Bank — Wrong, Favorites, Notes, History (`personal_bank.rs`)
 
@@ -459,8 +463,8 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 
 | Endpoint | Host | Method | Auth | Request Body | Response `data` Shape |
 |---|---|---|---|---|---|
-| `/api/common/question/bank/mineQuestionBankV2` | `MAIN` | `POST` | Signed | `{"channel":"zhumaWeb","isNew":1,"businessTypeId":104,"includeSingleJudgeQuestions":true,"legalQuestionType":0,"isHomeworkVersion":true}` (Fakao obj) | `{ errorCount, collectCount, noteCount, historyCount }` |
-| `/api/p3/question/answer/mineQuestionBank` | `MAIN` | `POST` | Signed | Same body (Fakao subj / Fashuo) | `{ errorCount, collectCount, noteCount, historyCount }` |
+| `/api/common/question/bank/mineQuestionBankV2` | `MAIN` | `POST` | Signed | `{"channel":"zhumaWeb","isNew":1,"businessTypeId":104,"includeSingleJudgeQuestions":true,"legalQuestionType":0,"isHomeworkVersion":true}` (Fakao obj) | `{ faultNum, collectNum, noteNum, answerNum }` |
+| `/api/p3/question/answer/mineQuestionBank` | `MAIN` | `POST` | Signed | Same body (Fakao subj `legalQuestionType: 1` / Fashuo) | `{ faultNum, collectNum, noteNum, answerNum }` |
 | `/api/error/question/list/selectCatalogByUserIdV2` | `MAIN` | `POST` | Signed | Filter by `businessTypeId`, `legalQuestionType`, `mineType: "01"`, `includeSingleJudgeQuestions: true`, `isHomeworkVersion: true` | Knowledge tree with wrong counts |
 | `/api/error/question/getQuestionSetFromKnowledgeListV2` | `MAIN` | `POST` | Signed | Query wrong questions in selected knowledge node (`mineType: "01"`, `catalogId`/`knowledgePointId`, `isHomeworkVersion: true`) | `{ questions: [...] }` |
 | `/api/collection/question/listByKnowledgePoints` | `MAIN` | `POST` | Signed | Same with `mineType: "02"` | Knowledge tree with favorite counts |
@@ -471,11 +475,13 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/question/bank/mineQuestionList` | `MAIN` | `POST` | Signed | Query questions in selected catalog node (`mineType: "01"\|"02"\|"03"`, Fashuo / non-V2) | `{ questions: [...] }` |
 | `/api/remove/config/queryUserRemoveConfig` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"userId":"<uid>"}` | `{ id, times: 0\|1\|2\|3 }` (`0`=不移除, `1`=连续做对1次, `2`=2次, `3`=3次) |
 | `/api/remove/config/updateUserRemoveConfig` | `MAIN` | `POST` | Signed | `{"id":<configId>,"times":0\|1\|2\|3}` | `null` / `{}` |
-| `/api/question/answer/record/deleteAnswerRcord` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","questionType":"<t>"}` _(note server spelling `Rcord`)_ | `null` / `{}` |
+| `/api/question/answer/record/deleteAnswerRcord` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","questionType":"<t>"}` (non-V2 wrong delete; note spelling `Rcord`) | `null` / `{}` |
+| `/api/office/question/answer/record/deleteErrorAnswerRecord` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","questionType":"<t>","businessTypeId":104}` (Fakao objective V2 wrong delete) | `null` / `{}` |
 | `/api/student/collect/delete` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","questionType":"<t>"}` | `null` / `{}` |
 | `/api/student/note/insertNotes` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"questionId":"<id>","notesValue":"<max 1000 chars>","catalogId":<id>,"kindId":<k>,"answerId":...,"userOptions":...,"subList":[...]}` | `null` / `{}` |
 | `/api/student/note/updateNotes` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","notesValue":"<max 1000 chars>"}` | `null` / `{}` |
-| `/api/question/history/allPracticeHistoryList` | `MAIN` | `POST` | Signed | `{"businessTypeId":104,"kindId":1,"legalQuestionType":0,"pageNum":1,"pageSize":10,...}` (Fakao obj chapter history) | Paginated history list |
+| `/api/question/history/allPracticeHistoryList` | `MAIN` | `POST` | Signed | `{"businessTypeId":104,"kindId":1,"legalQuestionType":0,"pageNum":1,"pageSize":10,...}` (Fakao obj chapter history) | Paginated history list (`questionNum`, `totalPoints`, `fullMark`) |
+| `/api/office/p3/question/answer/selectHistoryAnswerByQuestionTypeId` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"questionTypeId":<id>,"kindId":<k>,"pageNum":1,"pageSize":10}` (Paper / subjective / Fashuo history) | Paginated history list (`questionNum`, `totalPoints`, `fullMark`) |
 | `/api/office/question/history/practiceHistoryList` | `MAIN` | `POST` | Signed | `{"kindId":1,"businessTypeId":104,"includeSingleJudgeQuestions":true}` (Home recent catalog history) | `Array<HistoryItem>` |
 | `/api/office/question/answer/selectAnswerByKindId` | `MAIN` | `POST` | Signed | `{"kindId":<k>,"businessTypeId":<biz>,"includeSingleJudgeQuestions":true}` | `Array<HistoryItem>` |
 | `/api/question/history/afterClassPracticeHistoryListByPage` | `MAIN` | `POST` | Signed | `{"businessTypeId":<biz>,"kindId":3,"pageNum":1,"pageSize":10,...}` | Paginated after-class history |
@@ -491,7 +497,8 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/student/grasp/selectIndexGraspStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":90}` | Grasp summary (`reciteNum`, `graspNum`, ...) |
 | `/api/office/student/grasp/emphasisGraspStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":90,"kindId":4}` | Emphasis / important recite card statistics |
 | `/api/office/student/grasp/weekGraspStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":90}` | `Array<{ date, graspNum }>` (7-day chart) |
-| `/api/student/grasp/save` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","graspType":0\|1,"answerId":"<id>","businessTypeId":90}` (`0`=未掌握, `1`=已掌握) | `null` / `{}` |
+| `/api/student/grasp/save` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","graspType":0\|1,"answerId":"<id>","businessTypeId":90\|104}` (`0`=未掌握, `1`=已掌握) | `null` / `{}` |
+| `/api/question/answer/emphasis` | `MAIN` | `POST` | Signed | `{"questionId":"<id>","businessTypeId":90\|104,"kindId":4}` (Toggle important / 标重点 without mutating grasp status) | `null` / `{}` |
 | `/api/question/answer/indexShorthandDataStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"kindId":3}` (Suji / 速记 stats) | Suji progress stats |
 | `/api/question/bank/shorthandQuestionList` | `MAIN` | `POST` | Signed | `{"catalogId":<id>,"questionTypeId":<id>,"businessTypeId":104,"kindId":3}` (Fakao quick-memory / recite flashcards) | Shorthand flashcard question list |
 | `/api/question/answer/record/reciteStatistics` | `MAIN` | `POST` | Signed | `{"businessTypeId":90,...}` | Recite statistics |
@@ -500,13 +507,13 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 
 | Endpoint | Host | Method | Auth | Request Query / Body | Response `data` Shape |
 |---|---|---|---|---|---|
-| `/api/course/page/myCourseProductTypeList` | `MAIN` | `POST` | Signed | `{"userId":"<uid>","businessTypeId":104\|90}` | `Array<{ typeId, typeName, ... }>` |
-| `/api/course/page/mycourse` | `MAIN` | `POST` | Signed | `{"pageNum":1,"pageSize":10,"businessTypeId":104\|90,"productType":<typeId>}` | `{ total, records: [...] }` |
+| `/api/course/page/myCourseProductTypeList` | `MAIN` | `POST` | Signed | `{"userId":"<uid>","businessTypeId":104\|90}` | `Array<{ typeId, typeTitle, ... }>` |
+| `/api/course/page/mycourse` | `MAIN` | `POST` | Signed | `{"pageNum":1,"pageSize":10,"businessTypeId":104\|90,"productType":<typeId>}` | `{ total, detailPage: { records: [{ studyLessons, expireTimeLabel, whetherExpiration, ... }] } }` |
 | `/api/office/zhuma/emall/getOpenClass` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90}` | `{ id: <openClassProductTypeId> }` |
 | `/api/office/zhuma/emall/listByTypeId` | `MAIN` | `POST` | Signed | `{"productTypeId":<id>}` (Open-course filter categories & teacher tags) | `Array<{ id, propertyValueInfoList: [...] }>` |
 | `/api/office/zhuma/emall/getOpenClassList` | `MAIN` | `POST` | Signed | `{"propertyId":<id>,"secondPropertyId":<id\|null>,"productTypeId":<id>,"businessTypeId":104\|90,"pageFlag":true,"pageNum":1,"pageSize":12}` | `{ total, list: [...] }` |
 | `/api/office/school/emall/listProductOpenClass` | `MAIN` | `POST` | Public | `{"businessTypeId":104\|90,"pageNum":1,"pageSize":10}` | `{ total, pages, size, productList: [{ id, productId, title, thumbnail, sellPoint, saleCountMsg, teachers: [{ id, name, zhProfessionalTitle, icon }] }] }` (live verified) |
-| `/api/emall/product/detail/static` | `MAIN` | `GET` | Public/Signed | Query: `productId=<id>&appname=zhuma&channel=zhumaWeb` (resolve `skuId` / `productSpecId` when omitted) | `{ product, productSku, skuList / productSpecList, ... }` |
+| `/api/emall/product/detail/static` | `CDN` | `GET` | Public | Query: `productId=<id>&appname=zhuma&channel=zhumaWeb` (resolve `skuId` / `productSpecId` when omitted; falls back to `MAIN` if needed) | `{ product, productSku, skuList / productSpecList, ... }` |
 | `/api/app/emall/product/coursePackage` | `MAIN` | `POST` | Signed | `{"productId":"<id>","skuId":"<id>","userId":"<uid>","level":0,"sortFlag":0\|1}` | `{ product, packageProgressDTOList: [...] }` |
 | `/api/app/emall/product/queryCatalogLayer` | `MAIN` | `POST` | Signed | `{"packageId":<id>,"cataId":<id>,"productId":"<id>","skuId":"<id>","userId":"<uid>","catFlag":<bool>,"hasBuy":<bool>,"sortFlag":0\|1,"level":<n>,...}` | `Array<CourseCatalogNode>` |
 | `/api/app/emall/product/queryMainVideo` | `MAIN` | `POST` | Signed | Same catalog node fields + `knowledgeLevel` | `Array<MainVideoLesson>` (`lessonId`, `lessonName`, `hasGradeSubVideo`, `duration`, `studyStatus`, ...) |
@@ -514,6 +521,8 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/office/package/lesson/selectLessonsInfo` | `MAIN` | `POST` | Signed | `{"lessonId":"<id>"}` (probe `videoMark`: `0`=main / `1`=sub) | `{ videoMark, ... }` |
 | `/api/office/emall/product/getLessonsInfoV3` | `MAIN` | `POST` | Signed | `{"productId":"<id>","lessonId":"<id>","skuId":"<id>"}` | Lesson play info (see §4.1) |
 | `/api/app/emall/product/getSubLessonsInfoV2` | `MAIN` | `POST` | Signed | Same body when `videoMark == 1` | Sub-lesson play info (see §4.1) |
+| `/api/heart/beat/jump` | `MAIN` | `POST` | Signed | `{"productId":"<id>","productSpecId":"<skuId>","lessonId":"<id>","videoId":"<vid>","playPos":<ms>,"duration":<ms>,"playStatus":1\|2\|3,"playRate":1.0,"isTerminus":0\|1,"moment":"YYYY-MM-DD HH:mm:ss"}` (Beijing UTC+8 playback heartbeat) | `null` / `{}` |
+| `/api/office/live/tencent/entryParams` | `MAIN` | `POST` | Signed | `{"productId":"<id>","lessonId":"<id>","skuId":"<skuId>"}` (Live room join parameters/URL) | `{ liveUrl / entryUrl, roomId, token, ... }` |
 | `/api/office/emall/product/getLessonWareListV2` | `MAIN` | `POST` | Signed | `{"lessonId":"<id>"}` | `Array<{ fileId/id, showName/wareName, fileUrl/wareUrl, fileType, ... }>` |
 | `/api/office/app/emall/getWareWithWatermarkV2` | `MAIN` | `POST` | Signed | `{"userId":"<uid>","productId":"<id>","skuId":"<id>","fileId":"<wareId>","fileUrl":"<rawUrl>"}` | `{ fileUrl / wareUrl / url }` (signed watermarked PDF URL) |
 | `/api/video/summery/node/{fileId}` | `MAIN` | `GET` | Signed | Path param `fileId` (`videoId`) _(note server spelling `summery`)_ | AI mind-map tree (`Array` or root object with `content`, `time`, `timeLong`, `children`) |
@@ -531,7 +540,8 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 
 | Endpoint | Host | Method | Auth | Request Query / Body | Response `data` Shape |
 |---|---|---|---|---|---|
-| `/api/office/today/task/taskDetail` | `MAIN` | `POST` | Signed | `{"productId":"<id>","skuId":"<id>","taskDate":"YYYY-MM-DD"}` | `{ dailyTaskInfo, ... }` |
+| `/api/office/today/task/taskDetail` | `MAIN` | `POST` | Signed | `{"productId":"<id>","skuId":"<id>","taskDate":<ms_utc8_start_of_day>}` | `{ dailyTaskInfo: { courseTaskList, exerciseTaskList, ... } }` |
+| `/api/today/task/taskCalendar` | `MAIN` | `POST` | Signed | `{"productId":"<id>","skuId":"<id>","taskDate":<ms_utc8>,"calendarType":2}` _(note: no `/office` prefix)_ | `{ calendarDataList: [{ taskDate, taskStatus, totalTasks, completedTasks }] }` |
 | `/api/course/table/list/course/table` | `MAIN` | `POST` | Signed | `{"tableDate":"YYYY-MM-DD"}` (Monthly calendar view with 4 study status dots) | `Array<ScheduleDayCell>` |
 | `/api/course/table/list/course/table/week` | `MAIN` | `POST` | Signed | `{"tableDate":"YYYY-MM-DD"}` (Weekly schedule view) | `Array<ScheduleWeekDay>` |
 | `/api/course/table/list/course/table/card` | `MAIN` | `POST` | Signed | `{"tableDate":"YYYY-MM-DD"}` (Selected day's lesson cards) | Day card summary & lessons |
@@ -543,7 +553,7 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/app/professionalQa/qaCollectList` | `MAIN` | `POST` | Signed | `{"pageSize":10,"pageNum":1,"businessTypeId":"<id>"}` | `{ list: [...], total }` |
 | `/api/app/professionalQa/qaCollectCheck` | `MAIN` | `POST` | Signed | `{"qaId":"<id>","userId":"<uid>"}` | Accessibility check before opening Q&A |
 | `/api/office/professionalQa/qaAsk` | `MAIN` | `POST` | Signed | `{"businessTypeId":<biz>,"productId":"<id>","skuId":"<id>","subject":"<subj>","qaText":"<text>","iconList":[],"categoryId":2\|3,"lessonId":...}` | Created Q&A |
-| `/api/office/professionalQa/qaAnswer` | `MAIN` | `POST` | Signed | Reply payload `{ qaId, answerText, ... }` | Created answer |
+| `/api/office/professionalQa/qaAnswer` | `MAIN` | `POST` | Signed | `{"parentId":"<qaId>","qaText":"<text>","iconList":[],"skuId":"<skuId?>"}` | Created answer |
 | `/api/app/professionalQa/getUnReadQaFlag` | `MAIN` | `POST` | Signed | `{"userId":"<uid>"}` | `boolean` (unread indicator) |
 | `/api/emall/product/selectBusinessAndSubjectInfoV2` | `MAIN` | `POST` | Signed | `{}` | `Array<{ businessTypeId, businessTypeName, resultList, qaProductList }>` |
 | `/api/crmMessageGroup/client/groupList` | `MAIN` | `POST` | Signed | `{"publishClient":"pc"}` | `Array<{ messageGroupId, groupName, unreadCount, ... }>` |
@@ -555,6 +565,7 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 
 | Endpoint | Host | Method | Auth | Request Query / Body | Response `data` Shape |
 |---|---|---|---|---|---|
+| `/api/simulation/classroom/getTypeV2` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90}` (Dynamic learning-effect quiz categories) | `Array<{ id / type, name / title }>` |
 | `/api/classroom/listUserSkuFromClassroom` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"testType":"<type>","skuId":"<id>"}` | `Array<{ skuId, productId, title, ... }>` |
 | `/api/classroom/classroomStatistic` | `MAIN` | `POST` | Signed | `{"userId":"<uid>","productId":"<id>","businessTypeId":104\|90,"skuId":"<id>","type":"topic"}` | Quiz completion & score statistics |
 | `/api/simulation/classroom/pcClassroomList` | `MAIN` | `POST` | Signed | `{"businessTypeId":104\|90,"subject":<s?>,"exerciseStatus":<e?>,"completedStatus":<c?>,"type":"<t>","pageSize":10,"pageNum":1,"skuId":"<id>","keyword":"<k>"}` | Paginated classroom/subject/mock quiz list |
@@ -562,13 +573,14 @@ Used in Question Analysis (`AnswerAnalysis`), Wrong Book (`MyWrongQuestion`), an
 | `/api/simulation/classroom/getRankList` | `MAIN` | `POST` | Signed | `{"skuId":"<id>","classroomPracticeId":"<id>"}` | `Array<QuizRankEntry>` |
 | `/api/simulation/classroom/getTaskExport` | `MAIN` | `POST` | Signed | `{"practiceIdList":[...],"businessTypeId":104\|90}` | `{ url: "<export_url>" }` |
 | `/api/office/simulation/classroom/getCoursePracticeList` | `MAIN` | `POST` | Signed | `{"lessonId":"<id>","skuId":"<id>"}` | `{ classroomPracticeIds: [...] }` |
-| `/api/experience/category/getCategoryTab` | `MAIN` | `GET` | Public | Query: `businessTypeId=104` | `Array<{ id, categoryName, businessTypeId, csort, frontEndSort }>` (17+ categories; live verified) |
-| `/api/experience/sharing/queryPageList` | `MAIN` | `POST` | Public | `{"pageSize":12,"pageNum":1,"businessType":104,"categoryId":0}` _(note `businessType`, not `businessTypeId`)_ | `{ total, current, pages, size, records: [{ id, postTitle, userNickname, userAvatarUrl, objectiveScore, subjectiveScore, categoryNameList, actualLikes, actualViews, clickLike, thumbnail, firstImageUrl, articleContent, articleContentNoHtml, createdAt }] }` (live verified) |
-| `/api/experience/group/pcDetail` | `MAIN` | `POST` | Public | `{"userId":"<uid_or_empty>","deviceId":"<device_id>","businessTypeId":104,"experienceId":0}` | `Array<ExperiencePost>` (recommended stream; live verified) |
+| `/api/experience/category/getCategoryTab` | `MAIN` | `GET` | Public | Query: `businessTypeId=104\|90` | `Array<{ id, categoryName, businessTypeId, csort, frontEndSort }>` (17+ categories; live verified) |
+| `/api/experience/sharing/queryPageList` | `MAIN` | `POST` | Public | `{"pageSize":12,"pageNum":1,"businessType":104\|90,"categoryId":0}` _(note `businessType`, not `businessTypeId`)_ | `{ total, current, pages, size, records: [{ id, postTitle, userNickname, userAvatarUrl, objectiveScore, subjectiveScore, categoryNameList, actualLikes, actualViews, clickLike, thumbnail, firstImageUrl, articleContent, articleContentNoHtml, createdAt }] }` (live verified) |
+| `/api/experience/group/pcDetail` | `MAIN` | `POST` | Public | `{"userId":"<uid_or_empty>","deviceId":"<device_id>","businessTypeId":104\|90,"experienceId":0}` | `Array<ExperiencePost>` (recommended stream; live verified) |
 | `/api/experience/sharing/getExperienceSharingDetails` | `MAIN` | `POST` | Public | `{"id":<postId>,"isActualViews":2,"userId":"<uid_or_empty>"}` | Full `ExperiencePost` with Feishu/Lark HTML `articleContent` (live verified) |
 | `/api/experience/sharing/update` | `MAIN` | `POST` | Signed | `{"id":<postId>,"updateType":1\|3,"userId":"<uid>"}` (`1`=like, `3`=unlike) | `null` / `{}` |
 | `/api/pcNews/getPcCategoryList` | `MAIN` | `POST` | Public | `{"businessTypeId":104\|90}` | `Array<{ categoryId, title }>` (live verified) |
 | `/api/pcNews/list` | `MAIN` | `POST` | Public | `{"businessTypeId":104\|90,"categoryId":0,"pageNum":1,"pageSize":10}` | `{ ext, total, list: [{ id, title, summary, poster, viewCount, createdAt }] }` (live verified) |
+| `/api/pcNews/getTagsNewsList` | `MAIN` | `POST` | Public | `{"businessTypeId":104\|90,"tagId":<int>,"pageNum":1,"pageSize":10}` (News filtered by hot tag ID) | `{ total, list: [...] }` |
 | `/api/pcNews/getNewsDetail` | `MAIN` | `POST` | Public | `{"id":<newsId>}` | `{ id, title, summary, author, categoryId, categoryTitle, content, tags, viewCount, poster, createdAt, businessTypeId }` (live verified) |
 | `/api/pcNews/getHotNews` | `MAIN` | `POST` | Public | `{"businessTypeId":104\|90}` | `Array<{ id, title }>` (live verified) |
 | `/api/pcNews/getNewestNews` | `MAIN` | `POST` | Public | `{"businessTypeId":104\|90}` | `Array<{ id, title }>` |

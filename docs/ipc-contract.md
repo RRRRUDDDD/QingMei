@@ -3,12 +3,12 @@
 > **Project**: **QingMei（青梅）** — 竹马第三方真原生多端（Windows + Android）去商城纯净学习客户端（[`https://github.com/RRRRUDDDD/QingMei`](https://github.com/RRRRUDDDD/QingMei)）
 >
 > **Architecture**:
-> - **Primary Client (`apps/qingmei-flutter`)**: Invokes all 86 methods asynchronously via a dedicated Dart worker `Isolate` calling the C-ABI library `crates/qingmei-ffi` (`qingmei_ffi.dll` on Windows, `libqingmei_ffi.so` on Android), backed by `crates/qingmei-service`.
-> - **Legacy Tauri Client (`apps/qingmei-app`)**: Exposes the legacy 86-method Tauri v2 `#[tauri::command(rename_all = "snake_case")]` command set (note: optional parameters added to `course_*` methods in `qingmei-service` are defaulted via `#[serde(default)]` and not backported to `src-tauri`).
+> - **Primary Client (`apps/qingmei-flutter`)**: Invokes all **99** methods asynchronously via a dedicated Dart worker `Isolate` calling the C-ABI library `crates/qingmei-ffi` (`qingmei_ffi.dll` on Windows, `libqingmei_ffi.so` on Android), backed by `crates/qingmei-service`.
+> - **Legacy Tauri Client (`apps/qingmei-app`)**: Frozen at the legacy 86-method Tauri v2 `#[tauri::command(rename_all = "snake_case")]` command set (new methods & optional parameters added to `qingmei-service` use `#[serde(default)]` and are not backported to `src-tauri`).
 >
 > **C-ABI Exports (`crates/qingmei-ffi`)**:
 > 1. `qingmei_ffi_init(app_data_dir: *const c_char) -> *mut c_char` — initializes SQLite (`qingmei.db`, auto-migrating legacy `zhuma.db`), encrypted session store, HTTP client, and 30s background offline sync loop.
-> 2. `qingmei_ffi_invoke(method: *const c_char, params_json: *const c_char) -> *mut c_char` — dispatches any of the 86 methods below and returns `{"ok":true,"data":...}` or `{"ok":false,"error":ApiErrorDto}`.
+> 2. `qingmei_ffi_invoke(method: *const c_char, params_json: *const c_char) -> *mut c_char` — dispatches any of the **99** methods below and returns `{"ok":true,"data":...}` or `{"ok":false,"error":ApiErrorDto}`.
 > 3. `qingmei_ffi_take_sync_event() -> *mut c_char` — pops the oldest queued `SyncQueueSummary` JSON event (or returns `NULL` when idle).
 > 4. `qingmei_ffi_free_string(ptr: *mut c_char)` — releases heap strings returned by the above functions.
 >
@@ -42,14 +42,15 @@
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
 | `qb_lobby` | `{ business_type: BusinessType }` | `QuestionBankLobby` |
-| `qb_catalog_tree` | `{ business_type: BusinessType, subject_id: String, parent_id: Option<String>, mode: CatalogMode }` | `Vec<CatalogNode>` |
+| `qb_catalog_tree` | `{ business_type: BusinessType, subject_id: String, parent_id: Option<String>, mode: CatalogMode, is_subjective?: bool }` | `Vec<CatalogNode>` |
 | `qb_past_exams` | `{ business_type: BusinessType, is_subjective: bool }` | `Vec<PastExamYearGroup>` |
 | `qb_selected_cases` | `{ mode: SelectedCaseMode, parent_id: Option<String> }` | `Vec<SelectedCaseCatalogItem>` |
 | `qb_smart_volume_filters` | `{ business_type: BusinessType }` | `SmartVolumeFilterOptions` |
 | `qb_smart_volumes` | `{ business_type: BusinessType }` | `Vec<SmartVolumeCatalogItem>` |
 | `qb_generate_smart_volume` | `{ request: SmartVolumeRequest }` | `SmartVolumeCatalogItem` |
+| `qb_generate_smart_volume_paper` | `{ request: SmartVolumeRequest }` | `ExercisePaper` |
 | `qb_search_questions` | `{ request: QuestionSearchRequest }` | `PageResult<QuestionSearchItem>` |
-| `qb_clear_records` | `{ request: ClearRecordRequest }` | `()` |
+| `qb_clear_records` | `{ request: ClearRecordRequest, clean_up_type?: Option<String>, question_type_id?: Option<String>, after_class_exercises_ids?: Vec<String> }` | `()` |
 
 > **Question Bank DTO Notes**: `CatalogNode`, `SelectedCaseCatalogItem`, and `PastExamPaperItem` carry optional `questionTypeId` so downstream `exercise_get_paper` calls preserve the exact question bank tree context.
 
@@ -58,6 +59,7 @@
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
 | `exercise_get_paper` | `{ business_type: BusinessType, paper_or_catalog_id: String, settings: PracticeSettings }` | `ExercisePaper` |
+| `exercise_get_question_list` | `{ answer_id: String, question_ids: Vec<String> }` | `Vec<QuestionItem>` |
 | `exercise_save_answer` | `{ request: SaveAnswerRequest }` | `SyncQueueSummary` |
 | `exercise_submit_paper` | `{ request: SubmitPracticeRequest }` | `PracticeReport` |
 | `exercise_get_report` | `{ record_id: String }` | `PracticeReport` |
@@ -74,13 +76,15 @@
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
-| `pb_stats` | `{ business_type: BusinessType }` | `PersonalBankStats` |
-| `pb_list_by_knowledge` | `{ business_type: BusinessType, section: PersonalBankSection, mode: PersonalBankGroupMode }` | `Vec<PersonalBankGroupNode>` |
-| `pb_detail_by_knowledge` | `{ business_type: BusinessType, section: PersonalBankSection, group_id: String, page_num: u32, page_size: u32 }` | `PageResult<QuestionItem>` |
+| `pb_stats` | `{ business_type: BusinessType, is_subjective?: bool }` | `PersonalBankStats` |
+| `pb_list_by_knowledge` | `{ business_type: BusinessType, section: PersonalBankSection, mode: PersonalBankGroupMode, is_subjective?: bool }` | `Vec<PersonalBankGroupNode>` |
+| `pb_detail_by_knowledge` | `{ business_type: BusinessType, section: PersonalBankSection, mode?: PersonalBankGroupMode, group_id: String, question_type_id?: Option<String>, is_subjective?: bool, page_num: u32, page_size: u32 }` | `PageResult<QuestionItem>` |
+| `pb_wrong_redo_paper` | `{ business_type: BusinessType, mode?: PersonalBankGroupMode, group_id: String, question_type_id?: Option<String>, is_subjective?: bool }` | `ExercisePaper` |
+| `pb_delete_wrong_question` | `{ question_id: String, business_type?: Option<BusinessType>, question_type_id?: Option<String>, is_subjective?: bool }` | `()` |
 | `pb_set_wrong_removal_rule` | `{ business_type: BusinessType, rule: WrongRemovalRule }` | `()` |
-| `pb_toggle_favorite` | `{ question_id: String, favorited: bool }` | `()` |
-| `pb_save_note` | `{ request: SaveQuestionNoteRequest }` | `QuestionNote` |
-| `pb_practice_history` | `{ business_type: BusinessType, tab: PracticeHistoryTab, page_num: u32, page_size: u32 }` | `PageResult<PracticeHistoryItem>` |
+| `pb_toggle_favorite` | `{ question_id: String, favorited: bool, business_type?: Option<BusinessType>, question_type_id?: Option<String>, kind_id?: Option<i32> }` | `()` |
+| `pb_save_note` | `{ request: SaveQuestionNoteRequest, business_type?: Option<BusinessType>, catalog_id?: Option<String>, kind_id?: Option<i32>, answer_id?: Option<String>, is_update?: bool }` | `QuestionNote` |
+| `pb_practice_history` | `{ business_type: BusinessType, tab: PracticeHistoryTab, question_type_id?: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<PracticeHistoryItem>` |
 | `pb_teacher_video_sign` | `{ request: TeacherVideoSignRequest }` | `TeacherVideoSignInfo` |
 | `pb_export_notes_or_wrong` | `{ request: ExportQuestionsRequest }` | `ExportQuestionsResult` |
 
@@ -92,8 +96,9 @@
 | `law_sync_statutes` | `{}` | `LawVersionInfo` |
 | `law_search_offline` | `{ query: LawSearchQuery }` | `Vec<LawSearchHit>` |
 | `law_recite_stats` | `{}` | `ReciteGraspStats` |
+| `law_recite_subjects` | `{}` | `Vec<ReciteSubjectGroup>` |
 | `law_recite_cards` | `{ subject_id: Option<String> }` | `Vec<ReciteCardItem>` |
-| `law_mark_recite_card` | `{ request: UpdateReciteCardStatusRequest }` | `()` |
+| `law_mark_recite_card` | `{ request: UpdateReciteCardStatusRequest, answer_id?: Option<String>, business_type?: Option<BusinessType> }` | `()` |
 
 > **Laws & Recite Notes**:
 > - `law_check_version` backfills `totalLaws` / `totalArticles` from local SQLite (`statute_summary`) and gracefully falls back to the local summary when offline if statutes are already cached.
@@ -104,18 +109,23 @@
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
+| `course_my_types` | `{ business_type: BusinessType }` | `Vec<CourseProductType>` |
 | `course_my_list` | `{ business_type: BusinessType, tab: CourseFilterTab, product_type_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<CourseSummary>` |
+| `course_open_filters` | `{ business_type: BusinessType }` | `OpenCourseFilterOptions` |
 | `course_open_list` | `{ query: OpenCourseQuery }` | `PageResult<CourseSummary>` |
 | `course_package_detail` | `{ package_id: String, sku_id?: Option<String> }` | `CoursePackageDetail` |
 | `course_main_videos` | `{ package_id: String, parent_id: Option<String>, sku_id?: Option<String> }` | `Vec<CourseChapterNode>` |
 | `course_sub_videos` | `{ package_id: String, lesson_id: String, sku_id?: Option<String> }` | `Vec<CourseLessonNode>` |
 | `course_lesson_play_info` | `{ lesson_id: String, product_id: Option<String>, sku_id: Option<String>, is_sub_video: bool }` | `LessonPlayInfo` |
+| `course_report_heartbeat` | `{ request: LessonHeartbeatRequest }` | `()` |
+| `course_live_entry` | `{ lesson_id: String, product_id?: Option<String>, sku_id?: Option<String> }` | `LiveEntryInfo` |
 | `course_lesson_wares` | `{ lesson_id: String, product_id?: Option<String>, sku_id?: Option<String> }` | `Vec<LessonWareItem>` |
 | `course_cache_ware_pdf` | `{ ware: LessonWareItem }` | `LessonWareItem` |
 | `course_ai_summary` | `{ file_id: String }` | `AiVideoSummary` |
 | `course_after_class_exercises` | `{ lesson_id: String, product_id?: Option<String>, video_id?: Option<String>, is_sub_video?: bool }` | `Vec<AfterClassExerciseItem>` |
 | `course_get_note` | `{ course_id: String, lesson_id: String, spec_id: Option<String> }` | `Option<CourseNoteItem>` |
 | `course_save_note` | `{ request: SaveCourseNoteRequest }` | `CourseNoteItem` |
+| `course_delete_note` | `{ note_id: String }` | `()` |
 | `course_list_notes` | `{ course_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<CourseNoteItem>` |
 | `course_play_rank` | `{ course_id: String, spec_id: Option<String>, period: RankPeriod }` | `CourseDurationRankBoard` |
 
@@ -129,8 +139,8 @@
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
-| `study_today_tasks` | `{ date: Option<String> }` | `Vec<TodayTaskItem>` |
-| `study_task_calendar` | `{ year_month: String }` | `Vec<TaskCalendarDay>` |
+| `study_today_tasks` | `{ date: Option<String>, product_id?: Option<String>, sku_id?: Option<String> }` | `Vec<TodayTaskItem>` |
+| `study_task_calendar` | `{ year_month: String, product_id?: Option<String>, sku_id?: Option<String> }` | `Vec<TaskCalendarDay>` |
 | `study_schedule_week` | `{ anchor_date: String }` | `Vec<ScheduleDayCard>` |
 | `study_schedule_month` | `{ anchor_date: String }` | `Vec<ScheduleDayCard>` |
 | `study_schedule_cards` | `{ date: String }` | `ScheduleDayCard` |
@@ -138,11 +148,13 @@
 | `study_get_diagnostics` | `{ business_type: BusinessType }` | `StudyPlanSummary` |
 | `study_diagnostic_questions` | `{ business_type: BusinessType }` | `Vec<DiagnosticQuestion>` |
 | `study_submit_diagnostics` | `{ business_type: BusinessType, answers: Vec<DiagnosticAnswerInput> }` | `StudyPlanSummary` |
-| `study_qa_list` | `{ tab: QaTab, subject_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<QaItem>` |
+| `study_qa_list` | `{ tab: QaTab, business_type?: Option<BusinessType>, product_id?: Option<String>, sku_id?: Option<String>, subject_id: Option<String>, word?: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<QaItem>` |
 | `study_qa_collect_list` | `{ business_type: BusinessType, page_num: u32, page_size: u32 }` | `PageResult<QaItem>` |
 | `study_qa_unread` | `{}` | `QaUnreadStatus` |
 | `study_qa_subjects` | `{}` | `Vec<QaSubjectFilter>` |
-| `study_qa_ask` | `{ request: QaAskRequest }` | `QaItem` |
+| `study_qa_ask` | `{ request: QaAskRequest, product_id?: Option<String>, sku_id?: Option<String>, lesson_id?: Option<String>, icon_list?: Vec<String> }` | `QaItem` |
+| `study_qa_answer` | `{ request: QaAnswerRequest, sku_id?: Option<String>, icon_list?: Vec<String> }` | `()` |
+| `study_notice_groups` | `{}` | `Vec<NoticeGroupSummary>` |
 | `study_notices_list` | `{ group_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<NoticeItem>` |
 | `study_notices_mark_all_read` | `{}` | `()` |
 
@@ -150,10 +162,11 @@
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
-| `quiz_list` | `{ params: QuizFilterParams }` | `PageResult<QuizItem>` |
-| `quiz_sku_list` | `{ business_type: BusinessType }` | `Vec<QuizSkuOption>` |
-| `exp_category_tabs` | `{}` | `Vec<ExperienceCategoryTab>` |
-| `exp_list` | `{ category_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<ExperiencePostSummary>` |
+| `quiz_types` | `{ business_type: BusinessType }` | `Vec<QuizTypeOption>` |
+| `quiz_list` | `{ params: QuizFilterParams, explicit_type_id?: Option<String>, keyword?: Option<String> }` | `PageResult<QuizItem>` |
+| `quiz_sku_list` | `{ business_type: BusinessType, test_type?: Option<String> }` | `Vec<QuizSkuOption>` |
+| `exp_category_tabs` | `{ business_type?: Option<BusinessType> }` | `Vec<ExperienceCategoryTab>` |
+| `exp_list` | `{ business_type?: Option<BusinessType>, category_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<ExperiencePostSummary>` |
 | `exp_detail` | `{ post_id: String }` | `ExperiencePostDetail` |
 | `exp_like` | `{ post_id: String, liked: bool }` | `()` |
 | `news_categories` | `{ business_type: BusinessType }` | `Vec<NewsCategory>` |
