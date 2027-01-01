@@ -8,6 +8,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/controllers/controllers.dart';
+import '../../../core/ffi/qingmei_api.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -78,6 +79,7 @@ class _CupertinoLessonPlayerPageState
   RankPeriod _rankPeriod = RankPeriod.daily;
   final Set<String> _downloadingWareIds = <String>{};
   bool _savingNote = false;
+  late final QingMeiApi _api;
 
   String get _effectiveCourseId =>
       (_resolvedCourseId != null && _resolvedCourseId!.isNotEmpty)
@@ -96,6 +98,7 @@ class _CupertinoLessonPlayerPageState
   @override
   void initState() {
     super.initState();
+    _api = ref.read(qingMeiApiProvider);
     _activeLessonId = widget.lessonId;
     _activeLessonTitle = widget.lessonTitle;
     _activeIsSubVideo = widget.isSubVideo;
@@ -334,9 +337,8 @@ class _CupertinoLessonPlayerPageState
   }) {
     final info = _playInfo;
     if (info == null) return;
-    final api = ref.read(qingMeiApiProvider);
     unawaited(
-      api
+      _api
           .courseReportHeartbeat(
             LessonHeartbeatRequest(
               lessonId: _activeLessonId,

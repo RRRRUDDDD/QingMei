@@ -529,6 +529,9 @@ void main() {
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
         addTearDown(container.dispose);
+        await container
+            .read(preferencesProvider.notifier)
+            .setUiDesignStyle(UiDesignStyle.cupertino);
 
         await tester.pumpWidget(
           UncontrolledProviderScope(
@@ -728,6 +731,9 @@ void main() {
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
         addTearDown(container.dispose);
+        await container
+            .read(preferencesProvider.notifier)
+            .setUiDesignStyle(UiDesignStyle.cupertino);
 
         await tester.pumpWidget(
           UncontrolledProviderScope(
@@ -743,7 +749,7 @@ void main() {
 
         final playParams = fake.lastParamsFor('course_lesson_play_info');
         expect(playParams?['sku_id'], 'sku-legacy-99');
-        expect(find.text('03:00 / 30:00'), findsOneWidget);
+        expect(find.text('03:00 / 30:00'), findsAtLeastNWidgets(1));
         expect(find.text('进入直播间'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },

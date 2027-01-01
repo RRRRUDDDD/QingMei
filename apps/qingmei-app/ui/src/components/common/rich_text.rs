@@ -633,10 +633,8 @@ pub fn sanitize_html(raw: &str) -> String {
                         out.push('"');
                     }
                 }
-                ("mark", "class") => {
-                    if decoded_val.trim() == "qingmei-hl-mark" {
-                        out.push_str(" class=\"qingmei-hl-mark\"");
-                    }
+                ("mark", "class") if decoded_val.trim() == "qingmei-hl-mark" => {
+                    out.push_str(" class=\"qingmei-hl-mark\"");
                 }
                 ("a", "href") => {
                     if let Some(safe) = sanitize_url(&attr_val, UrlKind::Href) {
@@ -646,10 +644,8 @@ pub fn sanitize_html(raw: &str) -> String {
                         out.push('"');
                     }
                 }
-                ("a", "target") => {
-                    if decoded_val.trim().eq_ignore_ascii_case("_blank") {
-                        out.push_str(" target=\"_blank\"");
-                    }
+                ("a", "target") if decoded_val.trim().eq_ignore_ascii_case("_blank") => {
+                    out.push_str(" target=\"_blank\"");
                 }
                 ("img", "src") => {
                     if let Some(safe) = sanitize_url(&attr_val, UrlKind::Src) {
@@ -663,14 +659,12 @@ pub fn sanitize_html(raw: &str) -> String {
                     escape_attr_value(&decoded_val, &mut out);
                     out.push('"');
                 }
-                ("img", "width" | "height") => {
-                    if is_safe_dimension(&decoded_val) {
-                        out.push(' ');
-                        out.push_str(&attr_name);
-                        out.push_str("=\"");
-                        escape_attr_value(decoded_val.trim(), &mut out);
-                        out.push('"');
-                    }
+                ("img", "width" | "height") if is_safe_dimension(&decoded_val) => {
+                    out.push(' ');
+                    out.push_str(&attr_name);
+                    out.push_str("=\"");
+                    escape_attr_value(decoded_val.trim(), &mut out);
+                    out.push('"');
                 }
                 ("img", "loading") => {
                     let v = decoded_val.trim().to_ascii_lowercase();

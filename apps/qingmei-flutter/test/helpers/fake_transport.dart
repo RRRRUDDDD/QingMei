@@ -221,7 +221,9 @@ class FakeQingMeiTransport implements QingMeiTransport {
           'dbSizeBytes': 1048576,
         };
       case 'exercise_get_paper':
-        final paperId = params?['paper_id']?.toString() ?? 'p-1';
+        final paperId = params?['paper_or_catalog_id']?.toString() ??
+            params?['paper_id']?.toString() ??
+            'p-1';
         if (paperId == 'sub1') {
           return {
             'paperId': 'sub1',
@@ -327,7 +329,7 @@ class FakeQingMeiTransport implements QingMeiTransport {
         return {'pendingCount': 0, 'failedCount': 0, 'isSyncing': false};
       case 'exercise_submit_paper':
       case 'exercise_get_report':
-        final req = params?['req'] as Map<String, dynamic>?;
+        final req = (params?['request'] ?? params?['req']) as Map<String, dynamic>?;
         final pid = req?['paperId']?.toString() ?? 'p-1';
         if (pid == 'p1') {
           return {

@@ -317,10 +317,12 @@ pub fn CbtExercisePage() -> impl IntoView {
                         .try_get_untracked()
                         .map(|p| p.is_some())
                         .unwrap_or(false);
-                    if active && no_report && has_paper {
-                        if elapsed_secs.try_update(|s| *s += 1).is_none() {
-                            break;
-                        }
+                    if active
+                        && no_report
+                        && has_paper
+                        && elapsed_secs.try_update(|s| *s += 1).is_none()
+                    {
+                        break;
                     }
                 }
             });

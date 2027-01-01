@@ -5,7 +5,6 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import '../../core/theme/cupertino_theme.dart';
 
 OverlayEntry? _activeToastEntry;
-Timer? _activeToastTimer;
 
 /// Displays an Apple-style floating frosted pill banner near the top of the screen.
 void showCupertinoToast(
@@ -18,8 +17,6 @@ void showCupertinoToast(
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
 
-  _activeToastTimer?.cancel();
-  _activeToastTimer = null;
   final prevEntry = _activeToastEntry;
   _activeToastEntry = null;
   if (prevEntry != null && prevEntry.mounted) {
@@ -29,32 +26,28 @@ void showCupertinoToast(
   late final OverlayEntry entry;
   entry = OverlayEntry(
     builder: (ctx) => _CupertinoToastBanner(
+      entry: entry,
       message: message,
       isError: isError,
+      duration: duration,
     ),
   );
   _activeToastEntry = entry;
   overlay.insert(entry);
-
-  _activeToastTimer = Timer(duration, () {
-    if (identical(_activeToastEntry, entry)) {
-      _activeToastTimer = null;
-      _activeToastEntry = null;
-    }
-    if (entry.mounted) {
-      entry.remove();
-    }
-  });
 }
 
 class _CupertinoToastBanner extends StatefulWidget {
   const _CupertinoToastBanner({
+    required this.entry,
     required this.message,
     required this.isError,
+    required this.duration,
   });
 
+  final OverlayEntry entry;
   final String message;
   final bool isError;
+  final Duration duration;
 
   @override
   State<_CupertinoToastBanner> createState() => _CupertinoToastBannerState();
@@ -65,6 +58,7 @@ class _CupertinoToastBannerState extends State<_CupertinoToastBanner>
   late final AnimationController _ctrl;
   late final Animation<double> _opacity;
   late final Animation<Offset> _slide;
+  Timer? _dismissTimer;
 
   @override
   void initState() {
@@ -79,10 +73,24 @@ class _CupertinoToastBannerState extends State<_CupertinoToastBanner>
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic));
     _ctrl.forward();
+
+    _dismissTimer = Timer(widget.duration, () {
+      if (identical(_activeToastEntry, widget.entry)) {
+        _activeToastEntry = null;
+      }
+      if (widget.entry.mounted) {
+        widget.entry.remove();
+      }
+    });
   }
 
   @override
   void dispose() {
+    _dismissTimer?.cancel();
+    _dismissTimer = null;
+    if (identical(_activeToastEntry, widget.entry)) {
+      _activeToastEntry = null;
+    }
     _ctrl.dispose();
     super.dispose();
   }

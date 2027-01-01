@@ -357,7 +357,8 @@ void main() {
         expect(fake.countCalls('exercise_save_answer'), greaterThanOrEqualTo(1));
         expect(fake.countCalls('exercise_submit_paper'), 1);
         final submitParams = fake.lastParamsFor('exercise_submit_paper');
-        final req = submitParams?['req'] as Map<String, dynamic>?;
+        final req = (submitParams?['request'] ?? submitParams?['req'])
+            as Map<String, dynamic>?;
         final answers = (req?['answers'] as List?) ?? const [];
         expect(answers.length, 1);
         final firstAnswer = answers.first as Map<String, dynamic>;

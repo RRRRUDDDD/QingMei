@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ffi/qingmei_api.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -93,6 +94,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   Object? _rankError;
 
   final ValueNotifier<int> _positionSecsNotifier = ValueNotifier<int>(0);
+  late final QingMeiApi _api;
 
   String get _effectiveCourseId =>
       (_resolvedCourseId != null && _resolvedCourseId!.isNotEmpty)
@@ -111,6 +113,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   @override
   void initState() {
     super.initState();
+    _api = ref.read(qingMeiApiProvider);
     _tabController = TabController(length: 5, vsync: this);
     _activeLessonId = widget.lessonId;
     _activeLessonTitle = widget.lessonTitle;
@@ -310,9 +313,8 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   }) {
     final info = _playInfo;
     if (info == null) return;
-    final api = ref.read(qingMeiApiProvider);
     unawaited(
-      api
+      _api
           .courseReportHeartbeat(
             LessonHeartbeatRequest(
               lessonId: _activeLessonId,
