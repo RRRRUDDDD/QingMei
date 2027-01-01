@@ -1,10 +1,10 @@
 [package]
 name = "qingmei-app"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
-rust-version = "1.95"
-description = "Zhuma pure-Rust cross-platform client (Windows + Android) Tauri v2 host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "QingMei pure-Rust cross-platform client (Windows + Android) Tauri v2 host"
 
 [lib]
 name = "qingmei_app_lib"
@@ -15,24 +15,14 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-qingmei-shared = { path = "../../../crates/qingmei-shared" }
-qingmei-core = { path = "../../../crates/qingmei-core" }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
-rusqlite = { version = "0.34", features = ["bundled"] }
-chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-aes-gcm = "0.10"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
-    "Win32_Foundation",
-    "Win32_Security_Cryptography",
-    "Win32_System_Memory",
-] }
+qingmei-shared = { workspace = true }
+qingmei-core = { workspace = true }
+qingmei-service = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

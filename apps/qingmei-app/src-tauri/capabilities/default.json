@@ -1,14 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the Zhuma pure client main window",
+  "description": "Default capability for the QingMei pure client main window",
   "windows": [
     "main"
   ],
   "permissions": [
     "core:default",
-    "core:event:default",
-    "core:event:allow-listen",
-    "core:event:allow-unlisten"
+    "core:event:default"
   ]
 }

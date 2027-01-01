@@ -3,21 +3,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
+use qingmei_core::signer::sign_request_deterministic;
+use qingmei_core::{QingMeiClient, QingMeiError};
+use qingmei_service::SecureSessionStore;
+use qingmei_shared::{BusinessType, QrLoginPollStatus};
 use qrcode::render::unicode;
 use qrcode::QrCode;
 use serde::Deserialize;
-use qingmei_core::signer::sign_request_deterministic;
-use qingmei_core::{FileSessionStore, QingMeiClient, QingMeiError};
-use qingmei_shared::{BusinessType, QrLoginPollStatus};
+
+const MAX_QR_POLL_NETWORK_RETRIES: u32 = 3;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "qingmei-cli",
     version,
-    about = "Read-only protocol smoke tester and native login CLI for Zhuma"
+    about = "Read-only protocol smoke tester and native login CLI for QingMei"
 )]
 struct Cli {
-    /// Custom path to store local session credentials JSON.
+    /// Custom directory (or file path whose parent directory is used) to store encrypted local session credentials.
     #[arg(long, global = true)]
     session: Option<PathBuf>,
 
@@ -45,16 +48,16 @@ struct LoginArgs {
     #[arg(long, conflicts_with = "qr")]
     sms: bool,
 
-    /// 11-digit mainland China phone number (for `--sms`).
-    #[arg(long)]
+    /// 11-digit mainland China phone number (requires `--sms`).
+    #[arg(long, requires = "sms")]
     phone: Option<String>,
 
-    /// Official Aliyun Captcha 2.0 `captchaVerifyParam` obtained manually (for `--sms`).
-    #[arg(long)]
+    /// Official Aliyun Captcha 2.0 `captchaVerifyParam` obtained manually (requires `--sms`).
+    #[arg(long, requires = "sms")]
     captcha_param: Option<String>,
 
-    /// SMS verification code already received (for `--sms`).
-    #[arg(long)]
+    /// SMS verification code already received (requires `--sms`).
+    #[arg(long, requires = "sms")]
     code: Option<String>,
 }
 
@@ -65,11 +68,27 @@ struct SmokeArgs {
     public_only: bool,
 }
 
-fn default_session_path() -> PathBuf {
+fn default_session_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("qingmei")
-        .join("session.json")
+        .join("secure")
+}
+
+fn resolve_session_dir(custom: Option<PathBuf>) -> PathBuf {
+    match custom {
+        Some(path) => {
+            if path.extension().is_some() {
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            } else {
+                path
+            }
+        }
+        None => default_session_dir(),
+    }
 }
 
 #[tokio::main]
@@ -82,8 +101,8 @@ async fn main() {
         .init();
 
     let cli = Cli::parse();
-    let session_path = cli.session.unwrap_or_else(default_session_path);
-    let store = Arc::new(FileSessionStore::new(session_path));
+    let session_dir = resolve_session_dir(cli.session);
+    let store = Arc::new(SecureSessionStore::new(session_dir));
 
     let exit_code = match run(cli.command, store).await {
         Ok(()) => 0,
@@ -97,7 +116,7 @@ async fn main() {
     }
 }
 
-async fn run(command: Commands, store: Arc<FileSessionStore>) -> Result<(), QingMeiError> {
+async fn run(command: Commands, store: Arc<SecureSessionStore>) -> Result<(), QingMeiError> {
     match command {
         Commands::SignVerify => run_sign_verify(),
         Commands::Login(args) => run_login(args, store).await,
@@ -168,7 +187,7 @@ fn run_sign_verify() -> Result<(), QingMeiError> {
     Ok(())
 }
 
-async fn run_login(args: LoginArgs, store: Arc<FileSessionStore>) -> Result<(), QingMeiError> {
+async fn run_login(args: LoginArgs, store: Arc<SecureSessionStore>) -> Result<(), QingMeiError> {
     let client = QingMeiClient::new(store.clone())?;
 
     if args.sms {
@@ -178,9 +197,17 @@ async fn run_login(args: LoginArgs, store: Arc<FileSessionStore>) -> Result<(), 
 
         if let Some(code) = args.code {
             let res = client.login_sms(&phone, &code).await?;
+            if !res.success {
+                return Err(QingMeiError::Api {
+                    status: 400,
+                    code: Some("SMS_LOGIN_FAILED".into()),
+                    message: res.message.unwrap_or_else(|| "SMS login failed".into()),
+                    trace_id: None,
+                });
+            }
             println!(
-                "SMS login succeeded! Session saved to {}",
-                store.path().display()
+                "SMS login succeeded! Encrypted session saved to {}",
+                store.session_file_path().display()
             );
             if let Some(sess) = res.session {
                 println!(
@@ -194,12 +221,33 @@ async fn run_login(args: LoginArgs, store: Arc<FileSessionStore>) -> Result<(), 
 
         match client.send_sms(&phone, args.captcha_param.as_deref()).await {
             Ok(res) if res.risk_control_required => {
-                println!(
+                eprintln!(
                     "Risk control required: region={:?} sceneId={:?} prefix={:?}",
                     res.captcha_region, res.captcha_scene_id, res.captcha_prefix
                 );
-                println!("Complete the official Aliyun Captcha in the app UI (or pass --captcha-param) and retry.");
-                Ok(())
+                eprintln!("Complete the official Aliyun Captcha in the app UI (or pass --captcha-param) and retry.");
+                Err(QingMeiError::Api {
+                    status: 403,
+                    code: Some("RISK_CONTROL_REQUIRED".into()),
+                    message: res
+                        .message
+                        .unwrap_or_else(|| "official human verification required".into()),
+                    trace_id: None,
+                })
+            }
+            Ok(res) if !res.success => {
+                eprintln!(
+                    "SMS code request failed: success={} msg={:?}",
+                    res.success, res.message
+                );
+                Err(QingMeiError::Api {
+                    status: 400,
+                    code: Some("SMS_SEND_FAILED".into()),
+                    message: res
+                        .message
+                        .unwrap_or_else(|| "failed to send SMS verification code".into()),
+                    trace_id: None,
+                })
             }
             Ok(res) => {
                 println!(
@@ -212,21 +260,21 @@ async fn run_login(args: LoginArgs, store: Arc<FileSessionStore>) -> Result<(), 
                 Ok(())
             }
             Err(QingMeiError::RiskControlRequired(challenge)) => {
-                println!(
+                eprintln!(
                     "Official human verification required: {}",
                     challenge.message
                 );
-                println!(
+                eprintln!(
                     "Aliyun Captcha 2.0: region={}, sceneId={}, prefix={}",
                     challenge.captcha_region, challenge.captcha_scene_id, challenge.captcha_prefix
                 );
-                if let Some(url) = challenge.captcha_url {
-                    println!("Official SDK: {url}");
+                if let Some(ref url) = challenge.captcha_url {
+                    eprintln!("Official SDK: {url}");
                 }
-                println!(
+                eprintln!(
                     "Tip: use `qingmei-cli login --qr` for zero-CAPTCHA Zhonghe App QR scan login."
                 );
-                Ok(())
+                Err(QingMeiError::RiskControlRequired(challenge))
             }
             Err(other) => Err(other),
         }
@@ -248,40 +296,66 @@ async fn run_login(args: LoginArgs, store: Arc<FileSessionStore>) -> Result<(), 
         println!("QR URL: {}", qr.qr_content);
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(qr.expires_in_secs);
+        let mut consecutive_network_errors = 0u32;
+        let mut scanned_notified = false;
+
         while tokio::time::Instant::now() < deadline {
-            let poll = client.poll_qr_login(&qr.qr_key).await?;
-            match poll.status {
-                QrLoginPollStatus::Confirmed => {
-                    println!(
-                        "QR login confirmed! Credentials saved to {}",
-                        store.path().display()
-                    );
-                    if let Some(sess) = poll.session {
-                        println!(
-                            "Signed in as {:?} (business={})",
-                            sess.nickname,
-                            sess.business_type.display_name()
-                        );
+            match client.poll_qr_login(&qr.qr_key).await {
+                Ok(poll) => {
+                    consecutive_network_errors = 0;
+                    match poll.status {
+                        QrLoginPollStatus::Confirmed => {
+                            println!(
+                                "QR login confirmed! Encrypted credentials saved to {}",
+                                store.session_file_path().display()
+                            );
+                            if let Some(sess) = poll.session {
+                                println!(
+                                    "Signed in as {:?} (business={})",
+                                    sess.nickname,
+                                    sess.business_type.display_name()
+                                );
+                            }
+                            return Ok(());
+                        }
+                        QrLoginPollStatus::Scanned => {
+                            if !scanned_notified {
+                                println!("QR code scanned! Please confirm sign-in on your phone...");
+                                scanned_notified = true;
+                            }
+                            tokio::time::sleep(Duration::from_millis(1500)).await;
+                        }
+                        QrLoginPollStatus::Waiting => {
+                            tokio::time::sleep(Duration::from_millis(1500)).await;
+                        }
+                        QrLoginPollStatus::Expired | QrLoginPollStatus::Cancelled => {
+                            return Err(QingMeiError::SessionExpired(
+                                "QR code expired or cancelled".into(),
+                            ));
+                        }
                     }
-                    return Ok(());
                 }
-                QrLoginPollStatus::Waiting | QrLoginPollStatus::Scanned => {
+                Err(QingMeiError::Network(err)) => {
+                    consecutive_network_errors += 1;
+                    if consecutive_network_errors > MAX_QR_POLL_NETWORK_RETRIES {
+                        return Err(QingMeiError::Network(err));
+                    }
+                    eprintln!(
+                        "Transient network error while polling QR login ({consecutive_network_errors}/{MAX_QR_POLL_NETWORK_RETRIES}): {err}; retrying..."
+                    );
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                 }
-                QrLoginPollStatus::Expired | QrLoginPollStatus::Cancelled => {
-                    return Err(QingMeiError::SessionExpired(
-                        "QR code expired or cancelled".into(),
-                    ));
-                }
+                Err(other) => return Err(other),
             }
         }
-        Err(QingMeiError::SessionExpired(
-            "QR login timed out after 120 seconds".into(),
-        ))
+        Err(QingMeiError::SessionExpired(format!(
+            "QR login timed out after {} seconds",
+            qr.expires_in_secs
+        )))
     }
 }
 
-async fn run_smoke(args: SmokeArgs, store: Arc<FileSessionStore>) -> Result<(), QingMeiError> {
+async fn run_smoke(args: SmokeArgs, store: Arc<SecureSessionStore>) -> Result<(), QingMeiError> {
     let client = QingMeiClient::new(store.clone())?;
 
     println!("Running strictly READ-ONLY Zhuma protocol smoke checks...");
@@ -382,19 +456,60 @@ async fn run_smoke(args: SmokeArgs, store: Arc<FileSessionStore>) -> Result<(), 
     );
 
     if !args.public_only {
-        if let Ok(Some(_)) = client.session_store().load() {
-            let info = client.session().check_session().await?;
-            let biz = client.session().current_business_type().await?;
-            println!(
-                "[OK] AUTH GET  session valid -> user={:?}, active_business={}",
-                info.nickname,
-                biz.display_name()
-            );
-        } else {
-            println!("[SKIP] No local session stored; skipped authenticated read-only probes.");
+        match client.session_store().load()? {
+            Some(_) => {
+                let info = client.session().check_session().await?;
+                let biz = client.session().current_business_type().await?;
+                println!(
+                    "[OK] AUTH GET  session valid -> user={:?}, active_business={}",
+                    info.nickname,
+                    biz.display_name()
+                );
+            }
+            None => {
+                println!(
+                    "[SKIP] No local session stored; skipped authenticated read-only probes."
+                );
+            }
         }
     }
 
     println!("All read-only smoke checks passed!");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sms_flags_require_sms_mode() {
+        assert!(Cli::try_parse_from(["qingmei-cli", "login", "--phone", "13800138000"]).is_err());
+        assert!(Cli::try_parse_from(["qingmei-cli", "login", "--code", "1234"]).is_err());
+        assert!(
+            Cli::try_parse_from(["qingmei-cli", "login", "--captcha-param", "abc"]).is_err()
+        );
+        assert!(Cli::try_parse_from([
+            "qingmei-cli",
+            "login",
+            "--sms",
+            "--phone",
+            "13800138000",
+            "--code",
+            "1234"
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn resolve_session_dir_handles_file_and_dir_paths() {
+        assert_eq!(
+            resolve_session_dir(Some(PathBuf::from("/tmp/custom-secure"))),
+            PathBuf::from("/tmp/custom-secure")
+        );
+        assert_eq!(
+            resolve_session_dir(Some(PathBuf::from("/tmp/custom-secure/session.enc"))),
+            PathBuf::from("/tmp/custom-secure")
+        );
+    }
 }

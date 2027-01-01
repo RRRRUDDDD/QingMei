@@ -1,7 +1,9 @@
 //! Shared framework-agnostic application state (`AppState`).
 
 use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use qingmei_core::{QingMeiClient, QingMeiDatabase, QingMeiResult, SyncEngine};
@@ -10,21 +12,21 @@ use qingmei_shared::SyncQueueSummary;
 use crate::secure_store::SecureSessionStore;
 
 const MAX_QUEUED_SYNC_EVENTS: usize = 32;
+static MIGRATION_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Global managed state shared across all 86 business methods and background sync tasks.
+/// Global managed state shared across all 125 business methods and background sync tasks.
 pub struct AppState {
     pub client: Arc<QingMeiClient>,
     pub db: QingMeiDatabase,
     pub sync_engine: SyncEngine,
     pub app_data_dir: PathBuf,
     pub db_path: PathBuf,
-    pub http_download: reqwest::Client,
     sync_events: Mutex<VecDeque<SyncQueueSummary>>,
 }
 
 impl AppState {
     /// Initializes persistent secure storage, HTTP client, SQLite database (with automatic
-    /// migration from legacy `zhuma.db` to `qingmei.db`), and offline sync engine.
+    /// WAL-safe migration from legacy `zhuma.db` to `qingmei.db`), and offline sync engine.
     pub fn initialize(app_data_dir: PathBuf) -> QingMeiResult<Self> {
         std::fs::create_dir_all(&app_data_dir)?;
         let secure_dir = app_data_dir.join("secure");
@@ -37,10 +39,6 @@ impl AppState {
         let client = Arc::new(QingMeiClient::new(session_store)?);
         let db = QingMeiDatabase::open(&db_path)?;
         let sync_engine = SyncEngine::new(db.clone(), Arc::clone(&client));
-        let http_download = reqwest::Client::builder()
-            .gzip(true)
-            .user_agent("QingMeiClient/0.1")
-            .build()?;
 
         Ok(Self {
             client,
@@ -48,7 +46,6 @@ impl AppState {
             sync_engine,
             app_data_dir,
             db_path,
-            http_download,
             sync_events: Mutex::new(VecDeque::new()),
         })
     }
@@ -77,8 +74,53 @@ impl AppState {
     }
 }
 
-/// Copies legacy `zhuma.db` (plus optional WAL/SHM sidecars) to `qingmei.db` on first run
-/// when `qingmei.db` does not yet exist, preserving historical offline drafts, prefs, and laws.
+struct TempPathGuard {
+    path: PathBuf,
+    disarmed: bool,
+}
+
+impl TempPathGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn append_os_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = OsString::from(path.as_os_str());
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn unique_migration_tmp_path(dest: &Path) -> PathBuf {
+    let seq = MIGRATION_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = dest.file_name().unwrap_or_else(|| OsStr::new("qingmei.db"));
+    let mut tmp_name = OsString::from(".");
+    tmp_name.push(base_name);
+    tmp_name.push(format!(".migrate.{}.{seq}.tmp", std::process::id()));
+    dest.with_file_name(tmp_name)
+}
+
+/// Migrates legacy `zhuma.db` to `qingmei.db` on first run in a WAL-safe, atomic manner.
+///
+/// Opens the legacy database to flush/truncate any pending WAL frames (`PRAGMA wal_checkpoint(TRUNCATE)`),
+/// snapshots the consistent database via `VACUUM INTO` into a unique sibling temporary file
+/// (falling back to checkpointed copy with `OsString` path handling for non-UTF-8 paths),
+/// and atomically renames the temporary file to `new_db_path`.
 pub fn migrate_legacy_database_if_needed(
     legacy_db_path: &Path,
     new_db_path: &Path,
@@ -87,19 +129,98 @@ pub fn migrate_legacy_database_if_needed(
         return Ok(false);
     }
 
-    std::fs::copy(legacy_db_path, new_db_path)?;
-    for suffix in ["-wal", "-shm"] {
-        let legacy_sidecar = PathBuf::from(format!("{}{suffix}", legacy_db_path.display()));
-        let new_sidecar = PathBuf::from(format!("{}{suffix}", new_db_path.display()));
-        if legacy_sidecar.exists() && !new_sidecar.exists() {
-            let _ = std::fs::copy(&legacy_sidecar, &new_sidecar);
+    if let Some(parent) = new_db_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
         }
     }
+
+    let tmp_path = unique_migration_tmp_path(new_db_path);
+    let mut guard = TempPathGuard::new(tmp_path.clone());
+
+    {
+        let legacy_db = QingMeiDatabase::open(legacy_db_path)?;
+        let _ = legacy_db.checkpoint_truncate();
+
+        if tmp_path.to_str().is_some() {
+            legacy_db.vacuum_into(&tmp_path)?;
+        } else {
+            // Non-UTF-8 path fallback: checkpoint already flushed committed WAL frames into
+            // the main DB file; copy main file after closing connection and handle any residual
+            // WAL sidecar with loss-free `OsString` suffixing.
+            drop(legacy_db);
+            std::fs::copy(legacy_db_path, &tmp_path)?;
+            let legacy_wal = append_os_suffix(legacy_db_path, "-wal");
+            if legacy_wal
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+            {
+                let new_wal = append_os_suffix(new_db_path, "-wal");
+                if !new_wal.exists() {
+                    std::fs::copy(&legacy_wal, &new_wal)?;
+                }
+            }
+        }
+    }
+
+    std::fs::rename(&tmp_path, new_db_path)?;
+    guard.disarm();
 
     tracing::info!(
         from = %legacy_db_path.display(),
         to = %new_db_path.display(),
-        "migrated legacy zhuma.db to qingmei.db"
+        "migrated legacy zhuma.db to qingmei.db (WAL-safe)"
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qingmei_shared::{BusinessType, CbtTheme, ClientPreferences};
+
+    #[test]
+    fn migrate_legacy_database_preserves_active_wal_transactions_and_cleans_temp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy_path = dir.path().join("zhuma.db");
+        let new_path = dir.path().join("qingmei.db");
+
+        // Keep `old_db` open while writing so WAL holds live committed frames before migration.
+        let old_db = QingMeiDatabase::open(&legacy_path).expect("open legacy db");
+        let prefs = ClientPreferences {
+            cbt_theme: CbtTheme::Theme3,
+            default_business_type: BusinessType::Fashuo,
+            ..ClientPreferences::default()
+        };
+        old_db.save_preferences(&prefs).expect("save prefs");
+        old_db
+            .put_cached_json("question", "k1", r#"{"wal":true}"#)
+            .expect("put cached json in WAL");
+
+        let migrated = migrate_legacy_database_if_needed(&legacy_path, &new_path)
+            .expect("WAL-safe migration should succeed");
+        assert!(migrated);
+        drop(old_db);
+
+        // Verify no leftover `.migrate.*.tmp` files exist in the directory.
+        let leftover_tmp: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read_dir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".migrate."))
+            .collect();
+        assert!(leftover_tmp.is_empty(), "migration temp file leaked");
+
+        // Verify all data written into WAL is intact in `qingmei.db`.
+        let new_db = QingMeiDatabase::open(&new_path).expect("open migrated db");
+        let loaded_prefs = new_db.get_preferences().expect("load prefs");
+        assert_eq!(loaded_prefs.cbt_theme, CbtTheme::Theme3);
+        assert_eq!(loaded_prefs.default_business_type, BusinessType::Fashuo);
+        assert_eq!(
+            new_db.get_cached_json("question", "k1").expect("read cached"),
+            Some(r#"{"wal":true}"#.to_owned())
+        );
+
+        // Second call is a no-op because `qingmei.db` already exists.
+        assert!(!migrate_legacy_database_if_needed(&legacy_path, &new_path).unwrap());
+    }
 }

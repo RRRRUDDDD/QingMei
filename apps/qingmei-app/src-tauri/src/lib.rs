@@ -1,78 +1,54 @@
-//! Tauri v2 host library for the Zhuma pure-Rust cross-platform client (Windows + Android).
+//! Tauri v2 host library for the QingMei pure-Rust cross-platform client (Windows + Android).
 //!
-//! Exposes all 86 IPC commands defined in `docs/ipc-contract.md`, manages platform-native
-//! encrypted session storage, and runs the periodic offline draft background sync task.
+//! Wraps `Arc<qingmei_service::QingMeiService>` to expose all 86 legacy Tauri IPC commands
+//! matching `apps/qingmei-app/ui/src/ipc.rs` 1-to-1, reuses `qingmei_service::SecureSessionStore`,
+//! and relays periodic offline draft background sync status updates to the frontend.
+//!
+//! Security note on `tauri.conf.json`:
+//! - `withGlobalTauri: true` MUST remain enabled while the Leptos/WASM UI in
+//!   `apps/qingmei-app/ui/src/ipc.rs` invokes `window.__TAURI__.core.invoke`.
+//! - To minimize XSS-to-IPC blast radius, CSP `script-src` removes `'unsafe-inline'` and
+//!   multi-tenant wildcard domains (`*.aliyuncs.com`, `*.qcloud.com`), pinning only exact
+//!   trusted origins required by TCPlayer and Aliyun Captcha 2.0.
 
 pub mod commands;
-pub mod secure_store;
 pub mod state;
 
 use std::time::Duration;
 
 use tauri::{Emitter, Manager};
 use tracing_subscriber::EnvFilter;
-use qingmei_shared::SyncQueueSummary;
 
 use crate::commands::exercise::SYNC_STATUS_CHANGED_EVENT;
 use crate::state::AppState;
 
-const SYNC_INITIAL_DELAY_SECS: u64 = 5;
-const SYNC_POLL_INTERVAL_SECS: u64 = 30;
+const SYNC_RELAY_POLL_INTERVAL_MS: u64 = 1000;
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("qingmei_app_lib=info,qingmei_core=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new("qingmei_app_lib=info,qingmei_service=info,qingmei_core=info")
+    });
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
 fn spawn_background_sync_task(app_handle: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(SYNC_INITIAL_DELAY_SECS)).await;
-
-        let mut last_emitted: Option<SyncQueueSummary> = None;
-        let mut interval = tokio::time::interval(Duration::from_secs(SYNC_POLL_INTERVAL_SECS));
+    let state = app_handle.state::<AppState>();
+    let service = std::sync::Arc::clone(&state.service);
+    drop(tauri::async_runtime::spawn(async move {
+        let _bg = service.spawn_background_sync();
+        let mut interval =
+            tokio::time::interval(Duration::from_millis(SYNC_RELAY_POLL_INTERVAL_MS));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             interval.tick().await;
-
-            let state = app_handle.state::<AppState>();
-            let auto_sync_enabled = state
-                .db
-                .get_preferences()
-                .map(|p| p.auto_sync_enabled)
-                .unwrap_or(true);
-
-            let current_summary = match state.sync_engine.summary() {
-                Ok(s) => s,
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to read offline sync summary");
-                    continue;
-                }
-            };
-
-            let updated_summary = if auto_sync_enabled
-                && (current_summary.pending_count > 0 || current_summary.failed_count > 0)
-            {
-                match state.sync_engine.flush_pending().await {
-                    Ok(summary) => summary,
-                    Err(err) => {
-                        tracing::debug!(error = %err, "background sync flush deferred");
-                        state.sync_engine.summary().unwrap_or(current_summary)
-                    }
-                }
-            } else {
-                current_summary
-            };
-
-            if last_emitted.as_ref() != Some(&updated_summary) {
-                if let Err(err) = app_handle.emit(SYNC_STATUS_CHANGED_EVENT, &updated_summary) {
+            while let Some(summary) = service.take_sync_event() {
+                if let Err(err) = app_handle.emit(SYNC_STATUS_CHANGED_EVENT, &summary) {
                     tracing::warn!(error = %err, "failed to emit sync-status-changed event");
-                } else {
-                    last_emitted = Some(updated_summary);
                 }
             }
         }
-    });
+    }));
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -187,7 +163,7 @@ pub fn run() {
             commands::local::cache_clear,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Zhuma Tauri application");
+        .expect("error while running QingMei Tauri application");
 }
 
 #[cfg(test)]
@@ -203,16 +179,16 @@ mod tests {
         let state = AppState::initialize(tmp.path().to_path_buf()).expect("init state");
 
         // Preferences roundtrip
-        let mut prefs = state.db.get_preferences().expect("default prefs");
+        let mut prefs = state.db().get_preferences().expect("default prefs");
         assert_eq!(prefs.cbt_theme, CbtTheme::Theme1);
         prefs.cbt_theme = CbtTheme::Theme2;
         prefs.default_business_type = BusinessType::Fashuo;
-        state.db.save_preferences(&prefs).expect("save prefs");
-        assert_eq!(state.db.get_preferences().expect("reload prefs"), prefs);
+        state.db().save_preferences(&prefs).expect("save prefs");
+        assert_eq!(state.db().get_preferences().expect("reload prefs"), prefs);
 
         // Enqueue an offline draft + store cached entity + write a dummy ware file
         state
-            .sync_engine
+            .sync_engine()
             .enqueue_answer_draft(&SaveAnswerRequest {
                 paper_id: "paper-1".into(),
                 record_id: None,
@@ -226,27 +202,27 @@ mod tests {
             })
             .expect("enqueue draft");
         state
-            .db
+            .db()
             .put_cached_json("question", "104:paper-1", r#"{"ok":true}"#)
             .expect("cache json");
         std::fs::create_dir_all(state.wares_dir()).expect("create wares dir");
         std::fs::write(state.wares_dir().join("sample.pdf"), b"%PDF-1.4 sample")
             .expect("write ware");
 
-        let before = commands::local::compute_cache_stats(&state).expect("stats before");
+        let before = state.service.cache_get_stats().expect("stats before");
         assert_eq!(before.cached_question_count, 1);
 
         // Clearing cache must remove cached entities & wares while keeping offline drafts & prefs!
-        let after = commands::local::clear_local_cache(&state).expect("clear cache");
+        let after = state.service.cache_clear().expect("clear cache");
         assert_eq!(after.cached_question_count, 0);
         assert_eq!(after.cached_ware_count, 0);
         assert!(!state.wares_dir().exists());
         assert_eq!(
-            state.sync_engine.summary().expect("summary").pending_count,
+            state.sync_engine().summary().expect("summary").pending_count,
             1
         );
         assert_eq!(
-            state.db.get_preferences().expect("prefs preserved"),
+            state.db().get_preferences().expect("prefs preserved"),
             ClientPreferences {
                 cbt_theme: CbtTheme::Theme2,
                 default_business_type: BusinessType::Fashuo,
@@ -256,14 +232,29 @@ mod tests {
     }
 
     #[test]
-    fn tauri_conf_csp_blocks_trackers_and_allows_required_origins() {
+    fn tauri_conf_csp_blocks_trackers_wildcards_and_inline_scripts() {
         let conf = include_str!("../tauri.conf.json");
         assert!(conf.contains("\"withGlobalTauri\": true"));
         assert!(conf.contains("crmoss.zhongheschool.com"));
-        assert!(conf.contains("*.qcloud.com"));
+        assert!(conf.contains("osscdn2.zhongheschool.com"));
+        assert!(conf.contains("web.sdk.qcloud.com"));
         assert!(conf.contains("*.myqcloud.com"));
-        assert!(conf.contains("*.tcplayer.cn"));
-        assert!(conf.contains("*.alicdn.com"));
+        assert!(conf.contains("cdn.tcplayer.cn"));
+        assert!(conf.contains("g.alicdn.com"));
+        assert!(conf.contains("o.alicdn.com"));
+        // Multi-tenant wildcard public cloud script origins must NOT appear anywhere in CSP.
+        assert!(!conf.contains("*.aliyuncs.com"));
+        assert!(!conf.contains("*.qcloud.com"));
+        // `script-src` directive must not allow `'unsafe-inline'`.
+        let script_src = conf
+            .split("script-src ")
+            .nth(1)
+            .and_then(|s| s.split(';').next())
+            .expect("script-src directive");
+        assert!(
+            !script_src.contains("'unsafe-inline'"),
+            "script-src must not permit 'unsafe-inline'"
+        );
         assert!(!conf.to_ascii_lowercase().contains("meiqia"));
         assert!(!conf.to_ascii_lowercase().contains("baidu"));
         assert!(!conf.to_ascii_lowercase().contains("sentry"));

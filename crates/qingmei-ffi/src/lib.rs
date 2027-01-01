@@ -6,6 +6,8 @@
 //! - `qingmei_ffi_take_sync_event() -> *mut c_char`
 //! - `qingmei_ffi_free_string(ptr: *mut c_char)`
 
+#![allow(clippy::result_large_err)]
+
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::PathBuf;
@@ -18,13 +20,17 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 use tracing_subscriber::EnvFilter;
 
-struct FfiHost {
-    runtime: Runtime,
-    service: RwLock<Option<Arc<QingMeiService>>>,
-    sync_task: RwLock<Option<tokio::task::JoinHandle<()>>>,
+struct ServiceHandle {
+    service: Arc<QingMeiService>,
+    sync_task: tokio::task::JoinHandle<()>,
 }
 
-static HOST: OnceLock<FfiHost> = OnceLock::new();
+struct FfiHost {
+    runtime: Runtime,
+    handle: RwLock<Option<ServiceHandle>>,
+}
+
+static HOST: OnceLock<Result<FfiHost, String>> = OnceLock::new();
 
 #[derive(Serialize)]
 struct FfiResponse<T: Serialize> {
@@ -36,33 +42,29 @@ struct FfiResponse<T: Serialize> {
 }
 
 fn init_tracing_once() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("qingmei_ffi=info,qingmei_service=info,qingmei_core=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new("qingmei_ffi=info,qingmei_service=info,qingmei_core=info")
+    });
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
 fn get_host() -> Result<&'static FfiHost, ApiErrorDto> {
-    if let Some(h) = HOST.get() {
-        return Ok(h);
-    }
-    init_tracing_once();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("qingmei-ffi-rt")
-        .build()
-        .map_err(|e| ApiErrorDto {
-            code: "RUNTIME_INIT_ERROR".into(),
-            message: format!("failed to build Tokio runtime: {e}"),
-            ..ApiErrorDto::default()
-        })?;
-    let _ = HOST.set(FfiHost {
-        runtime,
-        service: RwLock::new(None),
-        sync_task: RwLock::new(None),
+    let init = HOST.get_or_init(|| {
+        init_tracing_once();
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("qingmei-ffi-rt")
+            .build()
+            .map(|runtime| FfiHost {
+                runtime,
+                handle: RwLock::new(None),
+            })
+            .map_err(|e| format!("failed to build Tokio runtime: {e}"))
     });
-    HOST.get().ok_or_else(|| ApiErrorDto {
+
+    init.as_ref().map_err(|msg| ApiErrorDto {
         code: "RUNTIME_INIT_ERROR".into(),
-        message: "FFI host unavailable after init".into(),
+        message: msg.clone(),
         ..ApiErrorDto::default()
     })
 }
@@ -86,7 +88,8 @@ fn ok_ptr<T: Serialize>(data: T) -> *mut c_char {
     let json = serde_json::to_string(&resp).unwrap_or_else(|e| {
         format!(
             r#"{{"ok":false,"error":{{"code":"SERIALIZATION_ERROR","message":{},"sessionExpired":false,"riskControlRequired":false}}}}"#,
-            serde_json::to_string(&e.to_string()).unwrap_or_else(|_| "\"serialization error\"".into())
+            serde_json::to_string(&e.to_string())
+                .unwrap_or_else(|_| "\"serialization error\"".into())
         )
     });
     to_c_string_ptr(json)
@@ -136,30 +139,35 @@ pub unsafe extern "C" fn qingmei_ffi_init(app_data_dir: *const c_char) -> *mut c
             Ok(s) => s,
             Err(e) => return err_ptr(e),
         };
+        let trimmed_dir = dir_str.trim();
+        if trimmed_dir.is_empty() {
+            return err_ptr(ApiErrorDto {
+                code: "INVALID_FFI_ARGUMENT".into(),
+                message: "empty `app_data_dir` passed to qingmei_ffi_init".into(),
+                ..ApiErrorDto::default()
+            });
+        }
+
         let host = match get_host() {
             Ok(h) => h,
             Err(e) => return err_ptr(e),
         };
 
-        let service = match QingMeiService::initialize(PathBuf::from(dir_str.trim())) {
+        let service = match QingMeiService::initialize(PathBuf::from(trimmed_dir)) {
             Ok(s) => Arc::new(s),
             Err(e) => return err_ptr(ApiErrorDto::from(e)),
         };
 
-        if let Ok(mut guard) = host.sync_task.write() {
-            if let Some(prev) = guard.take() {
-                prev.abort();
-            }
-            let handle = {
-                let _enter = host.runtime.enter();
-                service.spawn_background_sync()
-            };
-            *guard = Some(handle);
-        }
-
-        match host.service.write() {
+        match host.handle.write() {
             Ok(mut guard) => {
-                *guard = Some(service);
+                if let Some(prev) = guard.take() {
+                    prev.sync_task.abort();
+                }
+                let sync_task = {
+                    let _enter = host.runtime.enter();
+                    service.spawn_background_sync()
+                };
+                *guard = Some(ServiceHandle { service, sync_task });
             }
             Err(e) => {
                 return err_ptr(ApiErrorDto {
@@ -186,7 +194,7 @@ pub unsafe extern "C" fn qingmei_ffi_init(app_data_dir: *const c_char) -> *mut c
     }
 }
 
-/// Invokes any of the 86 QingMei business methods synchronously on the internal Tokio runtime.
+/// Invokes any of the 125 QingMei business methods synchronously on the internal Tokio runtime.
 ///
 /// Designed to be called from a dedicated Dart background Isolate so Flutter's UI thread never blocks.
 /// Caller MUST free the returned pointer with [`qingmei_ffi_free_string`].
@@ -217,9 +225,9 @@ pub unsafe extern "C" fn qingmei_ffi_invoke(
             Err(e) => return err_ptr(e),
         };
 
-        let service = match host.service.read() {
+        let service = match host.handle.read() {
             Ok(guard) => match guard.as_ref() {
-                Some(svc) => Arc::clone(svc),
+                Some(handle) => Arc::clone(&handle.service),
                 None => {
                     return err_ptr(ApiErrorDto {
                         code: "NOT_INITIALIZED".into(),
@@ -266,18 +274,20 @@ pub unsafe extern "C" fn qingmei_ffi_invoke(
 #[no_mangle]
 pub unsafe extern "C" fn qingmei_ffi_take_sync_event() -> *mut c_char {
     let result = std::panic::catch_unwind(|| {
-        let Some(host) = HOST.get() else {
+        let Some(Ok(host)) = HOST.get() else {
             return std::ptr::null_mut();
         };
-        let Ok(guard) = host.service.read() else {
+        let Ok(guard) = host.handle.read() else {
             return std::ptr::null_mut();
         };
-        let Some(service) = guard.as_ref() else {
+        let Some(handle) = guard.as_ref() else {
             return std::ptr::null_mut();
         };
-        match service.take_sync_event() {
+        match handle.service.take_sync_event() {
             Some(summary) => match serde_json::to_string(&summary) {
-                Ok(json) => to_c_string_ptr(json),
+                Ok(json) => CString::new(json)
+                    .map(CString::into_raw)
+                    .unwrap_or(std::ptr::null_mut()),
                 Err(_) => std::ptr::null_mut(),
             },
             None => std::ptr::null_mut(),
@@ -319,6 +329,20 @@ mod tests {
     }
 
     #[test]
+    fn c_abi_rejects_empty_and_null_data_dir_with_invalid_ffi_argument() {
+        let null_raw = unsafe { take_and_free(qingmei_ffi_init(std::ptr::null())) };
+        let null_val: Value = serde_json::from_str(&null_raw).unwrap();
+        assert_eq!(null_val["ok"], false);
+        assert_eq!(null_val["error"]["code"], "INVALID_FFI_ARGUMENT");
+
+        let empty_c = CString::new("   ").unwrap();
+        let empty_raw = unsafe { take_and_free(qingmei_ffi_init(empty_c.as_ptr())) };
+        let empty_val: Value = serde_json::from_str(&empty_raw).unwrap();
+        assert_eq!(empty_val["ok"], false);
+        assert_eq!(empty_val["error"]["code"], "INVALID_FFI_ARGUMENT");
+    }
+
+    #[test]
     fn c_abi_init_invoke_prefs_and_sync_event_roundtrip() {
         let dir = tempfile::tempdir().expect("tempdir");
         let dir_c = CString::new(dir.path().to_string_lossy().as_ref()).unwrap();
@@ -333,7 +357,8 @@ mod tests {
 
         let method_get = CString::new("prefs_get").unwrap();
         let empty = CString::new("{}").unwrap();
-        let get_raw = unsafe { take_and_free(qingmei_ffi_invoke(method_get.as_ptr(), empty.as_ptr())) };
+        let get_raw =
+            unsafe { take_and_free(qingmei_ffi_invoke(method_get.as_ptr(), empty.as_ptr())) };
         let get_val: Value = serde_json::from_str(&get_raw).unwrap();
         assert_eq!(get_val["ok"], true);
         let mut prefs: ClientPreferences = serde_json::from_value(get_val["data"].clone()).unwrap();
@@ -342,9 +367,14 @@ mod tests {
         prefs.ui_theme_mode = UiThemeMode::Light;
         prefs.sidebar_collapsed = true;
         let method_save = CString::new("prefs_save").unwrap();
-        let save_params = CString::new(serde_json::json!({ "prefs": prefs }).to_string()).unwrap();
-        let save_raw =
-            unsafe { take_and_free(qingmei_ffi_invoke(method_save.as_ptr(), save_params.as_ptr())) };
+        let save_params =
+            CString::new(serde_json::json!({ "prefs": prefs }).to_string()).unwrap();
+        let save_raw = unsafe {
+            take_and_free(qingmei_ffi_invoke(
+                method_save.as_ptr(),
+                save_params.as_ptr(),
+            ))
+        };
         let save_val: Value = serde_json::from_str(&save_raw).unwrap();
         assert_eq!(save_val["ok"], true);
 
@@ -355,6 +385,11 @@ mod tests {
             serde_json::from_value(reload_val["data"].clone()).unwrap();
         assert_eq!(reloaded.ui_theme_mode, UiThemeMode::Light);
         assert!(reloaded.sidebar_collapsed);
+
+        // Re-initializing replaces the combined ServiceHandle atomically.
+        let reinit_raw = unsafe { take_and_free(qingmei_ffi_init(dir_c.as_ptr())) };
+        let reinit_val: Value = serde_json::from_str(&reinit_raw).unwrap();
+        assert_eq!(reinit_val["ok"], true);
 
         // Unknown method returns structured error envelope
         let bad_method = CString::new("invalid_cmd").unwrap();

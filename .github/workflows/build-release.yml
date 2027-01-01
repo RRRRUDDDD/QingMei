@@ -8,28 +8,48 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   rust-test:
-    name: Rust Workspace Tests
-    runs-on: windows-latest
+    name: Rust Workspace Checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.95'
+          components: rustfmt, clippy
 
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting (cargo fmt)
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints (0 warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run cargo test --workspace
         run: cargo test --workspace
@@ -82,7 +102,12 @@ jobs:
           $releaseDir = "apps/qingmei-flutter/build/windows/x64/runner/Release"
           if (-not (Test-Path "$releaseDir/qingmei.exe")) { throw "qingmei.exe missing" }
           if (-not (Test-Path "$releaseDir/qingmei_ffi.dll")) { throw "qingmei_ffi.dll missing" }
-          Compress-Archive -Path "$releaseDir/*" -DestinationPath "QingMei-Windows-x64.zip" -Force
+          $stageRoot = "dist-stage"
+          $bundleDir = "$stageRoot/QingMei-Windows-x64"
+          if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
+          New-Item -ItemType Directory -Force $bundleDir | Out-Null
+          Copy-Item -Recurse -Force "$releaseDir/*" $bundleDir
+          Compress-Archive -Path $bundleDir -DestinationPath "QingMei-Windows-x64.zip" -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -118,9 +143,19 @@ jobs:
         id: android-ndk
         shell: bash
         run: |
+          set -euo pipefail
           NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
           if [ -z "$NDK_ROOT" ] || [ ! -d "$NDK_ROOT" ]; then
-            NDK_ROOT="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1)"
+            NDK_ROOT="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$NDK_ROOT" ] || [ ! -d "$NDK_ROOT" ]; then
+            echo "::error::Android NDK not found under ANDROID_NDK_HOME or ANDROID_HOME/ndk"
+            exit 1
+          fi
+          NDK_BIN="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ ! -d "$NDK_BIN" ] || [ ! -x "${NDK_BIN}/aarch64-linux-android24-clang" ]; then
+            echo "::error::Expected NDK clang toolchain missing at ${NDK_BIN}"
+            exit 1
           fi
           NDK_VERSION="$(basename "$NDK_ROOT")"
           echo "Using NDK: $NDK_ROOT (version=$NDK_VERSION)"
@@ -131,7 +166,12 @@ jobs:
       - name: Build Rust Android arm64 FFI library (libqingmei_ffi.so)
         shell: bash
         run: |
+          set -euo pipefail
           NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ ! -x "${NDK_BIN}/aarch64-linux-android24-clang" ]; then
+            echo "::error::NDK linker not found at ${NDK_BIN}/aarch64-linux-android24-clang"
+            exit 1
+          fi
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android24-clang"
           export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android24-clang"
           export CXX_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android24-clang++"
@@ -149,15 +189,46 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Configure Android Release Keystore (when Secrets are provided)
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > apps/qingmei-flutter/android/app/upload-keystore.jks
+            chmod 600 apps/qingmei-flutter/android/app/upload-keystore.jks
+            cat > apps/qingmei-flutter/android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=upload-keystore.jks
+          EOF
+            chmod 600 apps/qingmei-flutter/android/key.properties
+            echo "Android release keystore configured from GitHub Secrets."
+          else
+            echo "::warning::Android release keystore secrets (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD) are not configured; APK will use debug signing and will not support in-place upgrades."
+          fi
+
       - name: Analyze, test & build Android arm64 APK
         shell: bash
         working-directory: apps/qingmei-flutter
         run: |
+          set -euo pipefail
           flutter pub get
           flutter analyze
           flutter test
           flutter build apk --release --target-platform android-arm64
           cp -f build/app/outputs/flutter-apk/app-release.apk ../../QingMei-Android-arm64.apk
+
+      - name: Clean up temporary Android keystore material
+        if: always()
+        shell: bash
+        run: |
+          rm -f apps/qingmei-flutter/android/app/upload-keystore.jks apps/qingmei-flutter/android/key.properties
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -180,6 +251,14 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate SHA-256 checksums
+        shell: bash
+        working-directory: artifacts
+        run: |
+          set -euo pipefail
+          sha256sum QingMei-Windows-x64.zip QingMei-Android-arm64.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -187,3 +266,4 @@ jobs:
           files: |
             artifacts/QingMei-Windows-x64.zip
             artifacts/QingMei-Android-arm64.apk
+            artifacts/SHA256SUMS.txt

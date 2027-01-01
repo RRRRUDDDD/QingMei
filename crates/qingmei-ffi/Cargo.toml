@@ -8,7 +8,7 @@ description = "C-ABI async JSON-RPC dynamic library bridging QingMei Rust core/s
 
 [lib]
 name = "qingmei_ffi"
-crate-type = ["cdylib", "staticlib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 qingmei-service = { workspace = true }
@@ -20,4 +20,4 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

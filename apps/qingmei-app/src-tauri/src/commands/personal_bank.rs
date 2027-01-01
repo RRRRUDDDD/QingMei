@@ -1,12 +1,12 @@
 //! Section 4: Personal Bank & Export IPC commands (9 commands).
 
-use tauri::State;
 use qingmei_shared::{
     ApiErrorDto, BusinessType, ExportQuestionsRequest, ExportQuestionsResult, PageResult,
     PersonalBankGroupMode, PersonalBankGroupNode, PersonalBankSection, PersonalBankStats,
     PracticeHistoryItem, PracticeHistoryTab, QuestionItem, QuestionNote, SaveQuestionNoteRequest,
     TeacherVideoSignInfo, TeacherVideoSignRequest, WrongRemovalRule,
 };
+use tauri::State;
 
 use crate::state::AppState;
 
@@ -15,12 +15,7 @@ pub async fn pb_stats(
     state: State<'_, AppState>,
     business_type: BusinessType,
 ) -> Result<PersonalBankStats, ApiErrorDto> {
-    state
-        .client
-        .personal_bank()
-        .stats(business_type)
-        .await
-        .map_err(Into::into)
+    state.service.pb_stats(business_type).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -31,11 +26,9 @@ pub async fn pb_list_by_knowledge(
     mode: PersonalBankGroupMode,
 ) -> Result<Vec<PersonalBankGroupNode>, ApiErrorDto> {
     state
-        .client
-        .personal_bank()
-        .section_groups(business_type, section, mode)
+        .service
+        .pb_list_by_knowledge(business_type, section, mode)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -48,11 +41,9 @@ pub async fn pb_detail_by_knowledge(
     page_size: u32,
 ) -> Result<PageResult<QuestionItem>, ApiErrorDto> {
     state
-        .client
-        .personal_bank()
-        .section_group_questions(business_type, section, &group_id, page_num, page_size)
+        .service
+        .pb_detail_by_knowledge(business_type, section, &group_id, page_num, page_size)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -62,11 +53,9 @@ pub async fn pb_set_wrong_removal_rule(
     rule: WrongRemovalRule,
 ) -> Result<(), ApiErrorDto> {
     state
-        .client
-        .personal_bank()
-        .set_wrong_removal_rule(business_type, rule)
+        .service
+        .pb_set_wrong_removal_rule(business_type, rule)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -76,11 +65,9 @@ pub async fn pb_toggle_favorite(
     favorited: bool,
 ) -> Result<(), ApiErrorDto> {
     state
-        .client
-        .personal_bank()
-        .set_favorite(&question_id, favorited)
+        .service
+        .pb_toggle_favorite(&question_id, favorited)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -88,12 +75,7 @@ pub async fn pb_save_note(
     state: State<'_, AppState>,
     request: SaveQuestionNoteRequest,
 ) -> Result<QuestionNote, ApiErrorDto> {
-    state
-        .client
-        .personal_bank()
-        .save_note(&request)
-        .await
-        .map_err(Into::into)
+    state.service.pb_save_note(&request).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -105,11 +87,9 @@ pub async fn pb_practice_history(
     page_size: u32,
 ) -> Result<PageResult<PracticeHistoryItem>, ApiErrorDto> {
     state
-        .client
-        .personal_bank()
-        .practice_history(business_type, tab, page_num, page_size)
+        .service
+        .pb_practice_history(business_type, tab, page_num, page_size)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -117,12 +97,7 @@ pub async fn pb_teacher_video_sign(
     state: State<'_, AppState>,
     request: TeacherVideoSignRequest,
 ) -> Result<TeacherVideoSignInfo, ApiErrorDto> {
-    state
-        .client
-        .personal_bank()
-        .sign_teacher_video(&request)
-        .await
-        .map_err(Into::into)
+    state.service.pb_teacher_video_sign(&request).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -130,10 +105,5 @@ pub async fn pb_export_notes_or_wrong(
     state: State<'_, AppState>,
     request: ExportQuestionsRequest,
 ) -> Result<ExportQuestionsResult, ApiErrorDto> {
-    state
-        .client
-        .personal_bank()
-        .export_questions(&request)
-        .await
-        .map_err(Into::into)
+    state.service.pb_export_notes_or_wrong(&request).await
 }

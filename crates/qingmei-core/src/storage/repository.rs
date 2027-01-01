@@ -156,6 +156,37 @@ impl QingMeiDatabase {
         })
     }
 
+    /// Removes a single cached JSON entry from `cached_entities`.
+    pub fn delete_cached_json(&self, namespace: &str, entity_key: &str) -> QingMeiResult<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM cached_entities WHERE namespace = ?1 AND entity_key = ?2",
+                params![namespace, entity_key],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Flushes and truncates the SQLite WAL journal into the main database file.
+    pub fn checkpoint_truncate(&self) -> QingMeiResult<()> {
+        self.with_conn(|conn| {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })
+    }
+
+    /// Writes a self-contained, transactionally consistent snapshot of this database
+    /// (including all committed WAL frames) to `dest` via SQLite `VACUUM INTO`.
+    pub fn vacuum_into(&self, dest: &Path) -> QingMeiResult<()> {
+        let dest_str = dest.to_str().ok_or_else(|| {
+            QingMeiError::Storage("VACUUM INTO requires a valid UTF-8 destination path".into())
+        })?;
+        self.with_conn(|conn| {
+            conn.execute("VACUUM INTO ?1", params![dest_str])?;
+            Ok(())
+        })
+    }
+
     /// Stores a typed serializable value in `cached_entities`.
     pub fn put_cached_entity<T: Serialize>(
         &self,

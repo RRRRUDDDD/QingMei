@@ -1,11 +1,11 @@
 //! Section 7: Study Center IPC commands (16 commands).
 
-use tauri::State;
 use qingmei_shared::{
     ApiErrorDto, BusinessType, DiagnosticAnswerInput, DiagnosticQuestion, NoticeItem, PageResult,
     QaAskRequest, QaItem, QaSubjectFilter, QaTab, QaUnreadStatus, ScheduleDayCard,
-    ScheduleViewMode, StudyPlanSummary, TaskCalendarDay, TodayTaskItem, WatchHistoryItem,
+    StudyPlanSummary, TaskCalendarDay, TodayTaskItem, WatchHistoryItem,
 };
+use tauri::State;
 
 use crate::state::AppState;
 
@@ -14,12 +14,7 @@ pub async fn study_today_tasks(
     state: State<'_, AppState>,
     date: Option<String>,
 ) -> Result<Vec<TodayTaskItem>, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .today_tasks(date.as_deref())
-        .await
-        .map_err(Into::into)
+    state.service.study_today_tasks(date.as_deref()).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -27,12 +22,7 @@ pub async fn study_task_calendar(
     state: State<'_, AppState>,
     year_month: String,
 ) -> Result<Vec<TaskCalendarDay>, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .task_calendar(&year_month)
-        .await
-        .map_err(Into::into)
+    state.service.study_task_calendar(&year_month).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -40,12 +30,7 @@ pub async fn study_schedule_week(
     state: State<'_, AppState>,
     anchor_date: String,
 ) -> Result<Vec<ScheduleDayCard>, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .schedule(ScheduleViewMode::Week, &anchor_date)
-        .await
-        .map_err(Into::into)
+    state.service.study_schedule_week(&anchor_date).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -53,12 +38,7 @@ pub async fn study_schedule_month(
     state: State<'_, AppState>,
     anchor_date: String,
 ) -> Result<Vec<ScheduleDayCard>, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .schedule(ScheduleViewMode::Month, &anchor_date)
-        .await
-        .map_err(Into::into)
+    state.service.study_schedule_month(&anchor_date).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -66,12 +46,7 @@ pub async fn study_schedule_cards(
     state: State<'_, AppState>,
     date: String,
 ) -> Result<ScheduleDayCard, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .schedule_day_card(&date)
-        .await
-        .map_err(Into::into)
+    state.service.study_schedule_cards(&date).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -81,11 +56,9 @@ pub async fn study_watch_history(
     page_size: u32,
 ) -> Result<PageResult<WatchHistoryItem>, ApiErrorDto> {
     state
-        .client
-        .study_center()
-        .watch_history(page_num, page_size)
+        .service
+        .study_watch_history(page_num, page_size)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -93,12 +66,7 @@ pub async fn study_get_diagnostics(
     state: State<'_, AppState>,
     business_type: BusinessType,
 ) -> Result<StudyPlanSummary, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .study_plan(business_type)
-        .await
-        .map_err(Into::into)
+    state.service.study_get_diagnostics(business_type).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -107,11 +75,9 @@ pub async fn study_diagnostic_questions(
     business_type: BusinessType,
 ) -> Result<Vec<DiagnosticQuestion>, ApiErrorDto> {
     state
-        .client
-        .study_center()
-        .diagnostic_questions(business_type)
+        .service
+        .study_diagnostic_questions(business_type)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -121,11 +87,9 @@ pub async fn study_submit_diagnostics(
     answers: Vec<DiagnosticAnswerInput>,
 ) -> Result<StudyPlanSummary, ApiErrorDto> {
     state
-        .client
-        .study_center()
-        .submit_diagnostics(business_type, &answers)
+        .service
+        .study_submit_diagnostics(business_type, &answers)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -137,11 +101,9 @@ pub async fn study_qa_list(
     page_size: u32,
 ) -> Result<PageResult<QaItem>, ApiErrorDto> {
     state
-        .client
-        .study_center()
-        .qa_list(tab, subject_id.as_deref(), page_num, page_size)
+        .service
+        .study_qa_list(tab, subject_id.as_deref(), page_num, page_size)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -151,35 +113,22 @@ pub async fn study_qa_collect_list(
     page_num: u32,
     page_size: u32,
 ) -> Result<PageResult<QaItem>, ApiErrorDto> {
-    let _ = business_type;
     state
-        .client
-        .study_center()
-        .qa_list(QaTab::Collected, None, page_num, page_size)
+        .service
+        .study_qa_collect_list(business_type, page_num, page_size)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn study_qa_unread(state: State<'_, AppState>) -> Result<QaUnreadStatus, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .qa_unread_status()
-        .await
-        .map_err(Into::into)
+    state.service.study_qa_unread().await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn study_qa_subjects(
     state: State<'_, AppState>,
 ) -> Result<Vec<QaSubjectFilter>, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .qa_subjects()
-        .await
-        .map_err(Into::into)
+    state.service.study_qa_subjects().await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -187,12 +136,7 @@ pub async fn study_qa_ask(
     state: State<'_, AppState>,
     request: QaAskRequest,
 ) -> Result<QaItem, ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .qa_ask(&request)
-        .await
-        .map_err(Into::into)
+    state.service.study_qa_ask(&request).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -203,19 +147,12 @@ pub async fn study_notices_list(
     page_size: u32,
 ) -> Result<PageResult<NoticeItem>, ApiErrorDto> {
     state
-        .client
-        .study_center()
-        .notices(group_id.as_deref(), page_num, page_size)
+        .service
+        .study_notices_list(group_id.as_deref(), page_num, page_size)
         .await
-        .map_err(Into::into)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn study_notices_mark_all_read(state: State<'_, AppState>) -> Result<(), ApiErrorDto> {
-    state
-        .client
-        .study_center()
-        .mark_all_notices_read()
-        .await
-        .map_err(Into::into)
+    state.service.study_notices_mark_all_read().await
 }

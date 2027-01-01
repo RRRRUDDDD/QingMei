@@ -1,10 +1,13 @@
-//! Framework-agnostic `QingMeiService` exposing all 86 business methods and a unified JSON-RPC
+//! Framework-agnostic `QingMeiService` exposing all 125 business methods and a unified JSON-RPC
 //! dispatcher (`dispatch_json`) plus periodic background offline draft synchronization.
+
+#![allow(clippy::result_large_err)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use qingmei_core::api::courses::ware_cache_file_path;
 use qingmei_core::{QingMeiError, QingMeiResult};
 use qingmei_shared::{
     AfterClassExerciseItem, AiSubjectiveScoreRequest, AiSubjectiveScoreResult, AiVideoSummary,
@@ -40,7 +43,6 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::secure_store::atomic_write_restricted;
 use crate::state::AppState;
 
 const SYNC_INITIAL_DELAY_SECS: u64 = 5;
@@ -133,7 +135,7 @@ pub const SUPPORTED_METHODS: [&str; 125] = [
     "course_daily_questions",
     "course_daily_question_detail",
     "course_daily_question_submit",
-    // 7. Study Center (18)
+    // 7. Study Center (26)
     "study_today_tasks",
     "study_task_calendar",
     "study_schedule_week",
@@ -219,21 +221,31 @@ impl QingMeiService {
 
             let mut last_emitted: Option<SyncQueueSummary> = None;
             let mut interval = tokio::time::interval(Duration::from_secs(SYNC_POLL_INTERVAL_SECS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
                 interval.tick().await;
 
-                let auto_sync_enabled = service
-                    .state
-                    .db
-                    .get_preferences()
-                    .map(|p| p.auto_sync_enabled)
-                    .unwrap_or(true);
+                let state_for_read = Arc::clone(&service.state);
+                let read_res = tokio::task::spawn_blocking(move || {
+                    let auto_sync_enabled = state_for_read
+                        .db
+                        .get_preferences()
+                        .map(|p| p.auto_sync_enabled)
+                        .unwrap_or(true);
+                    let summary = state_for_read.sync_engine.summary();
+                    (auto_sync_enabled, summary)
+                })
+                .await;
 
-                let current_summary = match service.state.sync_engine.summary() {
-                    Ok(s) => s,
-                    Err(err) => {
+                let (auto_sync_enabled, current_summary) = match read_res {
+                    Ok((auto_sync_enabled, Ok(summary))) => (auto_sync_enabled, summary),
+                    Ok((_, Err(err))) => {
                         tracing::warn!(error = %err, "failed to read offline sync summary");
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "background sync summary task join error");
                         continue;
                     }
                 };
@@ -245,16 +257,29 @@ impl QingMeiService {
                         Ok(summary) => summary,
                         Err(err) => {
                             tracing::debug!(error = %err, "background sync flush deferred");
-                            service
-                                .state
-                                .sync_engine
-                                .summary()
-                                .unwrap_or(current_summary)
+                            let state_for_fallback = Arc::clone(&service.state);
+                            tokio::task::spawn_blocking(move || {
+                                state_for_fallback.sync_engine.summary()
+                            })
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or(current_summary)
                         }
                     }
                 } else {
                     current_summary
                 };
+
+                if last_emitted.is_none()
+                    && updated_summary.pending_count == 0
+                    && updated_summary.failed_count == 0
+                    && !updated_summary.is_syncing
+                {
+                    // Do not push a noisy initial `{0, 0}` event when idle on startup.
+                    last_emitted = Some(updated_summary);
+                    continue;
+                }
 
                 if last_emitted.as_ref() != Some(&updated_summary) {
                     service.state.push_sync_event(updated_summary.clone());
@@ -269,20 +294,25 @@ impl QingMeiService {
     // =========================================================================
 
     pub async fn auth_status(&self) -> Result<AuthSessionInfo, ApiErrorDto> {
-        let maybe_creds = self
-            .state
-            .client
-            .session_store()
-            .load()
-            .map_err(ApiErrorDto::from)?;
-
-        let Some(creds) = maybe_creds.filter(|c| !c.mtoken.is_empty()) else {
-            let default_biz = self
-                .state
+        let state = Arc::clone(&self.state);
+        let (maybe_creds, default_biz) = tokio::task::spawn_blocking(move || {
+            let creds = state.client.session_store().load()?;
+            let default_biz = state
                 .db
                 .get_preferences()
                 .map(|p| p.default_business_type)
                 .unwrap_or_default();
+            QingMeiResult::Ok((creds, default_biz))
+        })
+        .await
+        .map_err(|e| ApiErrorDto {
+            code: "INTERNAL_ERROR".into(),
+            message: format!("failed to load local session: {e}"),
+            ..ApiErrorDto::default()
+        })?
+        .map_err(ApiErrorDto::from)?;
+
+        let Some(creds) = maybe_creds.filter(|c| !c.mtoken.is_empty()) else {
             return Ok(AuthSessionInfo {
                 is_authenticated: false,
                 business_type: default_biz,
@@ -381,19 +411,23 @@ impl QingMeiService {
         &self,
         business_type: BusinessType,
     ) -> Result<(), ApiErrorDto> {
-        if let Ok(mut prefs) = self.state.db.get_preferences() {
-            prefs.default_business_type = business_type;
-            let _ = self.state.db.save_preferences(&prefs);
-        }
-
-        let has_session = self
-            .state
-            .client
-            .session_store()
-            .load()
-            .ok()
-            .flatten()
-            .is_some_and(|c| !c.mtoken.is_empty());
+        self.state.client.set_cached_business_type(business_type);
+        let state = Arc::clone(&self.state);
+        let has_session = tokio::task::spawn_blocking(move || {
+            if let Ok(mut prefs) = state.db.get_preferences() {
+                prefs.default_business_type = business_type;
+                let _ = state.db.save_preferences(&prefs);
+            }
+            state
+                .client
+                .session_store()
+                .load()
+                .ok()
+                .flatten()
+                .is_some_and(|c| !c.mtoken.is_empty())
+        })
+        .await
+        .unwrap_or(false);
 
         if has_session {
             self.state
@@ -420,7 +454,7 @@ impl QingMeiService {
     }
 
     // =========================================================================
-    // 2. Question Bank (9)
+    // 2. Question Bank (13)
     // =========================================================================
 
     pub async fn qb_lobby(
@@ -639,7 +673,7 @@ impl QingMeiService {
     }
 
     // =========================================================================
-    // 3. Exercise & Offline Sync (8)
+    // 3. Exercise & Offline Sync (9)
     // =========================================================================
 
     pub async fn exercise_get_paper(
@@ -648,18 +682,19 @@ impl QingMeiService {
         paper_or_catalog_id: &str,
         settings: &PracticeSettings,
     ) -> Result<ExercisePaper, ApiErrorDto> {
-        // If this ID matches a freshly generated smart volume paper cached locally, serve it directly.
-        if settings.code == Some(9) || settings.code == Some(10) {
-            let smart_key = format!("{}:{}:smart", business_type.id(), paper_or_catalog_id);
-            if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &smart_key) {
-                if let Ok(paper) = serde_json::from_str::<ExercisePaper>(&cached) {
-                    if !paper.questions.is_empty() {
-                        return Ok(paper);
-                    }
-                }
-            }
-        }
+        self.exercise_get_paper_with_options(business_type, paper_or_catalog_id, settings, false)
+            .await
+    }
 
+    pub async fn exercise_get_paper_with_options(
+        &self,
+        business_type: BusinessType,
+        paper_or_catalog_id: &str,
+        settings: &PracticeSettings,
+        prefer_cache: bool,
+    ) -> Result<ExercisePaper, ApiErrorDto> {
+        let is_smart = settings.code == Some(9) || settings.code == Some(10);
+        let smart_key = format!("{}:{}:smart", business_type.id(), paper_or_catalog_id);
         let cache_key = format!(
             "{}:{}:{}:{}:{}",
             business_type.id(),
@@ -668,6 +703,27 @@ impl QingMeiService {
             settings.code.unwrap_or(0),
             i32::from(settings.single_question_mode)
         );
+
+        // Only serve locally cached papers before calling the server when explicitly requested.
+        if prefer_cache {
+            if is_smart {
+                if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &smart_key) {
+                    if let Ok(paper) = serde_json::from_str::<ExercisePaper>(&cached) {
+                        if !paper.questions.is_empty() {
+                            return Ok(paper);
+                        }
+                    }
+                }
+            }
+            if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &cache_key) {
+                if let Ok(paper) = serde_json::from_str::<ExercisePaper>(&cached) {
+                    if !paper.questions.is_empty() {
+                        return Ok(paper);
+                    }
+                }
+            }
+        }
+
         match self
             .state
             .client
@@ -681,6 +737,12 @@ impl QingMeiService {
                         .state
                         .db
                         .put_cached_json("question", &cache_key, &json);
+                    if is_smart {
+                        let _ = self
+                            .state
+                            .db
+                            .put_cached_json("question", &smart_key, &json);
+                    }
                 }
                 Ok(paper)
             }
@@ -688,6 +750,15 @@ impl QingMeiService {
                 if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &cache_key) {
                     if let Ok(paper) = serde_json::from_str::<ExercisePaper>(&cached) {
                         return Ok(paper);
+                    }
+                }
+                if is_smart {
+                    if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &smart_key) {
+                        if let Ok(paper) = serde_json::from_str::<ExercisePaper>(&cached) {
+                            if !paper.questions.is_empty() {
+                                return Ok(paper);
+                            }
+                        }
                     }
                 }
                 Err(QingMeiError::Network(net_err).into())
@@ -739,12 +810,28 @@ impl QingMeiService {
         }
 
         match maybe_report {
-            Some(report) => Ok(report),
+            Some(report) => {
+                self.invalidate_smart_volume_cache(&request.paper_id, request.record_id.as_deref());
+                Ok(report)
+            }
             None => Err(ApiErrorDto {
                 code: "OFFLINE_QUEUED".into(),
                 message: "当前离线，已暂存本地，联网后自动交卷".into(),
                 ..ApiErrorDto::default()
             }),
+        }
+    }
+
+    fn invalidate_smart_volume_cache(&self, paper_id: &str, record_id: Option<&str>) {
+        for biz in [BusinessType::Fakao, BusinessType::Fashuo] {
+            if !paper_id.is_empty() {
+                let key = format!("{}:{}:smart", biz.id(), paper_id);
+                let _ = self.state.db.delete_cached_json("question", &key);
+            }
+            if let Some(rid) = record_id.filter(|s| !s.is_empty()) {
+                let key = format!("{}:{}:smart", biz.id(), rid);
+                let _ = self.state.db.delete_cached_json("question", &key);
+            }
         }
     }
 
@@ -789,7 +876,7 @@ impl QingMeiService {
     }
 
     // =========================================================================
-    // 4. Personal Bank & Export (9)
+    // 4. Personal Bank & Export (11)
     // =========================================================================
 
     pub async fn pb_stats(
@@ -916,16 +1003,7 @@ impl QingMeiService {
         question_type_id: Option<&str>,
         is_subjective: bool,
     ) -> Result<(), ApiErrorDto> {
-        let biz = business_type.unwrap_or_else(|| {
-            self.state
-                .client
-                .session_store()
-                .load()
-                .ok()
-                .flatten()
-                .map(|c| c.business_type)
-                .unwrap_or(BusinessType::Fakao)
-        });
+        let biz = business_type.unwrap_or_else(|| self.state.client.current_business_type());
         self.state
             .client
             .personal_bank()
@@ -1012,15 +1090,16 @@ impl QingMeiService {
     }
 
     // =========================================================================
-    // 5. Electronic Laws & Recite Cards (6)
+    // 5. Electronic Laws, Recite Cards & Suji (15)
     // =========================================================================
 
     pub async fn law_check_version(&self) -> Result<LawVersionInfo, ApiErrorDto> {
-        let (local_ver, local_laws, local_articles) = self
-            .state
-            .db
-            .statute_summary()
-            .unwrap_or((None, 0, 0));
+        let db = self.state.db.clone();
+        let (local_ver, local_laws, local_articles) = tokio::task::spawn_blocking(move || {
+            db.statute_summary().unwrap_or((None, 0, 0))
+        })
+        .await
+        .unwrap_or((None, 0, 0));
 
         match self.state.client.laws_recite().law_version().await {
             Ok(mut remote) => {
@@ -1069,47 +1148,73 @@ impl QingMeiService {
             .await
             .map_err(ApiErrorDto::from)?;
 
-        let inserted = self
-            .state
-            .db
-            .replace_statutes(&version_info.version, &articles)
-            .map_err(ApiErrorDto::from)?;
-        let _ = self.state.db.cache_law_tree(&tree);
-
-        let (_, distinct_laws, _) = self
-            .state
-            .db
-            .statute_summary()
-            .unwrap_or((None, tree.len() as u32, inserted as u32));
+        let db = self.state.db.clone();
+        let version = version_info.version.clone();
+        let tree_len = tree.len() as u32;
+        let (inserted, distinct_laws) = tokio::task::spawn_blocking(move || {
+            let inserted = db.replace_statutes(&version, &articles)?;
+            let _ = db.cache_law_tree(&tree);
+            let (_, distinct_laws, _) = db
+                .statute_summary()
+                .unwrap_or((None, tree_len, inserted as u32));
+            QingMeiResult::Ok((inserted, distinct_laws))
+        })
+        .await
+        .map_err(|e| ApiErrorDto {
+            code: "INTERNAL_ERROR".into(),
+            message: format!("statute sync persistence failed: {e}"),
+            ..ApiErrorDto::default()
+        })?
+        .map_err(ApiErrorDto::from)?;
 
         Ok(LawVersionInfo {
             version: version_info.version,
             updated_at: version_info
                 .updated_at
                 .or_else(|| Some(chrono::Utc::now().to_rfc3339())),
-            total_laws: distinct_laws.max(tree.len() as u32),
+            total_laws: distinct_laws.max(tree_len),
             total_articles: inserted as u32,
         })
     }
 
     pub async fn law_get_tree(&self) -> Result<Vec<LawTreeNode>, ApiErrorDto> {
-        if let Ok(Some(cached)) = self.state.db.get_cached_law_tree() {
-            if !cached.is_empty() {
-                return Ok(cached);
+        let db = self.state.db.clone();
+        let cached = tokio::task::spawn_blocking(move || db.get_cached_law_tree())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        if let Some(tree) = cached {
+            if !tree.is_empty() {
+                return Ok(tree);
             }
         }
         match self.state.client.laws_recite().fetch_law_tree().await {
             Ok(tree) if !tree.is_empty() => {
-                let _ = self.state.db.cache_law_tree(&tree);
+                let db_cache = self.state.db.clone();
+                let tree_clone = tree.clone();
+                let _ = tokio::task::spawn_blocking(move || db_cache.cache_law_tree(&tree_clone))
+                    .await;
                 Ok(tree)
             }
-            Ok(_) => self
-                .state
-                .db
-                .build_fallback_law_tree()
-                .map_err(Into::into),
+            Ok(_) => {
+                let db_fb = self.state.db.clone();
+                tokio::task::spawn_blocking(move || db_fb.build_fallback_law_tree())
+                    .await
+                    .map_err(|e| ApiErrorDto {
+                        code: "INTERNAL_ERROR".into(),
+                        message: format!("law tree fallback failed: {e}"),
+                        ..ApiErrorDto::default()
+                    })?
+                    .map_err(Into::into)
+            }
             Err(err) => {
-                let fallback = self.state.db.build_fallback_law_tree().unwrap_or_default();
+                let db_fb = self.state.db.clone();
+                let fallback = tokio::task::spawn_blocking(move || {
+                    db_fb.build_fallback_law_tree().unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
                 if !fallback.is_empty() {
                     Ok(fallback)
                 } else {
@@ -1128,11 +1233,25 @@ impl QingMeiService {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<LawArticle>, ApiErrorDto> {
-        let local = self
-            .state
-            .db
-            .list_statutes_by_law(law_id, chapter_title, offset, limit)
-            .map_err(ApiErrorDto::from)?;
+        let effective_limit = if limit == 0 { 100 } else { limit };
+        let db = self.state.db.clone();
+        let law_id_owned = law_id.to_owned();
+        let chapter_owned = chapter_title.map(str::to_owned);
+        let local = tokio::task::spawn_blocking(move || {
+            db.list_statutes_by_law(
+                &law_id_owned,
+                chapter_owned.as_deref(),
+                offset,
+                effective_limit,
+            )
+        })
+        .await
+        .map_err(|e| ApiErrorDto {
+            code: "INTERNAL_ERROR".into(),
+            message: format!("failed to query local statutes: {e}"),
+            ..ApiErrorDto::default()
+        })?
+        .map_err(ApiErrorDto::from)?;
         if !local.is_empty() || offset > 0 {
             return Ok(local);
         }
@@ -1158,7 +1277,7 @@ impl QingMeiService {
                 live = filtered;
             }
         }
-        let max_len = if limit == 0 { 100 } else { limit as usize };
+        let max_len = effective_limit as usize;
         if live.len() > max_len {
             live.truncate(max_len);
         }
@@ -1167,6 +1286,21 @@ impl QingMeiService {
 
     pub fn law_search_offline(&self, query: &LawSearchQuery) -> Result<Vec<LawSearchHit>, ApiErrorDto> {
         self.state.db.search_statutes(query).map_err(Into::into)
+    }
+
+    pub async fn law_search_offline_async(
+        &self,
+        query: LawSearchQuery,
+    ) -> Result<Vec<LawSearchHit>, ApiErrorDto> {
+        let db = self.state.db.clone();
+        tokio::task::spawn_blocking(move || db.search_statutes(&query))
+            .await
+            .map_err(|e| ApiErrorDto {
+                code: "INTERNAL_ERROR".into(),
+                message: format!("offline statute search failed: {e}"),
+                ..ApiErrorDto::default()
+            })?
+            .map_err(Into::into)
     }
 
     pub async fn law_recite_stats(&self) -> Result<ReciteGraspStats, ApiErrorDto> {
@@ -1303,7 +1437,7 @@ impl QingMeiService {
     }
 
     // =========================================================================
-    // 6. Courses & Playback (19)
+    // 6. Courses & Playback (22)
     // =========================================================================
 
     pub async fn course_my_types(
@@ -1454,8 +1588,13 @@ impl QingMeiService {
             .await
             .map_err(ApiErrorDto::from)?;
 
+        let wares_dir = self.state.wares_dir();
         for ware in &mut wares {
-            let local_path = ware_cache_path(&self.state, ware);
+            if let Ok(Some(db_path)) = self.state.db.get_cached_ware_path(&ware.id) {
+                ware.local_cached_path = Some(db_path);
+                continue;
+            }
+            let local_path = ware_cache_file_path(&wares_dir, ware);
             if local_path.exists() {
                 ware.local_cached_path = Some(local_path.to_string_lossy().into_owned());
             }
@@ -1466,73 +1605,14 @@ impl QingMeiService {
 
     pub async fn course_cache_ware_pdf(
         &self,
-        mut ware: LessonWareItem,
+        ware: LessonWareItem,
     ) -> Result<LessonWareItem, ApiErrorDto> {
-        let resolved_url = self
-            .state
+        self.state
             .client
             .courses()
-            .resolve_ware_download_url(&ware)
+            .cache_ware_pdf(&self.state.db, &self.state.wares_dir(), &ware)
             .await
-            .map_err(ApiErrorDto::from)?;
-        let url = resolved_url.trim();
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Err(
-                QingMeiError::InvalidInput("讲义链接无效或缺少协议前缀".into()).into(),
-            );
-        }
-        ware.file_url = url.to_owned();
-
-        let dest = ware_cache_path(&self.state, &ware);
-        if !dest.exists() {
-            let resp = self
-                .state
-                .http_download
-                .get(url)
-                .timeout(Duration::from_secs(60))
-                .send()
-                .await
-                .map_err(QingMeiError::from)?;
-            if !resp.status().is_success() {
-                return Err(QingMeiError::Api {
-                    status: i32::from(resp.status().as_u16()),
-                    code: Some(resp.status().as_u16().to_string()),
-                    message: format!("讲义下载失败（HTTP {}）", resp.status().as_u16()),
-                    trace_id: None,
-                }
-                .into());
-            }
-            let bytes = resp.bytes().await.map_err(QingMeiError::from)?;
-            atomic_write_restricted(&dest, &bytes).map_err(ApiErrorDto::from)?;
-            ware.file_size_bytes = Some(bytes.len() as u64);
-        } else if let Ok(meta) = std::fs::metadata(&dest) {
-            ware.file_size_bytes = Some(meta.len());
-        }
-
-        let local_str = dest.to_string_lossy().into_owned();
-        ware.local_cached_path = Some(local_str.clone());
-
-        if let Ok(conn) = rusqlite::Connection::open(&self.state.db_path) {
-            let _ = conn.busy_timeout(Duration::from_secs(5));
-            let now = chrono::Utc::now().timestamp_millis();
-            let _ = conn.execute(
-                r#"
-                INSERT OR REPLACE INTO cached_wares
-                    (ware_id, lesson_id, title, file_url, local_path, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                "#,
-                rusqlite::params![
-                    ware.id,
-                    ware.lesson_id,
-                    ware.title,
-                    ware.file_url,
-                    local_str,
-                    now
-                ],
-            );
-        }
-
-        Ok(ware)
+            .map_err(Into::into)
     }
 
     pub async fn course_ai_summary(&self, file_id: &str) -> Result<AiVideoSummary, ApiErrorDto> {
@@ -1687,7 +1767,7 @@ impl QingMeiService {
     }
 
     // =========================================================================
-    // 7. Study Center (16)
+    // 7. Study Center (26)
     // =========================================================================
 
     pub async fn study_today_tasks(
@@ -2026,7 +2106,7 @@ impl QingMeiService {
     }
 
     // =========================================================================
-    // 8. Learning Effect Quiz, Experience Posts & News (12)
+    // 8. Learning Effect Quiz, Experience Posts & News (16)
     // =========================================================================
 
     pub async fn quiz_types(
@@ -2291,12 +2371,36 @@ impl QingMeiService {
         compute_cache_stats(&self.state).map_err(Into::into)
     }
 
+    pub async fn cache_get_stats_async(&self) -> Result<CacheStats, ApiErrorDto> {
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || compute_cache_stats(&state))
+            .await
+            .map_err(|e| ApiErrorDto {
+                code: "INTERNAL_ERROR".into(),
+                message: format!("failed to compute cache stats: {e}"),
+                ..ApiErrorDto::default()
+            })?
+            .map_err(Into::into)
+    }
+
     pub fn cache_clear(&self) -> Result<CacheStats, ApiErrorDto> {
         clear_local_cache(&self.state).map_err(Into::into)
     }
 
+    pub async fn cache_clear_async(&self) -> Result<CacheStats, ApiErrorDto> {
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || clear_local_cache(&state))
+            .await
+            .map_err(|e| ApiErrorDto {
+                code: "INTERNAL_ERROR".into(),
+                message: format!("failed to clear local cache: {e}"),
+                ..ApiErrorDto::default()
+            })?
+            .map_err(Into::into)
+    }
+
     // =========================================================================
-    // Unified JSON-RPC Dispatcher (all 86 methods)
+    // Unified JSON-RPC Dispatcher (all 125 methods)
     // =========================================================================
 
     pub async fn dispatch_json(&self, method: &str, params_json: &str) -> Result<Value, ApiErrorDto> {
@@ -2378,7 +2482,7 @@ impl QingMeiService {
                 ok_json!(self.session_navbar_express(p.business_type).await?)
             }
 
-            // 2. Question Bank (9)
+            // 2. Question Bank (13)
             "qb_lobby" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -2487,7 +2591,7 @@ impl QingMeiService {
                     after_class_exercises_ids: Vec<String>,
                 }
                 let p: P = parse_params(method, params)?;
-                if let Some(ref cut) = p.clean_up_type.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(cut) = p.clean_up_type.as_deref().filter(|s| !s.is_empty()) {
                     self.state
                         .client
                         .question_bank()
@@ -2516,29 +2620,14 @@ impl QingMeiService {
                 ok_json!(self.qb_report_overview(p.business_type, p.period).await?)
             }
             "qb_report_chapters" => {
-                #[derive(Deserialize)]
-                struct P {
-                    business_type: BusinessType,
-                    question_type_id: String,
-                    parent_id: String,
-                }
-                let p: P = parse_params(method, params)?;
+                let p: QbReportChaptersParams = parse_params(method, params)?;
                 ok_json!(
                     self.qb_report_chapters(p.business_type, &p.question_type_id, &p.parent_id)
                         .await?
                 )
             }
             "qb_report_chapter_detail" => {
-                #[derive(Deserialize)]
-                struct P {
-                    business_type: BusinessType,
-                    catalog_id: String,
-                    #[serde(default)]
-                    question_type_id: Option<String>,
-                    #[serde(default)]
-                    period: DataReportPeriod,
-                }
-                let p: P = parse_params(method, params)?;
+                let p: QbReportChapterDetailParams = parse_params(method, params)?;
                 ok_json!(
                     self.qb_report_chapter_detail(
                         p.business_type,
@@ -2558,11 +2647,18 @@ impl QingMeiService {
                     paper_or_catalog_id: String,
                     #[serde(default)]
                     settings: PracticeSettings,
+                    #[serde(default)]
+                    prefer_cache: bool,
                 }
                 let p: P = parse_params(method, params)?;
                 ok_json!(
-                    self.exercise_get_paper(p.business_type, &p.paper_or_catalog_id, &p.settings)
-                        .await?
+                    self.exercise_get_paper_with_options(
+                        p.business_type,
+                        &p.paper_or_catalog_id,
+                        &p.settings,
+                        p.prefer_cache,
+                    )
+                    .await?
                 )
             }
             "exercise_get_question_list" => {
@@ -2747,16 +2843,9 @@ impl QingMeiService {
                 }
                 let p: P = parse_params(method, params)?;
                 if p.business_type.is_some() || p.question_type_id.is_some() || p.kind_id.is_some() {
-                    let biz = p.business_type.unwrap_or_else(|| {
-                        self.state
-                            .client
-                            .session_store()
-                            .load()
-                            .ok()
-                            .flatten()
-                            .map(|c| c.business_type)
-                            .unwrap_or(BusinessType::Fakao)
-                    });
+                    let biz = p
+                        .business_type
+                        .unwrap_or_else(|| self.state.client.current_business_type());
                     self.state
                         .client
                         .personal_bank()
@@ -2796,16 +2885,9 @@ impl QingMeiService {
                     || p.kind_id.is_some()
                     || p.answer_id.is_some()
                 {
-                    let biz = p.business_type.unwrap_or_else(|| {
-                        self.state
-                            .client
-                            .session_store()
-                            .load()
-                            .ok()
-                            .flatten()
-                            .map(|c| c.business_type)
-                            .unwrap_or(BusinessType::Fakao)
-                    });
+                    let biz = p
+                        .business_type
+                        .unwrap_or_else(|| self.state.client.current_business_type());
                     let saved = self
                         .state
                         .client
@@ -2868,7 +2950,7 @@ impl QingMeiService {
                 ok_json!(self.pb_export_notes_or_wrong(&p.request).await?)
             }
 
-            // 5. Electronic Laws & Recite Cards (9)
+            // 5. Electronic Laws, Recite Cards & Suji (15)
             "law_check_version" => ok_json!(self.law_check_version().await?),
             "law_sync_statutes" => ok_json!(self.law_sync_statutes().await?),
             "law_get_tree" => ok_json!(self.law_get_tree().await?),
@@ -2909,20 +2991,16 @@ impl QingMeiService {
                     query: LawSearchQuery,
                 }
                 let p: P = parse_params(method, params)?;
-                ok_json!(self.law_search_offline(&p.query)?)
+                ok_json!(self.law_search_offline_async(p.query).await?)
             }
             "law_recite_stats" => ok_json!(self.law_recite_stats().await?),
             "law_recite_subjects" => {
-                #[derive(Deserialize, Default)]
+                #[derive(Deserialize)]
                 struct P {
                     #[serde(default)]
                     business_type: Option<BusinessType>,
                 }
-                let p: P = if params.is_null() {
-                    P::default()
-                } else {
-                    parse_params(method, params)?
-                };
+                let p: P = parse_params(method, params)?;
                 if let Some(biz) = p.business_type {
                     ok_json!(
                         self.state
@@ -3055,7 +3133,7 @@ impl QingMeiService {
                 )
             }
 
-            // 6. Courses & Playback (19)
+            // 6. Courses & Playback (22)
             "course_my_types" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -3181,14 +3259,7 @@ impl QingMeiService {
                 Ok(Value::Null)
             }
             "course_live_entry" => {
-                #[derive(Deserialize)]
-                struct P {
-                    serial: String,
-                    product_id: String,
-                    #[serde(default)]
-                    sku_id: Option<String>,
-                }
-                let p: P = parse_params(method, params)?;
+                let p: CourseLiveEntryParams = parse_params(method, params)?;
                 ok_json!(
                     self.course_live_entry(&p.serial, &p.product_id, p.sku_id.as_deref())
                         .await?
@@ -3283,16 +3354,7 @@ impl QingMeiService {
                 Ok(Value::Null)
             }
             "course_list_notes" => {
-                #[derive(Deserialize)]
-                struct P {
-                    #[serde(default)]
-                    course_id: Option<String>,
-                    #[serde(default)]
-                    spec_id: Option<String>,
-                    page_num: u32,
-                    page_size: u32,
-                }
-                let p: P = parse_params(method, params)?;
+                let p: CourseListNotesParams = parse_params(method, params)?;
                 ok_json!(
                     self.course_list_notes_with_spec(
                         p.course_id.as_deref(),
@@ -3369,7 +3431,7 @@ impl QingMeiService {
                 Ok(Value::Null)
             }
 
-            // 7. Study Center (18)
+            // 7. Study Center (26)
             "study_today_tasks" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -3391,20 +3453,7 @@ impl QingMeiService {
                 )
             }
             "study_task_calendar" => {
-                #[derive(Deserialize)]
-                struct P {
-                    year_month: String,
-                    #[serde(default)]
-                    product_id: Option<String>,
-                    #[serde(default)]
-                    sku_id: Option<String>,
-                    #[serde(default = "default_calendar_type")]
-                    calendar_type: i32,
-                }
-                fn default_calendar_type() -> i32 {
-                    2
-                }
-                let p: P = parse_params(method, params)?;
+                let p: StudyTaskCalendarParams = parse_params(method, params)?;
                 ok_json!(
                     self.study_task_calendar_for_course(
                         p.product_id.as_deref(),
@@ -3477,25 +3526,15 @@ impl QingMeiService {
                 )
             }
             "study_qa_list" => {
-                #[derive(Deserialize)]
-                struct P {
-                    #[serde(default)]
-                    tab: QaTab,
-                    #[serde(default)]
-                    subject_id: Option<String>,
-                    #[serde(default)]
-                    business_type: Option<BusinessType>,
-                    #[serde(default)]
-                    product_id: Option<String>,
-                    #[serde(default)]
-                    sku_id: Option<String>,
-                    #[serde(default)]
-                    keyword: Option<String>,
-                    page_num: u32,
-                    page_size: u32,
-                }
-                let p: P = parse_params(method, params)?;
-                if let Some(biz) = p.business_type {
+                let p: StudyQaListParams = parse_params(method, params)?;
+                if p.business_type.is_some()
+                    || p.product_id.is_some()
+                    || p.sku_id.is_some()
+                    || p.keyword.is_some()
+                {
+                    let biz = p
+                        .business_type
+                        .unwrap_or_else(|| self.state.client.current_business_type());
                     ok_json!(
                         self.state
                             .client
@@ -3697,7 +3736,7 @@ impl QingMeiService {
                 Ok(Value::Null)
             }
 
-            // 8. Learning Effect Quiz, Experience Posts & News (12)
+            // 8. Learning Effect Quiz, Experience Posts & News (16)
             "quiz_types" => {
                 #[derive(Deserialize)]
                 struct P {
@@ -3961,8 +4000,8 @@ impl QingMeiService {
                 self.prefs_save(&p.prefs)?;
                 Ok(Value::Null)
             }
-            "cache_get_stats" => ok_json!(self.cache_get_stats()?),
-            "cache_clear" => ok_json!(self.cache_clear()?),
+            "cache_get_stats" => ok_json!(self.cache_get_stats_async().await?),
+            "cache_clear" => ok_json!(self.cache_clear_async().await?),
 
             unknown => Err(ApiErrorDto {
                 code: "UNKNOWN_METHOD".into(),
@@ -3973,60 +4012,89 @@ impl QingMeiService {
     }
 }
 
+#[derive(Deserialize)]
+struct QbReportChaptersParams {
+    business_type: BusinessType,
+    question_type_id: String,
+    #[serde(default)]
+    parent_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    period: Option<DataReportPeriod>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    search_type: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct QbReportChapterDetailParams {
+    business_type: BusinessType,
+    catalog_id: String,
+    #[serde(default)]
+    question_type_id: Option<String>,
+    #[serde(default)]
+    period: DataReportPeriod,
+}
+
+#[derive(Deserialize)]
+struct CourseLiveEntryParams {
+    #[serde(alias = "lesson_id")]
+    serial: String,
+    #[serde(default)]
+    product_id: String,
+    #[serde(default)]
+    sku_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CourseListNotesParams {
+    #[serde(default)]
+    course_id: Option<String>,
+    #[serde(default)]
+    spec_id: Option<String>,
+    page_num: u32,
+    page_size: u32,
+}
+
+fn default_calendar_type() -> i32 {
+    2
+}
+
+#[derive(Deserialize)]
+struct StudyTaskCalendarParams {
+    year_month: String,
+    #[serde(default)]
+    product_id: Option<String>,
+    #[serde(default)]
+    sku_id: Option<String>,
+    #[serde(default = "default_calendar_type")]
+    calendar_type: i32,
+}
+
+#[derive(Deserialize)]
+struct StudyQaListParams {
+    #[serde(default)]
+    tab: QaTab,
+    #[serde(default)]
+    subject_id: Option<String>,
+    #[serde(default)]
+    business_type: Option<BusinessType>,
+    #[serde(default)]
+    product_id: Option<String>,
+    #[serde(default)]
+    sku_id: Option<String>,
+    #[serde(default, alias = "word")]
+    keyword: Option<String>,
+    page_num: u32,
+    page_size: u32,
+}
+
 fn parse_params<T: DeserializeOwned>(method: &str, value: Value) -> Result<T, ApiErrorDto> {
     serde_json::from_value(value).map_err(|e| ApiErrorDto {
         code: "INVALID_PARAMS".into(),
         message: format!("invalid parameters for `{method}`: {e}"),
         ..ApiErrorDto::default()
     })
-}
-
-fn sanitize_filename_component(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches('_');
-    if trimmed.is_empty() {
-        "ware".to_owned()
-    } else {
-        trimmed.chars().take(96).collect()
-    }
-}
-
-fn infer_ware_extension(ware: &LessonWareItem) -> &'static str {
-    let candidate = ware
-        .file_type
-        .as_deref()
-        .unwrap_or_else(|| ware.file_url.split('?').next().unwrap_or(""));
-    let lower = candidate.to_ascii_lowercase();
-    if lower.ends_with("docx") {
-        "docx"
-    } else if lower.ends_with("doc") {
-        "doc"
-    } else if lower.ends_with("pptx") {
-        "pptx"
-    } else if lower.ends_with("ppt") {
-        "ppt"
-    } else if lower.ends_with("png") {
-        "png"
-    } else if lower.ends_with("jpg") || lower.ends_with("jpeg") {
-        "jpg"
-    } else {
-        "pdf"
-    }
-}
-
-fn ware_cache_path(state: &AppState, ware: &LessonWareItem) -> PathBuf {
-    let safe_id = sanitize_filename_component(&ware.id);
-    let ext = infer_ware_extension(ware);
-    state.wares_dir().join(format!("{safe_id}.{ext}"))
 }
 
 fn wares_disk_bytes(state: &AppState) -> u64 {
@@ -4051,7 +4119,15 @@ pub fn compute_cache_stats(state: &AppState) -> QingMeiResult<CacheStats> {
 pub fn clear_local_cache(state: &AppState) -> QingMeiResult<CacheStats> {
     let wares_dir = state.wares_dir();
     if wares_dir.exists() {
-        let _ = std::fs::remove_dir_all(&wares_dir);
+        match std::fs::remove_dir_all(&wares_dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(QingMeiError::Storage(format!(
+                    "无法清理讲义缓存目录（文件可能正被占用）：{err}"
+                )));
+            }
+        }
     }
 
     state.db.clear_cache()?;
@@ -4077,9 +4153,11 @@ mod tests {
         let legacy_path = dir.path().join("zhuma.db");
         {
             let old_db = QingMeiDatabase::open(&legacy_path).expect("create legacy db");
-            let mut prefs = ClientPreferences::default();
-            prefs.cbt_theme = CbtTheme::Theme3;
-            prefs.default_business_type = BusinessType::Fashuo;
+            let prefs = ClientPreferences {
+                cbt_theme: CbtTheme::Theme3,
+                default_business_type: BusinessType::Fashuo,
+                ..ClientPreferences::default()
+            };
             old_db.save_preferences(&prefs).expect("save legacy prefs");
         }
 
@@ -4176,5 +4254,237 @@ mod tests {
             .await
             .expect_err("unknown method should fail");
         assert_eq!(err.code, "UNKNOWN_METHOD");
+    }
+
+    #[test]
+    fn rpc_contract_parameter_deserialization_matches_docs_and_clients() {
+        // 1. qb_report_chapters: both Flutter (`parent_id`) and contract (`period`/`search_type`, omitted `parent_id`).
+        let p1: QbReportChaptersParams = parse_params(
+            "qb_report_chapters",
+            json!({
+                "business_type": "fakao",
+                "question_type_id": "101",
+                "parent_id": "202"
+            }),
+        )
+        .expect("flutter qb_report_chapters payload");
+        assert_eq!(p1.parent_id, "202");
+
+        let p2: QbReportChaptersParams = parse_params(
+            "qb_report_chapters",
+            json!({
+                "business_type": "fashuo",
+                "question_type_id": "101",
+                "period": "today",
+                "search_type": 1
+            }),
+        )
+        .expect("contract qb_report_chapters payload");
+        assert!(p2.parent_id.is_empty());
+        assert_eq!(p2.search_type, Some(1));
+
+        // 2. qb_report_chapter_detail: `question_type_id` is optional.
+        let p3: QbReportChapterDetailParams = parse_params(
+            "qb_report_chapter_detail",
+            json!({
+                "business_type": "fakao",
+                "catalog_id": "303"
+            }),
+        )
+        .expect("qb_report_chapter_detail optional question_type_id");
+        assert_eq!(p3.question_type_id, None);
+
+        // 3. course_live_entry: accepts both `serial` and alias `lesson_id`, optional `product_id`.
+        let p4: CourseLiveEntryParams = parse_params(
+            "course_live_entry",
+            json!({
+                "serial": "live-99",
+                "product_id": "prod-1",
+                "sku_id": "sku-2"
+            }),
+        )
+        .expect("flutter course_live_entry payload");
+        assert_eq!(p4.serial, "live-99");
+        assert_eq!(p4.product_id, "prod-1");
+
+        let p5: CourseLiveEntryParams = parse_params(
+            "course_live_entry",
+            json!({
+                "lesson_id": "lesson-88"
+            }),
+        )
+        .expect("contract course_live_entry alias payload");
+        assert_eq!(p5.serial, "lesson-88");
+        assert!(p5.product_id.is_empty());
+
+        // 4. study_qa_list: accepts both `keyword` and alias `word`.
+        let p6: StudyQaListParams = parse_params(
+            "study_qa_list",
+            json!({
+                "tab": "myQuestions",
+                "word": "刑法",
+                "page_num": 1,
+                "page_size": 20
+            }),
+        )
+        .expect("contract study_qa_list word alias");
+        assert_eq!(p6.keyword.as_deref(), Some("刑法"));
+        assert_eq!(p6.business_type, None);
+
+        let p7: StudyQaListParams = parse_params(
+            "study_qa_list",
+            json!({
+                "tab": "collected",
+                "keyword": "民法",
+                "product_id": "p-1",
+                "page_num": 1,
+                "page_size": 10
+            }),
+        )
+        .expect("flutter study_qa_list keyword");
+        assert_eq!(p7.keyword.as_deref(), Some("民法"));
+        assert_eq!(p7.product_id.as_deref(), Some("p-1"));
+
+        // 5. course_list_notes optional `spec_id` and study_task_calendar optional `calendar_type`.
+        let p8: CourseListNotesParams = parse_params(
+            "course_list_notes",
+            json!({ "course_id": "c-1", "spec_id": "s-1", "page_num": 1, "page_size": 10 }),
+        )
+        .expect("course_list_notes with spec_id");
+        assert_eq!(p8.spec_id.as_deref(), Some("s-1"));
+
+        let p9: StudyTaskCalendarParams = parse_params(
+            "study_task_calendar",
+            json!({ "year_month": "2026-05" }),
+        )
+        .expect("study_task_calendar default calendar_type");
+        assert_eq!(p9.calendar_type, 2);
+    }
+
+    #[tokio::test]
+    async fn law_get_articles_with_zero_limit_returns_local_statutes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = QingMeiService::initialize(dir.path().to_path_buf()).expect("init service");
+
+        let articles = vec![LawArticle {
+            id: "art-1".into(),
+            law_id: "law-1".into(),
+            law_title: "中华人民共和国民法典".into(),
+            chapter_title: Some("第一编 总则".into()),
+            article_no: "第一条".into(),
+            title: None,
+            content: "为了保护民事主体的合法权益".into(),
+            content_html: Some("<p>为了保护民事主体的合法权益</p>".into()),
+            sort_order: 1,
+        }];
+        service
+            .state()
+            .db
+            .replace_statutes("2026.1", &articles)
+            .expect("seed local statutes");
+
+        let loaded = service
+            .law_get_articles("law-1", None, true, None, 0, 0)
+            .await
+            .expect("law_get_articles with limit=0");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "art-1");
+    }
+
+    #[tokio::test]
+    async fn smart_volume_cache_requires_prefer_cache_and_clears_on_invalidation() {
+        use qingmei_shared::{QuestionItem, QuestionKind};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = QingMeiService::initialize(dir.path().to_path_buf()).expect("init service");
+
+        let cached_paper = ExercisePaper {
+            paper_id: "smart-1".into(),
+            record_id: Some("rec-1".into()),
+            title: "智能组卷测试".into(),
+            business_type: BusinessType::Fakao,
+            total_count: 1,
+            questions: vec![QuestionItem {
+                id: "q-1".into(),
+                question_no: Some("1".into()),
+                kind: QuestionKind::SingleChoice,
+                stem_html: "题干".into(),
+                correct_answer: Some("A".into()),
+                ..QuestionItem::default()
+            }],
+            ..ExercisePaper::default()
+        };
+
+        let smart_key = format!("{}:{}:smart", BusinessType::Fakao.id(), "smart-1");
+        service
+            .state()
+            .db
+            .put_cached_json(
+                "question",
+                &smart_key,
+                &serde_json::to_string(&cached_paper).unwrap(),
+            )
+            .expect("seed smart cache");
+
+        let settings = PracticeSettings {
+            code: Some(9),
+            ..PracticeSettings::default()
+        };
+
+        // Explicit `prefer_cache = true` serves the cached paper immediately without network.
+        let served = service
+            .exercise_get_paper_with_options(BusinessType::Fakao, "smart-1", &settings, true)
+            .await
+            .expect("prefer_cache=true should serve cached smart paper");
+        assert_eq!(served.paper_id, "smart-1");
+
+        // Clearing smart volume cache (triggered on submit success) removes both paper_id & record_id keys.
+        service.invalidate_smart_volume_cache("smart-1", Some("rec-1"));
+        assert_eq!(
+            service
+                .state()
+                .db
+                .get_cached_json("question", &smart_key)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn course_cache_ware_pdf_serves_offline_hit_via_core_without_network() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = QingMeiService::initialize(dir.path().to_path_buf()).expect("init service");
+
+        let ware = LessonWareItem {
+            id: "w-offline-1".into(),
+            lesson_id: "lesson-1".into(),
+            title: "民法讲义".into(),
+            file_url: "https://osscdn2.zhongheschool.com/demo/w-offline-1.pdf".into(),
+            file_type: Some("pdf".into()),
+            file_size_bytes: None,
+            local_cached_path: None,
+            product_id: None,
+            sku_id: None,
+        };
+
+        let expected_path = ware_cache_file_path(&service.state().wares_dir(), &ware);
+        std::fs::create_dir_all(expected_path.parent().unwrap()).expect("wares dir");
+        std::fs::write(&expected_path, b"%PDF-1.7 offline cached").expect("seed cached pdf");
+
+        let cached = service
+            .course_cache_ware_pdf(ware)
+            .await
+            .expect("offline ware hit should succeed without network");
+        assert_eq!(
+            cached.local_cached_path.as_deref(),
+            Some(expected_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(cached.file_size_bytes, Some(23));
+        assert!(service
+            .state()
+            .db
+            .get_cached_ware_path("w-offline-1")
+            .unwrap()
+            .is_some());
     }
 }

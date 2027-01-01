@@ -52,8 +52,8 @@
 | `qb_search_questions` | `{ request: QuestionSearchRequest }` | `PageResult<QuestionSearchItem>` |
 | `qb_clear_records` | `{ request: ClearRecordRequest, clean_up_type?: Option<String>, question_type_id?: Option<String>, after_class_exercises_ids?: Vec<String> }` | `()` |
 | `qb_report_overview` | `{ business_type: BusinessType, period?: DataReportPeriod }` | `DataReportOverview` |
-| `qb_report_chapters` | `{ business_type: BusinessType, question_type_id: String, period?: DataReportPeriod, search_type?: u8 }` | `Vec<DataReportChapterItem>` |
-| `qb_report_chapter_detail` | `{ business_type: BusinessType, catalog_id: String, question_type_id: String, period?: DataReportPeriod }` | `DataReportChapterDetail` |
+| `qb_report_chapters` | `{ business_type: BusinessType, question_type_id: String, parent_id?: String, period?: DataReportPeriod, search_type?: u8 }` | `Vec<DataReportChapterItem>` |
+| `qb_report_chapter_detail` | `{ business_type: BusinessType, catalog_id: String, question_type_id?: Option<String>, period?: DataReportPeriod }` | `DataReportChapterDetail` |
 
 > **Question Bank DTO Notes**: `CatalogNode`, `SelectedCaseCatalogItem`, and `PastExamPaperItem` carry optional `questionTypeId` so downstream `exercise_get_paper` calls preserve the exact question bank tree context.
 
@@ -61,7 +61,7 @@
 
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
-| `exercise_get_paper` | `{ business_type: BusinessType, paper_or_catalog_id: String, settings: PracticeSettings }` | `ExercisePaper` |
+| `exercise_get_paper` | `{ business_type: BusinessType, paper_or_catalog_id: String, settings: PracticeSettings, prefer_cache?: bool }` | `ExercisePaper` |
 | `exercise_get_question_list` | `{ answer_id: String, question_ids: Vec<String> }` | `Vec<QuestionItem>` |
 | `exercise_save_answer` | `{ request: SaveAnswerRequest }` | `SyncQueueSummary` |
 | `exercise_submit_paper` | `{ request: SubmitPracticeRequest }` | `PracticeReport` |
@@ -129,7 +129,7 @@
 | `course_sub_videos` | `{ package_id: String, lesson_id: String, sku_id?: Option<String> }` | `Vec<CourseLessonNode>` |
 | `course_lesson_play_info` | `{ lesson_id: String, product_id: Option<String>, sku_id: Option<String>, is_sub_video: bool }` | `LessonPlayInfo` |
 | `course_report_heartbeat` | `{ request: LessonHeartbeatRequest }` | `()` |
-| `course_live_entry` | `{ lesson_id: String, product_id?: Option<String>, sku_id?: Option<String> }` | `LiveEntryInfo` |
+| `course_live_entry` | `{ serial (alias: lesson_id): String, product_id?: String, sku_id?: Option<String> }` | `LiveEntryInfo` |
 | `course_lesson_wares` | `{ lesson_id: String, product_id?: Option<String>, sku_id?: Option<String> }` | `Vec<LessonWareItem>` |
 | `course_cache_ware_pdf` | `{ ware: LessonWareItem }` | `LessonWareItem` |
 | `course_ai_summary` | `{ file_id: String }` | `AiVideoSummary` |
@@ -137,7 +137,7 @@
 | `course_get_note` | `{ course_id: String, lesson_id: String, spec_id: Option<String> }` | `Option<CourseNoteItem>` |
 | `course_save_note` | `{ request: SaveCourseNoteRequest }` | `CourseNoteItem` |
 | `course_delete_note` | `{ note_id: String }` | `()` |
-| `course_list_notes` | `{ course_id: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<CourseNoteItem>` |
+| `course_list_notes` | `{ course_id: Option<String>, spec_id?: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<CourseNoteItem>` |
 | `course_play_rank` | `{ course_id: String, spec_id: Option<String>, period: RankPeriod }` | `CourseDurationRankBoard` |
 | `course_daily_questions` | `{ product_id: String, sku_id?: Option<String>, page_num?: u32, page_size?: u32 }` | `DailyQuestionPage` |
 | `course_daily_question_detail` | `{ question_id: String, product_id?: Option<String> }` | `DailyQuestionDetail` |
@@ -146,7 +146,7 @@
 > **Courses Notes**:
 > - Optional parameters marked with `?` default via `#[serde(default)]` (`None` / `false`) on `qingmei-service`. When `sku_id` is omitted, `qingmei-core` resolves it via `GET /api/emall/product/detail/static`.
 > - `CoursePackageDetail` includes `skuId`; `LessonWareItem` includes `productId` / `skuId`; `AfterClassExerciseItem` includes `questionTypeId` / `answerId`; `LessonPlayInfo` includes `videoMark` (`0` = main video, `1` = sub-video) with flexible numeric/string/bool deserialization.
-> - `course_cache_ware_pdf` resolves watermarked download URLs via `/api/office/app/emall/getWareWithWatermarkV2` (accepting `https://` and `http://` resolved URLs) before caching locally.
+> - `course_cache_ware_pdf` checks the local SQLite/disk cache offline-first, and on cache miss resolves watermarked download URLs via `/api/office/app/emall/getWareWithWatermarkV2` with strict `https://` + trusted CDN/OSS allowlist validation, bounded redirects, and a 100 MiB streaming size cap before caching atomically.
 > - `course_get_note` forwards `spec_id` and falls back to paginated note listing (`/api/mynote/my/note/list/page`) when `/api/mynote/one` returns empty.
 
 ## 7. Study Center
@@ -154,7 +154,7 @@
 | Command | Parameters (`snake_case` JSON keys) | Return (`Ok(T)`) |
 |---|---|---|
 | `study_today_tasks` | `{ date: Option<String>, product_id?: Option<String>, sku_id?: Option<String> }` | `Vec<TodayTaskItem>` |
-| `study_task_calendar` | `{ year_month: String, product_id?: Option<String>, sku_id?: Option<String> }` | `Vec<TaskCalendarDay>` |
+| `study_task_calendar` | `{ year_month: String, product_id?: Option<String>, sku_id?: Option<String>, calendar_type?: i32 }` | `Vec<TaskCalendarDay>` |
 | `study_schedule_week` | `{ anchor_date: String }` | `Vec<ScheduleDayCard>` |
 | `study_schedule_month` | `{ anchor_date: String }` | `Vec<ScheduleDayCard>` |
 | `study_schedule_cards` | `{ date: String }` | `ScheduleDayCard` |
@@ -162,7 +162,7 @@
 | `study_get_diagnostics` | `{ business_type: BusinessType }` | `StudyPlanSummary` |
 | `study_diagnostic_questions` | `{ business_type: BusinessType }` | `Vec<DiagnosticQuestion>` |
 | `study_submit_diagnostics` | `{ business_type: BusinessType, answers: Vec<DiagnosticAnswerInput> }` | `StudyPlanSummary` |
-| `study_qa_list` | `{ tab: QaTab, business_type?: Option<BusinessType>, product_id?: Option<String>, sku_id?: Option<String>, subject_id: Option<String>, word?: Option<String>, page_num: u32, page_size: u32 }` | `PageResult<QaItem>` |
+| `study_qa_list` | `{ tab: QaTab, business_type?: Option<BusinessType>, product_id?: Option<String>, sku_id?: Option<String>, subject_id: Option<String>, keyword? (alias: word): Option<String>, page_num: u32, page_size: u32 }` | `PageResult<QaItem>` |
 | `study_qa_collect_list` | `{ business_type: BusinessType, page_num: u32, page_size: u32 }` | `PageResult<QaItem>` |
 | `study_qa_unread` | `{}` | `QaUnreadStatus` |
 | `study_qa_subjects` | `{}` | `Vec<QaSubjectFilter>` |
