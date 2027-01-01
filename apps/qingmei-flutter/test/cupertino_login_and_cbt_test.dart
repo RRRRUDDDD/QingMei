@@ -1,9 +1,6 @@
-import 'dart:async';
-
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:qingmei/core/ffi/qingmei_ffi.dart';
 import 'package:qingmei/core/models/models.dart';
 import 'package:qingmei/core/state/app_providers.dart';
 import 'package:qingmei/core/theme/cupertino_theme.dart';
@@ -12,176 +9,7 @@ import 'package:qingmei/cupertino/pages/cbt/cupertino_cbt_exercise_page.dart';
 import 'package:qingmei/cupertino/widgets/cupertino_answer_sheet.dart';
 import 'package:qingmei/cupertino/widgets/cupertino_window_titlebar.dart';
 
-class _FakeTransport implements QingMeiTransport {
-  final StreamController<SyncQueueSummary> _syncCtrl =
-      StreamController<SyncQueueSummary>.broadcast();
-  final List<String> invokedMethods = [];
-  ClientPreferences storedPrefs = const ClientPreferences(
-    uiDesignStyle: UiDesignStyle.cupertino,
-  );
-  bool authenticated;
-
-  _FakeTransport({this.authenticated = false});
-
-  @override
-  Stream<SyncQueueSummary> get syncEvents => _syncCtrl.stream;
-
-  @override
-  Future<void> initialize(String appDataDir) async {}
-
-  @override
-  Future<dynamic> invoke(String method, [Map<String, dynamic>? params]) async {
-    invokedMethods.add(method);
-    switch (method) {
-      case 'prefs_get':
-        return storedPrefs.toJson();
-      case 'prefs_save':
-        storedPrefs = ClientPreferences.fromJson(
-          Map<String, dynamic>.from(params?['prefs'] as Map),
-        );
-        return null;
-      case 'auth_status':
-        return {
-          'isAuthenticated': authenticated,
-          'userId': authenticated ? '10001' : null,
-          'nickname': authenticated ? '青梅考生' : null,
-          'businessType': 'fakao',
-          'deviceId': 'dev-cupertino-01',
-        };
-      case 'auth_fetch_qr':
-        return {
-          'qrKey': 'qr-cupertino-123',
-          'qrContent': 'https://www.zhumavip.com/scan?k=qr-cupertino-123',
-          'expiresInSecs': 120,
-        };
-      case 'auth_poll_qr':
-        return {
-          'status': 'waiting',
-          'rawCode': '30028',
-          'message': '扫码登录未登录！',
-          'session': null,
-        };
-      case 'auth_send_sms':
-        final captcha = params?['captcha_verify_param'] as String?;
-        if (captcha == null || captcha.isEmpty) {
-          throw const ApiErrorDto(
-            code: 'RISK_CONTROL_REQUIRED',
-            message: '请先完成安全验证',
-            riskControlRequired: true,
-            captchaRegion: 'cn',
-            captchaSceneId: '134iaoa7',
-            captchaPrefix: 'tc2dox',
-          );
-        }
-        return {
-          'success': true,
-          'riskControlRequired': false,
-          'message': '验证码已发送',
-        };
-      case 'sync_get_summary':
-      case 'sync_flush_now':
-        return {'pendingCount': 0, 'failedCount': 0, 'isSyncing': false};
-      case 'exercise_get_paper':
-        if (params?['paper_id'] == 'sub1') {
-          return {
-            'paperId': 'sub1',
-            'title': '2026 主观题案例专项',
-            'businessType': 'fakao',
-            'isSubjective': true,
-            'totalCount': 1,
-            'questions': [
-              {
-                'id': 'sq1',
-                'kind': 'caseAnalysis',
-                'materialHtml': '<p>甲向乙借款100万元，丙提供一般保证。</p>',
-                'stemHtml': '<p>请结合案情回答下列问题。</p>',
-                'subQuestions': [
-                  {
-                    'id': 'sub-a',
-                    'index': 1,
-                    'promptHtml': '<p>丙是否享有先诉抗辩权？</p>',
-                    'maxScore': 10.0,
-                  },
-                ],
-              },
-            ],
-          };
-        }
-        return {
-          'paperId': 'p1',
-          'title': '2026 民法高频真题',
-          'businessType': 'fakao',
-          'isSubjective': false,
-          'totalCount': 2,
-          'questions': [
-            {
-              'id': 'q1',
-              'kind': 'singleChoice',
-              'sourceName': '2025 法考真题',
-              'stemHtml': '<p>下列哪项属于善意取得要件？</p>',
-              'options': [
-                {'key': 'A', 'contentHtml': '受让人善意'},
-                {'key': 'B', 'contentHtml': '无偿取得'},
-              ],
-              'correctAnswer': 'A',
-              'analysisHtml': '<p>依据《民法典》第311条，须有偿且善意。</p>',
-              'knowledgePoints': ['善意取得', '物权变动'],
-              'globalAccuracy': 78.0,
-              'mostWrongOption': 'B',
-            },
-            {
-              'id': 'q2',
-              'kind': 'multiChoice',
-              'stemHtml': '<p>下列哪些属于要约邀请？</p>',
-              'options': [
-                {'key': 'A', 'contentHtml': '拍卖公告'},
-                {'key': 'B', 'contentHtml': '招标公告'},
-              ],
-              'correctAnswer': 'AB',
-              'analysisHtml': '<p>拍卖公告与招标公告均属要约邀请。</p>',
-            },
-          ],
-        };
-      case 'exercise_save_answer':
-        return {'ok': true};
-      case 'exercise_submit_paper':
-        return {
-          'recordId': 'rec-1',
-          'paperId': 'p1',
-          'title': '2026 民法高频真题',
-          'totalCount': 2,
-          'answeredCount': 1,
-          'correctCount': 1,
-          'wrongCount': 1,
-          'accuracy': 50.0,
-          'elapsedSecs': 42,
-          'items': [
-            {
-              'questionId': 'q1',
-              'index': 1,
-              'userAnswer': 'A',
-              'correctAnswer': 'A',
-              'isCorrect': true,
-            },
-            {
-              'questionId': 'q2',
-              'index': 2,
-              'userAnswer': '',
-              'correctAnswer': 'AB',
-              'isCorrect': false,
-            },
-          ],
-        };
-      default:
-        return {};
-    }
-  }
-
-  @override
-  Future<void> dispose() async {
-    await _syncCtrl.close();
-  }
-}
+import 'helpers/fake_transport.dart';
 
 void main() {
   group('CupertinoLoginPage UI & Flow Tests', () {
@@ -195,7 +23,13 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final fake = _FakeTransport(authenticated: false);
+        final fake = FakeQingMeiTransport(
+          authenticated: false,
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -245,10 +79,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(captchaCount, 1);
-        expect(
-          fake.invokedMethods.where((m) => m == 'auth_send_sms').length,
-          2,
-        );
+        expect(fake.countCalls('auth_send_sms'), 2);
         expect(find.textContaining('重发'), findsOneWidget);
         expect(find.byType(BackdropFilter), findsNothing);
         expect(tester.takeException(), isNull);
@@ -265,7 +96,13 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final fake = _FakeTransport(authenticated: false);
+        final fake = FakeQingMeiTransport(
+          authenticated: false,
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -301,7 +138,13 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final fake = _FakeTransport(authenticated: true);
+        final fake = FakeQingMeiTransport(
+          authenticated: true,
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -322,7 +165,6 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Single unified Windows titlebar + desktop right answer-sheet rail
         expect(find.byType(CupertinoWindowTitleBar), findsOneWidget);
         expect(find.byType(CupertinoAnswerSheetGrid), findsOneWidget);
         expect(find.text('第 1 题'), findsOneWidget);
@@ -331,7 +173,6 @@ void main() {
         expect(find.text('外观'), findsOneWidget);
         expect(find.byType(BackdropFilter), findsNothing);
 
-        // Select option A and reveal analysis
         await tester.tap(find.text('A'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('查看解析'));
@@ -340,7 +181,6 @@ void main() {
         expect(find.text('回答正确'), findsOneWidget);
         expect(find.text('善意取得'), findsOneWidget);
 
-        // Open Appearance & Font modal and switch to Theme 5 (dark night mode)
         await tester.tap(find.text('外观'));
         await tester.pumpAndSettle();
         expect(find.text('外观与字号'), findsOneWidget);
@@ -348,11 +188,9 @@ void main() {
         await tester.tap(find.text('风格五（深色夜览）'));
         await tester.pumpAndSettle();
 
-        // Close modal via close button icon
         await tester.tap(find.byIcon(CupertinoIcons.xmark_circle_fill));
         await tester.pumpAndSettle();
 
-        // Submit paper -> Report Summary -> switch back to Review Mode
         await tester.tap(find.text('交卷').first);
         await tester.pumpAndSettle();
         expect(find.text('确认交卷'), findsOneWidget);
@@ -379,7 +217,13 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final fake = _FakeTransport(authenticated: true);
+        final fake = FakeQingMeiTransport(
+          authenticated: true,
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -411,7 +255,6 @@ void main() {
     testWidgets(
       'Subjective mode renders cleanly on both Phone segmented view and Pad split view',
       (tester) async {
-        // Phone compact subjective view
         tester.view.physicalSize = const Size(360, 780);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(() {
@@ -419,7 +262,13 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final fake = _FakeTransport(authenticated: true);
+        final fake = FakeQingMeiTransport(
+          authenticated: true,
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -448,11 +297,78 @@ void main() {
         expect(find.text('AI 批改'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
-        // Pad / wide dual-pane subjective view
         tester.view.physicalSize = const Size(960, 780);
         await tester.pumpAndSettle();
         expect(find.text('案情材料'), findsOneWidget);
         expect(find.text('第 1 问'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P0-13 regression: Single-prompt subjective question preserves answer on submit & reveals analysis',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final fake = FakeQingMeiTransport(
+          authenticated: true,
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
+        final container = ProviderContainer(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: CupertinoApp(
+              theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+              home: const CupertinoCbtExercisePage(
+                paperId: 'sub-single',
+                title: '2026 无子问主观题专项',
+                isSubjective: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        const userText = '丙构成善意取得，依据民法典第311条。';
+        await tester.enterText(find.byType(CupertinoTextField).first, userText);
+        await tester.pump();
+
+        // Immediately submit (before 650ms debounce expires) -> must flush draft & send full text
+        await tester.tap(find.text('交卷').first);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('已作答 1/1 题'), findsOneWidget);
+
+        await tester.tap(find.byType(CupertinoDialogAction).last);
+        await tester.pumpAndSettle();
+
+        expect(fake.countCalls('exercise_save_answer'), greaterThanOrEqualTo(1));
+        expect(fake.countCalls('exercise_submit_paper'), 1);
+        final submitParams = fake.lastParamsFor('exercise_submit_paper');
+        final req = submitParams?['req'] as Map<String, dynamic>?;
+        final answers = (req?['answers'] as List?) ?? const [];
+        expect(answers.length, 1);
+        final firstAnswer = answers.first as Map<String, dynamic>;
+        expect(firstAnswer['questionId'], 'sq-main-1');
+        expect(firstAnswer['answer'], userText);
+
+        // Switch to review mode and verify reference answer & analysis are shown
+        await tester.tap(find.text('查看题目解析'));
+        await tester.pumpAndSettle();
+        expect(find.text('参考答案'), findsOneWidget);
+        expect(find.text('解析'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

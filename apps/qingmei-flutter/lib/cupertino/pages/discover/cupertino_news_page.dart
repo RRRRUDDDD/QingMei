@@ -1,6 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -20,17 +21,14 @@ class CupertinoNewsPage extends ConsumerStatefulWidget {
 }
 
 class _CupertinoNewsPageState extends ConsumerState<CupertinoNewsPage> {
-  BusinessType? _loadedBiz;
+  final PaginatedListController<NewsSummary> _listCtrl =
+      PaginatedListController<NewsSummary>();
+  final RequestGenerationGuard _metaGuard = RequestGenerationGuard();
+  final RequestGenerationGuard _detailGuard = RequestGenerationGuard();
   List<NewsCategory> _categories = const [];
   List<HotTagItem> _hotTags = const [];
   String? _selectedCategoryId;
   String? _selectedTag;
-
-  final List<NewsSummary> _items = [];
-  bool _loading = true;
-  Object? _error;
-  int _pageNum = 1;
-  bool _hasMore = false;
 
   NewsDetail? _activeDetail;
   bool _loadingDetail = false;
@@ -41,60 +39,59 @@ class _CupertinoNewsPageState extends ConsumerState<CupertinoNewsPage> {
     Future.microtask(_loadInitial);
   }
 
+  @override
+  void dispose() {
+    _metaGuard.invalidate();
+    _detailGuard.invalidate();
+    _listCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadInitial() async {
+    final token = _metaGuard.next();
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
     final api = ref.read(qingMeiApiProvider);
     await Future.wait([
       api.newsCategories(biz).then((v) {
-        if (mounted) setState(() => _categories = v);
+        if (mounted && _metaGuard.isCurrent(token)) {
+          setState(() => _categories = v);
+        }
       }).catchError((_) {}),
       api.newsHotTags(biz).then((v) {
-        if (mounted) setState(() => _hotTags = v);
+        if (mounted && _metaGuard.isCurrent(token)) {
+          setState(() => _hotTags = v);
+        }
       }).catchError((_) {}),
     ]);
+    if (!mounted || !_metaGuard.isCurrent(token)) return;
     await _loadNews(reset: true);
   }
 
   Future<void> _loadNews({required bool reset}) async {
     final biz = ref.read(activeBusinessTypeProvider);
-    if (reset) {
-      setState(() {
-        _loading = true;
-        _error = null;
-        _pageNum = 1;
-      });
-    }
-    try {
-      final next = reset ? 1 : _pageNum + 1;
-      final res = await ref.read(qingMeiApiProvider).newsList(
+    final categoryId = _selectedCategoryId;
+    final tag = _selectedTag;
+    final ok = await _listCtrl.load(
+      reset: reset,
+      fetcher: (next) => ref.read(qingMeiApiProvider).newsList(
             biz,
-            categoryId: _selectedCategoryId,
-            tag: _selectedTag,
+            categoryId: categoryId,
+            tag: tag,
             pageNum: next,
             pageSize: 20,
-          );
-      if (!mounted) return;
-      setState(() {
-        if (reset) _items.clear();
-        _items.addAll(res.records);
-        _pageNum = next;
-        _hasMore = res.hasMore;
-        _loading = false;
-      });
-      if (reset &&
-          _items.isNotEmpty &&
-          QingMeiBreakpoints.supportsMasterDetail(
-            MediaQuery.sizeOf(context).width,
-          )) {
-        _openDetail(_items.first.id, openSheetOnPhone: false);
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e;
-        _loading = false;
-      });
+          ),
+      onLoadMoreError: (e) {
+        if (mounted) showCupertinoToast(context, '加载更多失败：$e', isError: true);
+      },
+    );
+    if (ok &&
+        reset &&
+        mounted &&
+        _listCtrl.items.isNotEmpty &&
+        QingMeiBreakpoints.supportsMasterDetail(
+          MediaQuery.sizeOf(context).width,
+        )) {
+      _openDetail(_listCtrl.items.first.id, openSheetOnPhone: false);
     }
   }
 
@@ -102,10 +99,11 @@ class _CupertinoNewsPageState extends ConsumerState<CupertinoNewsPage> {
     String newsId, {
     required bool openSheetOnPhone,
   }) async {
+    final token = _detailGuard.next();
     setState(() => _loadingDetail = true);
     try {
       final detail = await ref.read(qingMeiApiProvider).newsDetail(newsId);
-      if (!mounted) return;
+      if (!mounted || !_detailGuard.isCurrent(token)) return;
       setState(() {
         _activeDetail = detail;
         _loadingDetail = false;
@@ -121,7 +119,7 @@ class _CupertinoNewsPageState extends ConsumerState<CupertinoNewsPage> {
         );
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_detailGuard.isCurrent(token)) return;
       setState(() => _loadingDetail = false);
       showCupertinoToast(context, '加载资讯失败：$e', isError: true);
     }
@@ -129,10 +127,17 @@ class _CupertinoNewsPageState extends ConsumerState<CupertinoNewsPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        setState(() {
+          _selectedCategoryId = null;
+          _selectedTag = null;
+          _activeDetail = null;
+        });
+        _loadInitial();
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz) {
-      Future.microtask(_loadInitial);
-    }
 
     final p = context.qmCupertino;
     final width = MediaQuery.sizeOf(context).width;
@@ -202,31 +207,39 @@ class _CupertinoNewsPageState extends ConsumerState<CupertinoNewsPage> {
             const SizedBox(height: 10),
           ],
           Expanded(
-            child: _loading
-                ? const CupertinoLoadingView()
-                : _error != null
-                    ? CupertinoErrorView(
-                        error: _error!,
-                        onRetry: () => _loadNews(reset: true),
-                      )
-                    : _items.isEmpty
-                        ? const CupertinoEmptyView(
-                            icon: CupertinoIcons.news,
-                            title: '暂无资讯内容',
-                          )
-                        : isWide
-                            ? Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  SizedBox(
-                                    width: 360,
-                                    child: _buildList(p, openSheet: false),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(child: _buildWideReader(p)),
-                                ],
-                              )
-                            : _buildList(p, openSheet: true),
+            child: ListenableBuilder(
+              listenable: _listCtrl,
+              builder: (context, _) {
+                final state = _listCtrl.state;
+                if (state.loading) return const CupertinoLoadingView();
+                if (state.error != null) {
+                  return CupertinoErrorView(
+                    error: state.error!,
+                    onRetry: () => _loadNews(reset: true),
+                  );
+                }
+                if (state.items.isEmpty) {
+                  return const CupertinoEmptyView(
+                    icon: CupertinoIcons.news,
+                    title: '暂无资讯内容',
+                  );
+                }
+                if (isWide) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 360,
+                        child: _buildList(state, p, openSheet: false),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(child: _buildWideReader(p)),
+                    ],
+                  );
+                }
+                return _buildList(state, p, openSheet: true);
+              },
+            ),
           ),
         ],
       ),
@@ -266,21 +279,29 @@ class _CupertinoNewsPageState extends ConsumerState<CupertinoNewsPage> {
     );
   }
 
-  Widget _buildList(QingMeiCupertinoPalette p, {required bool openSheet}) {
+  Widget _buildList(
+    PaginatedListState<NewsSummary> state,
+    QingMeiCupertinoPalette p, {
+    required bool openSheet,
+  }) {
+    final items = state.items;
     return ListView.separated(
       padding: const EdgeInsets.only(bottom: 24),
-      itemCount: _items.length + (_hasMore ? 1 : 0),
+      itemCount: items.length + (state.hasMore ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, i) {
-        if (i == _items.length) {
+        if (i == items.length) {
           return Center(
             child: CupertinoButton.tinted(
-              onPressed: () => _loadNews(reset: false),
-              child: const Text('加载更多', style: TextStyle(fontSize: 13.5)),
+              onPressed:
+                  state.loadingMore ? null : () => _loadNews(reset: false),
+              child: state.loadingMore
+                  ? const CupertinoActivityIndicator(radius: 8)
+                  : const Text('加载更多', style: TextStyle(fontSize: 13.5)),
             ),
           );
         }
-        final item = _items[i];
+        final item = items[i];
         final selected = !openSheet && _activeDetail?.summary.id == item.id;
         return CupertinoGroupedCard(
           padding: const EdgeInsets.all(14),

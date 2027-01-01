@@ -1,6 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -19,7 +20,7 @@ class CupertinoSujiPracticeView extends ConsumerStatefulWidget {
 
 class _CupertinoSujiPracticeViewState
     extends ConsumerState<CupertinoSujiPracticeView> {
-  BusinessType? _loadedBiz;
+  final _overviewGuard = RequestGenerationGuard();
   SujiOverview? _overview;
   bool _loading = true;
   Object? _error;
@@ -38,22 +39,34 @@ class _CupertinoSujiPracticeViewState
     Future.microtask(_loadOverview);
   }
 
-  Future<void> _loadOverview() async {
+  @override
+  void dispose() {
+    _overviewGuard.invalidate();
+    super.dispose();
+  }
+
+  Future<void> _loadOverview({bool clearCache = false}) async {
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
+    final token = _overviewGuard.next();
+    if (clearCache) {
+      _childrenCache.clear();
+      _expandedSubjectId = null;
+      _activeSet = null;
+      _answers.clear();
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final ov = await ref.read(qingMeiApiProvider).sujiOverview(biz);
-      if (!mounted) return;
+      if (!mounted || !_overviewGuard.isCurrent(token)) return;
       setState(() {
         _overview = ov;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_overviewGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -116,56 +129,14 @@ class _CupertinoSujiPracticeViewState
   Future<void> _openMineModal(String mineType, String title) async {
     final biz = ref.read(activeBusinessTypeProvider);
     final qt = _overview?.questionTypeId;
-    List<SujiCatalogItem> items = const [];
-    bool loading = true;
-
-    Future<void> fetch(StateSetter setModal) async {
-      loading = true;
-      setModal(() {});
-      try {
-        items = await ref
-            .read(qingMeiApiProvider)
-            .sujiMineCatalog(biz, mineType, questionTypeId: qt);
-      } catch (_) {}
-      loading = false;
-      setModal(() {});
-    }
-
-    bool init = false;
-    await showCupertinoAdaptiveModal<void>(
+    final picked = await showCupertinoAdaptiveModal<SujiCatalogItem>(
       context: context,
       title: title,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) {
-          if (!init) {
-            init = true;
-            Future.microtask(() => fetch(setModal));
-          }
-          if (loading) {
-            return const Center(child: CupertinoActivityIndicator());
-          }
-          if (items.isEmpty) {
-            return const Center(child: Text('暂无记录'));
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final item in items)
-                CupertinoButton(
-                  alignment: Alignment.centerLeft,
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    _startPractice(
-                      item.id,
-                      questionTypeId: item.questionTypeId ?? qt,
-                      mineType: mineType,
-                    );
-                  },
-                  child: Text('${item.title} (${item.totalCount} 题)'),
-                ),
-            ],
-          );
-        },
+      builder: (ctx) => _SujiMineCatalogModalBody(
+        fetch: () => ref
+            .read(qingMeiApiProvider)
+            .sujiMineCatalog(biz, mineType, questionTypeId: qt),
+        onSelect: (item) => Navigator.of(ctx).pop(item),
       ),
       actionsBuilder: (ctx) => [
         CupertinoButton(
@@ -174,6 +145,13 @@ class _CupertinoSujiPracticeViewState
         ),
       ],
     );
+    if (picked != null && mounted) {
+      await _startPractice(
+        picked.id,
+        questionTypeId: picked.questionTypeId ?? qt,
+        mineType: mineType,
+      );
+    }
   }
 
   Future<void> _submitSet() async {
@@ -220,10 +198,11 @@ class _CupertinoSujiPracticeViewState
 
   @override
   Widget build(BuildContext context) {
-    final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz && !_loading) {
-      Future.microtask(_loadOverview);
-    }
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadOverview(clearCache: true);
+      }
+    });
     final p = context.qmCupertino;
 
     if (_activeSet != null) {
@@ -493,6 +472,66 @@ class _CupertinoSujiPracticeViewState
           ),
           const SizedBox(height: 8),
         ],
+      ],
+    );
+  }
+}
+
+class _SujiMineCatalogModalBody extends StatefulWidget {
+  const _SujiMineCatalogModalBody({
+    required this.fetch,
+    required this.onSelect,
+  });
+
+  final Future<List<SujiCatalogItem>> Function() fetch;
+  final ValueChanged<SujiCatalogItem> onSelect;
+
+  @override
+  State<_SujiMineCatalogModalBody> createState() =>
+      _SujiMineCatalogModalBodyState();
+}
+
+class _SujiMineCatalogModalBodyState extends State<_SujiMineCatalogModalBody> {
+  List<SujiCatalogItem> _items = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final res = await widget.fetch();
+      if (!mounted) return;
+      setState(() {
+        _items = res;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CupertinoActivityIndicator());
+    }
+    if (_items.isEmpty) {
+      return const Center(child: Text('暂无记录'));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final item in _items)
+          CupertinoButton(
+            alignment: Alignment.centerLeft,
+            onPressed: () => widget.onSelect(item),
+            child: Text('${item.title} (${item.totalCount} 题)'),
+          ),
       ],
     );
   }

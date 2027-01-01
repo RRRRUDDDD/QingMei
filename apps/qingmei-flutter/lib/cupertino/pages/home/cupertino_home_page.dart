@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -18,8 +19,7 @@ class CupertinoHomePage extends ConsumerStatefulWidget {
 }
 
 class _CupertinoHomePageState extends ConsumerState<CupertinoHomePage> {
-  BusinessType? _loadedBiz;
-  bool? _loadedAuth;
+  final RequestGenerationGuard _loadGuard = RequestGenerationGuard();
   bool _loading = true;
   Object? _error;
 
@@ -35,11 +35,16 @@ class _CupertinoHomePageState extends ConsumerState<CupertinoHomePage> {
     Future.microtask(_loadAll);
   }
 
+  @override
+  void dispose() {
+    _loadGuard.invalidate();
+    super.dispose();
+  }
+
   Future<void> _loadAll() async {
+    final token = _loadGuard.next();
     final session = ref.read(sessionProvider);
     final biz = session.businessType;
-    _loadedBiz = biz;
-    _loadedAuth = session.isAuthenticated;
 
     if (mounted) {
       setState(() {
@@ -54,36 +59,42 @@ class _CupertinoHomePageState extends ConsumerState<CupertinoHomePage> {
     QuestionBankLobby? lobby;
     List<TodayTaskItem> tasks = const [];
     List<ExperiencePostSummary> expPosts = const [];
-    Object? fatalError;
+    Object? firstError;
+    ApiErrorDto? sessionExpiredError;
+    int successCount = 0;
 
     Future<void> safeCall(Future<void> Function() task) async {
       try {
         await task();
-      } catch (_) {}
+        successCount += 1;
+      } catch (e) {
+        if (e is ApiErrorDto && e.code == 'SESSION_EXPIRED') {
+          sessionExpiredError ??= e;
+        }
+        firstError ??= e;
+      }
     }
 
-    try {
-      await Future.wait([
-        safeCall(() async => express = await api.sessionNavbarExpress(biz)),
-        safeCall(() async => lobby = await api.qbLobby(biz)),
+    await Future.wait([
+      safeCall(() async => express = await api.sessionNavbarExpress(biz)),
+      safeCall(() async => lobby = await api.qbLobby(biz)),
+      safeCall(() async {
+        final res = await api.expList(pageNum: 1, pageSize: 4);
+        expPosts = res.records;
+      }),
+      if (session.isAuthenticated) ...[
+        safeCall(() async => stats = await api.pbStats(biz)),
         safeCall(() async {
-          final res = await api.expList(pageNum: 1, pageSize: 4);
-          expPosts = res.records;
+          tasks = await api.studyTodayTasks(
+            date: formatIsoDate(DateTime.now()),
+          );
         }),
-        if (session.isAuthenticated) ...[
-          safeCall(() async => stats = await api.pbStats(biz)),
-          safeCall(() async {
-            tasks = await api.studyTodayTasks(
-              date: formatIsoDate(DateTime.now()),
-            );
-          }),
-        ],
-      ]);
-    } catch (e) {
-      fatalError = e;
-    }
+      ],
+    ]);
 
-    if (!mounted) return;
+    if (!mounted || !_loadGuard.isCurrent(token)) return;
+    final Object? fatalError = sessionExpiredError ??
+        (successCount == 0 && firstError != null ? firstError : null);
     setState(() {
       _express = express;
       _pbStats = stats;
@@ -109,14 +120,16 @@ class _CupertinoHomePageState extends ConsumerState<CupertinoHomePage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AuthSessionInfo>(sessionProvider, (prev, next) {
+      if (prev != null &&
+          (prev.businessType != next.businessType ||
+              prev.isAuthenticated != next.isAuthenticated)) {
+        _loadAll();
+      }
+    });
     final session = ref.watch(sessionProvider);
     final biz = session.businessType;
     final p = context.qmCupertino;
-
-    if (_loadedBiz != null &&
-        (_loadedBiz != biz || _loadedAuth != session.isAuthenticated)) {
-      Future.microtask(_loadAll);
-    }
 
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);

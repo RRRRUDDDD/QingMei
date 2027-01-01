@@ -1,227 +1,25 @@
-import 'dart:async';
-
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show MaterialApp;
 import 'package:qingmei/app.dart';
-import 'package:qingmei/core/ffi/qingmei_ffi.dart';
 import 'package:qingmei/core/models/models.dart';
 import 'package:qingmei/core/state/app_providers.dart';
 import 'package:qingmei/core/theme/cupertino_theme.dart';
 import 'package:qingmei/core/theme/qingmei_theme.dart';
+import 'package:qingmei/core/webview/webview_env.dart';
 import 'package:qingmei/cupertino/pages/auth/cupertino_login_page.dart';
+import 'package:qingmei/cupertino/pages/laws/cupertino_laws_recite_page.dart';
+import 'package:qingmei/cupertino/pages/personal_bank/cupertino_personal_bank_page.dart';
+import 'package:qingmei/cupertino/pages/selected_case/cupertino_selected_case_page.dart';
+import 'package:qingmei/cupertino/pages/study/cupertino_qa_page.dart';
 import 'package:qingmei/cupertino/widgets/cupertino_app_shell.dart';
+import 'package:qingmei/cupertino/widgets/cupertino_lesson_player.dart';
+import 'package:qingmei/cupertino/widgets/cupertino_toast.dart';
+import 'package:qingmei/widgets/lesson_player_widget.dart'
+    show QingMeiLessonPlayerController;
 
-class _CupertinoFakeTransport implements QingMeiTransport {
-  final StreamController<SyncQueueSummary> _syncCtrl =
-      StreamController<SyncQueueSummary>.broadcast();
-  final List<String> invokedMethods = [];
-  ClientPreferences storedPrefs;
-
-  _CupertinoFakeTransport({
-    this.storedPrefs = const ClientPreferences(
-      uiDesignStyle: UiDesignStyle.cupertino,
-    ),
-  });
-
-  @override
-  Stream<SyncQueueSummary> get syncEvents => _syncCtrl.stream;
-
-  @override
-  Future<void> initialize(String appDataDir) async {}
-
-  @override
-  Future<dynamic> invoke(String method, [Map<String, dynamic>? params]) async {
-    invokedMethods.add(method);
-    switch (method) {
-      case 'prefs_get':
-        return storedPrefs.toJson();
-      case 'prefs_save':
-        storedPrefs = ClientPreferences.fromJson(
-          Map<String, dynamic>.from(params?['prefs'] as Map),
-        );
-        return null;
-      case 'auth_status':
-        return {
-          'isAuthenticated': true,
-          'userId': '10001',
-          'nickname': '青梅考生',
-          'businessType': 'fakao',
-          'deviceId': 'dev-cupertino-01',
-        };
-      case 'auth_fetch_qr':
-        return {
-          'qrKey': 'qr-cupertino-123',
-          'qrContent': 'https://www.zhumavip.com/scan?k=qr-cupertino-123',
-          'expiresInSecs': 120,
-        };
-      case 'auth_poll_qr':
-        return {
-          'status': 'waiting',
-          'rawCode': '30028',
-          'message': '扫码登录未登录！',
-          'session': null,
-        };
-      case 'auth_send_sms':
-        final captcha = params?['captcha_verify_param'] as String?;
-        if (captcha == null || captcha.isEmpty) {
-          throw const ApiErrorDto(
-            code: 'RISK_CONTROL_REQUIRED',
-            message: '请先完成安全验证',
-            riskControlRequired: true,
-            captchaRegion: 'cn',
-            captchaSceneId: '134iaoa7',
-            captchaPrefix: 'tc2dox',
-          );
-        }
-        return {'success': true, 'riskControlRequired': false, 'message': '已发送'};
-      case 'sync_get_summary':
-      case 'sync_flush_now':
-        return {'pendingCount': 0, 'failedCount': 0, 'isSyncing': false};
-      case 'sync_list_pending':
-        return [];
-      case 'session_navbar_express':
-        return {
-          'businessType': 'fakao',
-          'title': '2026 国家统一法律职业资格考试',
-          'motto': '每天进步一点点',
-          'countdownDays': 88,
-          'shortcuts': [],
-        };
-      case 'qb_lobby':
-        return {
-          'businessType': 'fakao',
-          'tabs': ['fakaoObjective1'],
-          'subjects': [
-            {
-              'id': 's1',
-              'name': '民法',
-              'totalCount': 100,
-              'doneCount': 45,
-              'isSubjective': false,
-            },
-          ],
-        };
-      case 'qb_past_exams':
-      case 'qb_smart_volumes':
-      case 'qb_selected_cases':
-      case 'pb_list_by_knowledge':
-      case 'law_search_offline':
-      case 'law_recite_cards':
-      case 'course_main_videos':
-      case 'course_lesson_wares':
-      case 'course_after_class_exercises':
-      case 'study_today_tasks':
-      case 'study_schedule_week':
-      case 'study_schedule_month':
-      case 'study_diagnostic_questions':
-      case 'study_qa_subjects':
-      case 'quiz_sku_list':
-      case 'exp_category_tabs':
-      case 'news_categories':
-      case 'news_hot_tags':
-        return [];
-      case 'qb_smart_volume_filters':
-        return {'subjects': [], 'years': [], 'questionTypes': [], 'difficulties': []};
-      case 'pb_stats':
-        return {
-          'businessType': 'fakao',
-          'wrongCount': 12,
-          'favoriteCount': 8,
-          'noteCount': 5,
-          'historyCount': 19,
-          'totalDoneCount': 320,
-          'accuracyRate': 82.5,
-          'wrongRemovalRule': 'never',
-        };
-      case 'exercise_get_paper':
-        return {
-          'paperId': 'p1',
-          'title': '民法精选题',
-          'businessType': 'fakao',
-          'isSubjective': false,
-          'totalCount': 1,
-          'questions': [
-            {
-              'id': 'q1',
-              'kind': 'singleChoice',
-              'stemHtml': '<p>下列哪项属于善意取得要件？</p>',
-              'options': [
-                {'key': 'A', 'contentHtml': '受让人善意'},
-                {'key': 'B', 'contentHtml': '无偿取得'},
-              ],
-              'correctAnswer': 'A',
-            },
-          ],
-        };
-      case 'course_package_detail':
-        return {
-          'packageId': 'pkg1',
-          'courseId': 'c1',
-          'title': '2026 民法系统精讲班',
-          'totalLessons': 12,
-          'learnedLessons': 4,
-          'chapters': [],
-        };
-      case 'course_lesson_play_info':
-        return {
-          'lessonId': 'l1',
-          'title': '第 1 讲 民法总则概述',
-          'playUrl': 'https://example.com/demo.mp4',
-          'durationSecs': 1800,
-          'lastPlayPosition': 120,
-          'hasBuy': true,
-        };
-      case 'course_ai_summary':
-        return {'fileId': 'f1', 'knowledgeNodes': []};
-      case 'course_play_rank':
-        return {'period': 'daily', 'entries': []};
-      case 'study_schedule_cards':
-        return {'date': '2026-12-31', 'statuses': [], 'items': []};
-      case 'study_get_diagnostics':
-        return {'hasPlan': false, 'businessType': 'fakao', 'stages': []};
-      case 'law_check_version':
-        return {'version': '2026.1', 'totalLaws': 120, 'totalArticles': 4200};
-      case 'law_recite_stats':
-        return {'totalCards': 0, 'graspedCount': 0, 'notGraspedCount': 0, 'unlearnedCount': 0};
-      case 'cache_get_stats':
-        return {
-          'statuteVersion': '2026.1',
-          'statuteArticleCount': 4200,
-          'cachedQuestionCount': 30,
-          'cachedWareCount': 2,
-          'dbSizeBytes': 1048576,
-        };
-      case 'course_my_list':
-      case 'course_open_list':
-      case 'course_list_notes':
-      case 'study_watch_history':
-      case 'study_qa_list':
-      case 'study_qa_collect_list':
-      case 'study_notices_list':
-      case 'quiz_list':
-      case 'exp_list':
-      case 'news_list':
-      case 'pb_practice_history':
-      case 'qb_search_questions':
-        return {
-          'records': [],
-          'total': 0,
-          'pageNum': 1,
-          'pageSize': 20,
-          'hasMore': false,
-        };
-      default:
-        return {};
-    }
-  }
-
-  @override
-  Future<void> dispose() async {
-    await _syncCtrl.close();
-  }
-}
+import 'helpers/fake_transport.dart';
 
 void main() {
   group('Cupertino Design System & Live Switching Tests', () {
@@ -239,26 +37,30 @@ void main() {
       );
     });
 
-    test('QingMeiCupertinoTheme maps three brightness states with Apple systemBlue', () {
-      final sys = QingMeiCupertinoTheme.build(UiThemeMode.system);
-      final light = QingMeiCupertinoTheme.build(UiThemeMode.light);
-      final dark = QingMeiCupertinoTheme.build(UiThemeMode.dark);
+    test(
+      'QingMeiCupertinoTheme maps three brightness states with Apple systemBlue',
+      () {
+        final sys = QingMeiCupertinoTheme.build(UiThemeMode.system);
+        final light = QingMeiCupertinoTheme.build(UiThemeMode.light);
+        final dark = QingMeiCupertinoTheme.build(UiThemeMode.dark);
 
-      expect(sys.brightness, isNull);
-      expect(light.brightness, Brightness.light);
-      expect(dark.brightness, Brightness.dark);
-      expect(light.primaryColor, CupertinoColors.systemBlue);
-      expect(dark.primaryColor, CupertinoColors.systemBlue);
-    });
+        expect(sys.brightness, isNull);
+        expect(light.brightness, Brightness.light);
+        expect(dark.brightness, Brightness.dark);
+        expect(light.primaryColor, CupertinoColors.systemBlue);
+        expect(dark.primaryColor, CupertinoColors.systemBlue);
+      },
+    );
 
     testWidgets(
       'Live hot-switch Material 3 <-> Cupertino preserves /settings route without error',
       (tester) async {
-        final fake = _CupertinoFakeTransport(
+        final fake = FakeQingMeiTransport(
           storedPrefs: const ClientPreferences(
             uiDesignStyle: UiDesignStyle.material,
           ),
         );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -278,7 +80,6 @@ void main() {
         expect(find.byType(MaterialApp), findsOneWidget);
         expect(find.byType(CupertinoApp), findsNothing);
 
-        // Switch live to Cupertino
         await container
             .read(preferencesProvider.notifier)
             .setUiDesignStyle(UiDesignStyle.cupertino);
@@ -290,7 +91,6 @@ void main() {
         expect(fake.storedPrefs.uiDesignStyle, UiDesignStyle.cupertino);
         expect(tester.takeException(), isNull);
 
-        // Switch live back to Material 3
         await container
             .read(preferencesProvider.notifier)
             .setUiDesignStyle(UiDesignStyle.material);
@@ -309,7 +109,7 @@ void main() {
     Future<void> pumpCupertinoApp(
       WidgetTester tester,
       Size size,
-      _CupertinoFakeTransport fake, {
+      FakeQingMeiTransport fake, {
       String initialLocation = '/',
       bool forceWindowsTitleBar = false,
     }) async {
@@ -341,37 +141,71 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('Phone 360x780 renders CupertinoNavigationBar & 5-Tab CupertinoTabBar',
-        (tester) async {
-      final fake = _CupertinoFakeTransport();
-      await pumpCupertinoApp(tester, const Size(360, 780), fake);
+    testWidgets(
+      'Phone 360x780 renders CupertinoNavigationBar & 5-Tab CupertinoTabBar',
+      (tester) async {
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
+        await pumpCupertinoApp(tester, const Size(360, 780), fake);
 
-      expect(find.byType(CupertinoApp), findsOneWidget);
-      expect(find.byType(CupertinoNavigationBar), findsOneWidget);
-      expect(find.byType(CupertinoTabBar), findsOneWidget);
-      expect(find.text('工作台'), findsWidgets);
-      expect(find.text('题库'), findsWidgets);
-      expect(find.text('课程'), findsWidgets);
-      expect(find.text('错题本'), findsWidgets);
-      expect(find.text('法条'), findsWidgets);
-      expect(tester.takeException(), isNull);
-    });
+        expect(find.byType(CupertinoApp), findsOneWidget);
+        expect(find.byType(CupertinoNavigationBar), findsOneWidget);
+        expect(find.byType(CupertinoTabBar), findsOneWidget);
+        expect(find.text('工作台'), findsWidgets);
+        expect(find.text('题库'), findsWidgets);
+        expect(find.text('课程'), findsWidgets);
+        expect(find.text('错题本'), findsWidgets);
+        expect(find.text('法条'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
-    testWidgets('Pad 820x1180 renders compact sidebar rail without CupertinoTabBar',
-        (tester) async {
-      final fake = _CupertinoFakeTransport();
-      await pumpCupertinoApp(tester, const Size(820, 1180), fake);
+    testWidgets(
+      'Pad 820x1180 renders compact sidebar rail without CupertinoTabBar',
+      (tester) async {
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
+        await pumpCupertinoApp(tester, const Size(820, 1180), fake);
 
-      expect(find.byType(CupertinoTabBar), findsNothing);
-      expect(find.text('全部'), findsOneWidget);
-      expect(find.text('设置'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        expect(find.byType(CupertinoTabBar), findsNothing);
+        expect(find.text('全部'), findsOneWidget);
+        expect(find.text('设置'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Short landscape Pad 820x420 collapsed rail scrolls cleanly without RenderFlex overflow',
+      (tester) async {
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
+        await pumpCupertinoApp(tester, const Size(820, 420), fake);
+
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets(
       'Desktop 1440x900 renders translucent titlebar, 17-item sidebar, collapse & Spotlight',
       (tester) async {
-        final fake = _CupertinoFakeTransport();
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         await pumpCupertinoApp(
           tester,
           const Size(1440, 900),
@@ -386,7 +220,6 @@ void main() {
         expect(find.text('Ctrl+K'), findsOneWidget);
         expect(kCupertinoNavDestinations.length, 17);
 
-        // Open Ctrl+K Spotlight modal
         await tester.tap(find.text('Ctrl+K'));
         await tester.pumpAndSettle();
         expect(find.text('切换浅色/深色/系统'), findsOneWidget);
@@ -395,12 +228,13 @@ void main() {
     );
   });
 
-  group('Cupertino Full 21-Route Smoke & Login Flow Tests', () {
-    const all21Routes = <String>[
+  group('Cupertino Full 23-Route Smoke & Login Flow Tests', () {
+    const all23Routes = <String>[
       '/',
       '/login',
       '/exercise/p1?title=TestPaper',
       '/question-bank',
+      '/data-report',
       '/personal-bank',
       '/laws-recite',
       '/selected-case',
@@ -408,7 +242,8 @@ void main() {
       '/settings',
       '/courses',
       '/course/pkg1?title=DemoCourse',
-      '/course/pkg1/lesson/l1?title=DemoLesson',
+      '/course/pkg1/daily-question?skuId=sku-88&title=DemoCourse',
+      '/course/pkg1/lesson/l1?title=DemoLesson&skuId=sku-1&startPos=90&isLive=true',
       '/schedule',
       '/watch-history',
       '/course-notes',
@@ -420,103 +255,604 @@ void main() {
       '/news',
     ];
 
-    testWidgets('All 21 routes render cleanly in pure Cupertino mode without exceptions',
-        (tester) async {
-      tester.view.physicalSize = const Size(1280, 840);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
+    testWidgets(
+      'All 23 routes render cleanly in pure Cupertino mode without exceptions',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 840);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
 
-      for (final route in all21Routes) {
-        final fake = _CupertinoFakeTransport();
+        for (final route in all23Routes) {
+          final fake = FakeQingMeiTransport(
+            storedPrefs: const ClientPreferences(
+              uiDesignStyle: UiDesignStyle.cupertino,
+            ),
+          );
+          final container = ProviderContainer(
+            overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+          );
+          await container
+              .read(preferencesProvider.notifier)
+              .setUiDesignStyle(UiDesignStyle.cupertino);
+
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: QingMeiApp(
+                skipBootstrap: true,
+                initialLocation: route,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'Route $route threw an exception in Cupertino mode',
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+          container.dispose();
+          await fake.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'CupertinoLoginPage preserves QR countdown and auto-resends SMS after captcha',
+      (tester) async {
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
-        await container
-            .read(preferencesProvider.notifier)
-            .setUiDesignStyle(UiDesignStyle.cupertino);
+        addTearDown(container.dispose);
+
+        var captchaCount = 0;
 
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
-            child: QingMeiApp(
-              skipBootstrap: true,
-              initialLocation: route,
+            child: CupertinoApp(
+              theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+              home: CupertinoLoginPage(
+                captchaDialogLauncher: (
+                  context, {
+                  required region,
+                  required sceneId,
+                  required prefix,
+                  scriptUrl,
+                  hintMessage,
+                }) async {
+                  captchaCount += 1;
+                  return 'cupertino-captcha-token';
+                },
+              ),
             ),
           ),
         );
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump(const Duration(seconds: 2));
 
-        expect(
-          tester.takeException(),
-          isNull,
-          reason: 'Route $route threw an exception in Cupertino mode',
+        expect(find.textContaining('二维码有效期还剩'), findsOneWidget);
+
+        await tester.tap(find.text('手机验证码登录'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byType(CupertinoTextField).first,
+          '138 0013 8000',
         );
-        container.dispose();
-      }
-    });
+        await tester.tap(find.text('获取验证码'));
+        await tester.pumpAndSettle();
 
-    testWidgets('CupertinoLoginPage preserves QR countdown and auto-resends SMS after captcha',
-        (tester) async {
-      final fake = _CupertinoFakeTransport();
-      final container = ProviderContainer(
-        overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
-      );
-      addTearDown(container.dispose);
+        expect(captchaCount, 1);
+        expect(fake.countCalls('auth_send_sms'), 2);
+        expect(find.textContaining('重发'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
 
-      var captchaCount = 0;
+  group('Cupertino P0/P1 Regression Tests', () {
+    testWidgets(
+      'P0-12: CupertinoQaPage detail modal fetches study_qa_detail exactly once (no microtask storm)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
 
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: CupertinoApp(
-            theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
-            home: CupertinoLoginPage(
-              captchaDialogLauncher: (
-                context, {
-                required region,
-                required sceneId,
-                required prefix,
-                scriptUrl,
-                hintMessage,
-              }) async {
-                captchaCount += 1;
-                return 'cupertino-captcha-token';
-              },
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+            child: CupertinoApp(
+              theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+              home: const CupertinoPageScaffold(child: CupertinoQaPage()),
             ),
           ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 2));
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.textContaining('二维码有效期还剩'), findsOneWidget);
+        expect(find.text('正当防卫与紧急避险的界限是什么？'), findsOneWidget);
+        await tester.tap(find.text('正当防卫与紧急避险的界限是什么？'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
 
-      await tester.tap(find.text('手机验证码登录'));
-      await tester.pumpAndSettle();
+        expect(fake.countCalls('study_qa_detail'), 1);
+        expect(find.text('编辑原问'), findsOneWidget);
+        expect(find.text('感谢并结束'), findsOneWidget);
+        expect(find.text('继续追问'), findsOneWidget);
+        expect(find.text('评价'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
-      await tester.enterText(
-        find.byType(CupertinoTextField).first,
-        '138 0013 8000',
-      );
-      await tester.tap(find.text('获取验证码'));
-      await tester.pumpAndSettle();
+    testWidgets(
+      'P0-14: Consecutive showCupertinoToast calls never leave a toast permanently stuck',
+      (tester) async {
+        late BuildContext hostCtx;
+        await tester.pumpWidget(
+          CupertinoApp(
+            theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+            home: CupertinoPageScaffold(
+              child: Builder(
+                builder: (ctx) {
+                  hostCtx = ctx;
+                  return const Center(child: Text('ToastHost'));
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      expect(captchaCount, 1);
-      expect(
-        fake.invokedMethods.where((m) => m == 'auth_send_sms').length,
-        2,
-      );
-      expect(find.textContaining('重发'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        showCupertinoToast(
+          hostCtx,
+          '第一条提示',
+          duration: const Duration(milliseconds: 400),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('第一条提示'), findsOneWidget);
+
+        // Immediately trigger a second toast before the first expires
+        showCupertinoToast(
+          hostCtx,
+          '第二条提示',
+          duration: const Duration(milliseconds: 400),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('第一条提示'), findsNothing);
+        expect(find.text('第二条提示'), findsOneWidget);
+
+        // After the second toast duration elapses, it must cleanly disappear
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.text('第二条提示'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P0-15: CupertinoLessonPlayerWidget binds controller seekTo and emits non-ended heartbeat on dispose',
+      (tester) async {
+        final ctrl = QingMeiLessonPlayerController();
+        final positions = <int>[];
+        final heartbeats = <(int, int, bool)>[];
+        const info = LessonPlayInfo(
+          lessonId: 'L-CUP',
+          title: 'Cupertino 播放测试',
+          fileId: '387702300000000222',
+          psign: 'jwt',
+          lastPlayPosition: 90,
+          durationSecs: 1200,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: CupertinoApp(
+              theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+              home: CupertinoPageScaffold(
+                child: CupertinoLessonPlayerWidget(
+                  playInfo: info,
+                  controller: ctrl,
+                  onPositionChanged: positions.add,
+                  onHeartbeat: ({
+                    required positionSecs,
+                    required durationSecs,
+                    required playbackRate,
+                    required isPaused,
+                    required isEnded,
+                    required viewTimeMs,
+                  }) {
+                    heartbeats.add((positionSecs, durationSecs, isEnded));
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('01:30 / 20:00'), findsOneWidget);
+
+        // External AI timestamp seek via QingMeiLessonPlayerController.seekTo
+        await ctrl.seekTo(240);
+        await tester.pumpAndSettle();
+        expect(find.text('04:00 / 20:00'), findsOneWidget);
+        expect(positions.last, 240);
+        expect(ctrl.currentPositionSecs, 240);
+
+        // Dispose must emit heartbeat with pos=240, dur=1200, isEnded=false
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(heartbeats, isNotEmpty);
+        expect(heartbeats.last.$1, 240);
+        expect(heartbeats.last.$2, 1200);
+        expect(heartbeats.last.$3, isFalse);
+      },
+    );
+
+    testWidgets(
+      'P0-16: CupertinoQuestionBankPage forwards practiceSettings (count/excludeDone/onlyWrong) into exercise route',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
+        final container = ProviderContainer(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const QingMeiApp(
+              skipBootstrap: true,
+              initialLocation: '/question-bank',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.textContaining('出题 '));
+        await tester.pumpAndSettle();
+        expect(find.text('出题设置'), findsOneWidget);
+
+        // Toggle "跳过已做题目" and "仅刷错题"
+        final switches = find.byType(CupertinoSwitch);
+        expect(switches, findsNWidgets(2));
+        await tester.tap(switches.at(0));
+        await tester.tap(switches.at(1));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+
+        // Launch exercise from subject card
+        await tester.tap(find.text('刷题').first);
+        await tester.pumpAndSettle();
+
+        final paperParams = fake.lastParamsFor('exercise_get_paper');
+        final settings = paperParams?['settings'] as Map<String, dynamic>?;
+        expect(settings, isNotNull);
+        expect(settings!['excludeDone'], isTrue);
+        expect(settings['onlyWrong'], isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    test(
+      'P0-18: Captcha URL whitelist sanitizes untrusted URLs and navigation policies enforce allowed hosts',
+      () {
+        expect(
+          QingMeiWebViewEnv.sanitizeAliyunCaptchaScriptUrl(
+            'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js',
+          ),
+          'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js',
+        );
+        expect(
+          QingMeiWebViewEnv.sanitizeAliyunCaptchaScriptUrl(
+            'http://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js',
+          ),
+          QingMeiWebViewEnv.defaultAliyunCaptchaScriptUrl,
+        );
+        expect(
+          QingMeiWebViewEnv.sanitizeAliyunCaptchaScriptUrl(
+            'https://evil.example.com/malicious.js',
+          ),
+          QingMeiWebViewEnv.defaultAliyunCaptchaScriptUrl,
+        );
+        expect(
+          QingMeiWebViewEnv.sanitizeAliyunCaptchaScriptUrl(
+            'https://user:pass@o.alicdn.com/evil.js',
+          ),
+          QingMeiWebViewEnv.defaultAliyunCaptchaScriptUrl,
+        );
+        expect(
+          QingMeiWebViewEnv.sanitizeAliyunCaptchaScriptUrl('javascript:alert(1)'),
+          QingMeiWebViewEnv.defaultAliyunCaptchaScriptUrl,
+        );
+
+        expect(
+          QingMeiWebViewEnv.isAllowedCaptchaNavigation(
+            Uri.parse('http://127.0.0.1:45678/token/index.html'),
+            loopbackPort: 45678,
+          ),
+          isTrue,
+        );
+        expect(
+          QingMeiWebViewEnv.isAllowedCaptchaNavigation(
+            Uri.parse('https://evil.example.com/phish'),
+            loopbackPort: 45678,
+          ),
+          isFalse,
+        );
+        expect(
+          QingMeiWebViewEnv.isAllowedPlayerNavigation(
+            Uri.parse('https://cdn.jsdelivr.net/npm/hls.js'),
+            loopbackPort: 45678,
+          ),
+          isTrue,
+        );
+        expect(
+          QingMeiWebViewEnv.isAllowedPlayerNavigation(
+            Uri.parse('https://evil.example.com/redirect'),
+            loopbackPort: 45678,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'P0-19: CupertinoLawsRecitePage refreshes law tree after sync, shows phone sync button & reacts to exam switch',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var synced = false;
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+          overrides: {
+            'law_get_tree': (_, _) => synced
+                ? [
+                    {
+                      'id': 'cat-civil',
+                      'title': '民商法类',
+                      'nodeType': 0,
+                      'children': [],
+                    },
+                  ]
+                : <dynamic>[],
+            'law_sync_statutes': (_, _) {
+              synced = true;
+              return {'version': '2026.2', 'totalLaws': 1, 'totalArticles': 10};
+            },
+          },
+        );
+        addTearDown(fake.dispose);
+        final container = ProviderContainer(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: CupertinoApp(
+              theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+              home: const CupertinoPageScaffold(
+                child: CupertinoLawsRecitePage(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('暂无法条目录树'), findsOneWidget);
+        expect(find.text('同步'), findsOneWidget);
+        final treeCallsBeforeSync = fake.countCalls('law_get_tree');
+
+        await tester.tap(find.text('同步'));
+        await tester.pumpAndSettle();
+
+        expect(fake.countCalls('law_sync_statutes'), 1);
+        expect(fake.countCalls('law_get_tree'), greaterThan(treeCallsBeforeSync));
+        expect(find.text('民商法类'), findsOneWidget);
+
+        // Switching business type reloads recite data
+        final reciteCallsBefore = fake.countCalls('law_recite_subjects');
+        container.read(sessionProvider.notifier).state = const AuthSessionInfo(
+          isAuthenticated: true,
+          businessType: BusinessType.fashuo,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          fake.countCalls('law_recite_subjects'),
+          greaterThan(reciteCallsBefore),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Router skuId/specId compatibility passes specId & startPos to CupertinoLessonPlayerPage',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
+        final container = ProviderContainer(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const QingMeiApp(
+              skipBootstrap: true,
+              initialLocation:
+                  '/course/pkg1/lesson/l1?skuId=sku-legacy-99&startPos=180&isLive=true&title=Demo',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final playParams = fake.lastParamsFor('course_lesson_play_info');
+        expect(playParams?['sku_id'], 'sku-legacy-99');
+        expect(find.text('03:00 / 30:00'), findsOneWidget);
+        expect(find.text('进入直播间'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Material & Cupertino parity contract: PersonalBank wrong delete & SelectedCase Fashuo guard',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        // 1. CupertinoPersonalBankPage supports wrong-redo and single wrong deletion
+        final fakePb = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fakePb.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [qingMeiTransportProvider.overrideWithValue(fakePb)],
+            child: CupertinoApp(
+              theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+              home: const CupertinoPageScaffold(
+                child: CupertinoPersonalBankPage(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('错题整组重刷'), findsOneWidget);
+        await tester.tap(find.byIcon(CupertinoIcons.trash).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(CupertinoDialogAction).last);
+        await tester.pumpAndSettle();
+        expect(fakePb.invokedMethods, contains('pb_delete_wrong_question'));
+
+        // 2. CupertinoSelectedCasePage guards Fashuo mode identically to Material SelectedCasePage
+        final fakeSc = FakeQingMeiTransport(
+          businessType: BusinessType.fashuo,
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fakeSc.dispose);
+        final container = ProviderContainer(
+          overrides: [qingMeiTransportProvider.overrideWithValue(fakeSc)],
+        );
+        addTearDown(container.dispose);
+        container.read(sessionProvider.notifier).state = const AuthSessionInfo(
+          isAuthenticated: true,
+          businessType: BusinessType.fashuo,
+        );
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: CupertinoApp(
+              theme: QingMeiCupertinoTheme.build(UiThemeMode.light),
+              home: const CupertinoPageScaffold(
+                child: CupertinoSelectedCasePage(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('精选案例仅适用于法考主观题'), findsOneWidget);
+        expect(find.text('切换至法考'), findsOneWidget);
+
+        // 3. Cross-style contract test over QingMeiApp for both Material and Cupertino
+        for (final style in UiDesignStyle.values) {
+          final fakeStyle = FakeQingMeiTransport(
+            storedPrefs: ClientPreferences(uiDesignStyle: style),
+          );
+          final c = ProviderContainer(
+            overrides: [qingMeiTransportProvider.overrideWithValue(fakeStyle)],
+          );
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: c,
+              child: const QingMeiApp(
+                skipBootstrap: true,
+                initialLocation: '/selected-case',
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            fakeStyle.invokedMethods,
+            contains('qb_selected_cases'),
+            reason: 'SelectedCase contract failed for $style',
+          );
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+          c.dispose();
+          await fakeStyle.dispose();
+        }
+      },
+    );
   });
 
   group('UI Performance, Theme Caching & Zero-Ghosting Tab Switching Tests', () {
-    test('Material & Cupertino theme factories return cached identical instances', () {
+    test('Material & Cupertino theme factories return cached identical instances',
+        () {
       expect(identical(QingMeiTheme.light(), QingMeiTheme.light()), isTrue);
       expect(identical(QingMeiTheme.dark(), QingMeiTheme.dark()), isTrue);
       expect(
@@ -552,7 +888,12 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final fake = _CupertinoFakeTransport();
+        final fake = FakeQingMeiTransport(
+          storedPrefs: const ClientPreferences(
+            uiDesignStyle: UiDesignStyle.cupertino,
+          ),
+        );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -569,34 +910,24 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final initialExpressCalls = fake.invokedMethods
-            .where((m) => m == 'session_navbar_express')
-            .length;
+        final initialExpressCalls = fake.countCalls('session_navbar_express');
         expect(initialExpressCalls, 1);
 
-        // Switch to 题库 (/question-bank)
         await tester.tap(find.text('题库').first);
         await tester.pumpAndSettle();
-        final qbLobbyCallsAfterFirstVisit =
-            fake.invokedMethods.where((m) => m == 'qb_lobby').length;
+        final qbLobbyCallsAfterFirstVisit = fake.countCalls('qb_lobby');
 
-        // Switch back to 工作台 (/) -> must reuse cached Home branch (zero extra express calls)
         await tester.tap(find.text('工作台').first);
         await tester.pumpAndSettle();
         expect(
-          fake.invokedMethods.where((m) => m == 'session_navbar_express').length,
+          fake.countCalls('session_navbar_express'),
           initialExpressCalls,
         );
 
-        // Switch back to 题库 -> must reuse cached QuestionBank branch (zero extra qb_lobby calls)
         await tester.tap(find.text('题库').first);
         await tester.pumpAndSettle();
-        expect(
-          fake.invokedMethods.where((m) => m == 'qb_lobby').length,
-          qbLobbyCallsAfterFirstVisit,
-        );
+        expect(fake.countCalls('qb_lobby'), qbLobbyCallsAfterFirstVisit);
 
-        // Ensure opaque surfaces are rendered and zero BackdropFilter remains in shell chrome
         expect(find.byType(BackdropFilter), findsNothing);
         expect(tester.takeException(), isNull);
       },
@@ -612,11 +943,12 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final fake = _CupertinoFakeTransport(
+        final fake = FakeQingMeiTransport(
           storedPrefs: const ClientPreferences(
             uiDesignStyle: UiDesignStyle.material,
           ),
         );
+        addTearDown(fake.dispose);
         final container = ProviderContainer(
           overrides: [qingMeiTransportProvider.overrideWithValue(fake)],
         );
@@ -630,19 +962,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final initialExpressCalls = fake.invokedMethods
-            .where((m) => m == 'session_navbar_express')
-            .length;
+        final initialExpressCalls = fake.countCalls('session_navbar_express');
         expect(initialExpressCalls, 1);
 
-        // Switch to 题库 then back to 工作台
         await tester.tap(find.text('题库').first);
         await tester.pumpAndSettle();
         await tester.tap(find.text('工作台').first);
         await tester.pumpAndSettle();
 
         expect(
-          fake.invokedMethods.where((m) => m == 'session_navbar_express').length,
+          fake.countCalls('session_navbar_express'),
           initialExpressCalls,
         );
         expect(tester.takeException(), isNull);

@@ -19,10 +19,15 @@ void showCupertinoToast(
   if (overlay == null) return;
 
   _activeToastTimer?.cancel();
-  _activeToastEntry?.remove();
+  _activeToastTimer = null;
+  final prevEntry = _activeToastEntry;
   _activeToastEntry = null;
+  if (prevEntry != null && prevEntry.mounted) {
+    prevEntry.remove();
+  }
 
-  final entry = OverlayEntry(
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
     builder: (ctx) => _CupertinoToastBanner(
       message: message,
       isError: isError,
@@ -32,9 +37,12 @@ void showCupertinoToast(
   overlay.insert(entry);
 
   _activeToastTimer = Timer(duration, () {
-    if (_activeToastEntry == entry) {
-      entry.remove();
+    if (identical(_activeToastEntry, entry)) {
+      _activeToastTimer = null;
       _activeToastEntry = null;
+    }
+    if (entry.mounted) {
+      entry.remove();
     }
   });
 }
@@ -75,9 +83,6 @@ class _CupertinoToastBannerState extends State<_CupertinoToastBanner>
 
   @override
   void dispose() {
-    _activeToastTimer?.cancel();
-    _activeToastTimer = null;
-    _activeToastEntry = null;
     _ctrl.dispose();
     super.dispose();
   }

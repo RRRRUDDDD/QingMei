@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -22,13 +23,11 @@ class CupertinoExperiencePage extends ConsumerStatefulWidget {
 
 class _CupertinoExperiencePageState
     extends ConsumerState<CupertinoExperiencePage> {
+  final PaginatedListController<ExperiencePostSummary> _listCtrl =
+      PaginatedListController<ExperiencePostSummary>();
+  final RequestGenerationGuard _detailGuard = RequestGenerationGuard();
   List<ExperienceCategoryTab> _tabs = const [];
   String? _selectedCategoryId;
-  final List<ExperiencePostSummary> _posts = [];
-  bool _loading = true;
-  Object? _error;
-  int _pageNum = 1;
-  bool _hasMore = false;
 
   ExperiencePostDetail? _activeDetail;
   bool _loadingDetail = false;
@@ -37,6 +36,13 @@ class _CupertinoExperiencePageState
   void initState() {
     super.initState();
     Future.microtask(_loadInitial);
+  }
+
+  @override
+  void dispose() {
+    _detailGuard.invalidate();
+    _listCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _loadInitial() async {
@@ -48,41 +54,26 @@ class _CupertinoExperiencePageState
   }
 
   Future<void> _loadPosts({required bool reset}) async {
-    if (reset) {
-      setState(() {
-        _loading = true;
-        _error = null;
-        _pageNum = 1;
-      });
-    }
-    try {
-      final next = reset ? 1 : _pageNum + 1;
-      final res = await ref.read(qingMeiApiProvider).expList(
-            categoryId: _selectedCategoryId,
+    final categoryId = _selectedCategoryId;
+    final ok = await _listCtrl.load(
+      reset: reset,
+      fetcher: (next) => ref.read(qingMeiApiProvider).expList(
+            categoryId: categoryId,
             pageNum: next,
             pageSize: 20,
-          );
-      if (!mounted) return;
-      setState(() {
-        if (reset) _posts.clear();
-        _posts.addAll(res.records);
-        _pageNum = next;
-        _hasMore = res.hasMore;
-        _loading = false;
-      });
-      if (reset &&
-          _posts.isNotEmpty &&
-          QingMeiBreakpoints.supportsMasterDetail(
-            MediaQuery.sizeOf(context).width,
-          )) {
-        _openDetail(_posts.first.id, openSheetOnPhone: false);
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e;
-        _loading = false;
-      });
+          ),
+      onLoadMoreError: (e) {
+        if (mounted) showCupertinoToast(context, '加载更多失败：$e', isError: true);
+      },
+    );
+    if (ok &&
+        reset &&
+        mounted &&
+        _listCtrl.items.isNotEmpty &&
+        QingMeiBreakpoints.supportsMasterDetail(
+          MediaQuery.sizeOf(context).width,
+        )) {
+      _openDetail(_listCtrl.items.first.id, openSheetOnPhone: false);
     }
   }
 
@@ -90,10 +81,11 @@ class _CupertinoExperiencePageState
     String postId, {
     required bool openSheetOnPhone,
   }) async {
+    final token = _detailGuard.next();
     setState(() => _loadingDetail = true);
     try {
       final detail = await ref.read(qingMeiApiProvider).expDetail(postId);
-      if (!mounted) return;
+      if (!mounted || !_detailGuard.isCurrent(token)) return;
       setState(() {
         _activeDetail = detail;
         _loadingDetail = false;
@@ -109,7 +101,7 @@ class _CupertinoExperiencePageState
         );
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_detailGuard.isCurrent(token)) return;
       setState(() => _loadingDetail = false);
       showCupertinoToast(context, '加载经验贴失败：$e', isError: true);
     }
@@ -121,47 +113,39 @@ class _CupertinoExperiencePageState
     try {
       await ref.read(qingMeiApiProvider).expLike(post.id, nextLiked);
       if (!mounted) return;
-      setState(() {
-        final idx = _posts.indexWhere((e) => e.id == post.id);
-        if (idx >= 0) {
-          final p = _posts[idx];
-          _posts[idx] = ExperiencePostSummary(
-            id: p.id,
-            title: p.title,
-            summary: p.summary,
-            categoryId: p.categoryId,
-            categoryName: p.categoryName,
-            categoryNames: p.categoryNames,
-            authorName: p.authorName,
-            authorAvatar: p.authorAvatar,
-            scoreBadge: p.scoreBadge,
-            examYear: p.examYear,
-            readCount: p.readCount,
-            likeCount: (p.likeCount + (nextLiked ? 1 : -1)).clamp(0, 1 << 30),
+      ExperiencePostSummary updatedSummary(ExperiencePostSummary s) =>
+          ExperiencePostSummary(
+            id: s.id,
+            title: s.title,
+            summary: s.summary,
+            categoryId: s.categoryId,
+            categoryName: s.categoryName,
+            categoryNames: s.categoryNames,
+            authorName: s.authorName,
+            authorAvatar: s.authorAvatar,
+            scoreBadge: s.scoreBadge,
+            examYear: s.examYear,
+            readCount: s.readCount,
+            likeCount: (s.likeCount + (nextLiked ? 1 : -1)).clamp(0, 1 << 30),
             isLiked: nextLiked,
-            coverUrl: p.coverUrl,
-            publishedAt: p.publishedAt,
+            coverUrl: s.coverUrl,
+            publishedAt: s.publishedAt,
           );
-        }
-        if (_activeDetail?.summary.id == post.id) {
-          final s = _activeDetail!.summary;
+      _listCtrl.updateItems(
+        (cur) => [
+          for (final item in cur)
+            if (item.id == post.id) updatedSummary(item) else item,
+        ],
+      );
+      if (_activeDetail?.summary.id == post.id) {
+        setState(() {
           _activeDetail = ExperiencePostDetail(
-            summary: ExperiencePostSummary(
-              id: s.id,
-              title: s.title,
-              summary: s.summary,
-              authorName: s.authorName,
-              scoreBadge: s.scoreBadge,
-              readCount: s.readCount,
-              likeCount: (s.likeCount + (nextLiked ? 1 : -1)).clamp(0, 1 << 30),
-              isLiked: nextLiked,
-              publishedAt: s.publishedAt,
-            ),
+            summary: updatedSummary(_activeDetail!.summary),
             contentHtml: _activeDetail!.contentHtml,
             tags: _activeDetail!.tags,
           );
-        }
-      });
+        });
+      }
     } catch (e) {
       if (mounted) showCupertinoToast(context, '点赞失败：$e', isError: true);
     }
@@ -211,31 +195,39 @@ class _CupertinoExperiencePageState
             const SizedBox(height: 12),
           ],
           Expanded(
-            child: _loading
-                ? const CupertinoLoadingView()
-                : _error != null
-                    ? CupertinoErrorView(
-                        error: _error!,
-                        onRetry: () => _loadPosts(reset: true),
-                      )
-                    : _posts.isEmpty
-                        ? const CupertinoEmptyView(
-                            icon: CupertinoIcons.sparkles,
-                            title: '暂无经验贴',
-                          )
-                        : isWide
-                            ? Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  SizedBox(
-                                    width: 360,
-                                    child: _buildList(p, openSheet: false),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(child: _buildWideReader(p)),
-                                ],
-                              )
-                            : _buildList(p, openSheet: true),
+            child: ListenableBuilder(
+              listenable: _listCtrl,
+              builder: (context, _) {
+                final state = _listCtrl.state;
+                if (state.loading) return const CupertinoLoadingView();
+                if (state.error != null) {
+                  return CupertinoErrorView(
+                    error: state.error!,
+                    onRetry: () => _loadPosts(reset: true),
+                  );
+                }
+                if (state.items.isEmpty) {
+                  return const CupertinoEmptyView(
+                    icon: CupertinoIcons.sparkles,
+                    title: '暂无经验贴',
+                  );
+                }
+                if (isWide) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 360,
+                        child: _buildList(state, p, openSheet: false),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(child: _buildWideReader(p)),
+                    ],
+                  );
+                }
+                return _buildList(state, p, openSheet: true);
+              },
+            ),
           ),
         ],
       ),
@@ -269,21 +261,29 @@ class _CupertinoExperiencePageState
     );
   }
 
-  Widget _buildList(QingMeiCupertinoPalette p, {required bool openSheet}) {
+  Widget _buildList(
+    PaginatedListState<ExperiencePostSummary> state,
+    QingMeiCupertinoPalette p, {
+    required bool openSheet,
+  }) {
+    final posts = state.items;
     return ListView.separated(
       padding: const EdgeInsets.only(bottom: 24),
-      itemCount: _posts.length + (_hasMore ? 1 : 0),
+      itemCount: posts.length + (state.hasMore ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, i) {
-        if (i == _posts.length) {
+        if (i == posts.length) {
           return Center(
             child: CupertinoButton.tinted(
-              onPressed: () => _loadPosts(reset: false),
-              child: const Text('加载更多', style: TextStyle(fontSize: 13.5)),
+              onPressed:
+                  state.loadingMore ? null : () => _loadPosts(reset: false),
+              child: state.loadingMore
+                  ? const CupertinoActivityIndicator(radius: 8)
+                  : const Text('加载更多', style: TextStyle(fontSize: 13.5)),
             ),
           );
         }
-        final post = _posts[i];
+        final post = posts[i];
         final selected = !openSheet && _activeDetail?.summary.id == post.id;
         return CupertinoGroupedCard(
           padding: const EdgeInsets.all(14),

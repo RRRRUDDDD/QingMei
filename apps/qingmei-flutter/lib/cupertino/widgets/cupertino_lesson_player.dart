@@ -10,7 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/course_models.dart';
+import '../../core/state/app_providers.dart';
 import '../../core/theme/cupertino_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/webview/webview_env.dart';
@@ -24,12 +26,14 @@ class CupertinoLessonPlayerWidget extends ConsumerStatefulWidget {
     required this.playInfo,
     this.controller,
     this.onPositionChanged,
+    this.onHeartbeat,
     this.compact = false,
   });
 
   final LessonPlayInfo playInfo;
   final QingMeiLessonPlayerController? controller;
   final ValueChanged<int>? onPositionChanged;
+  final LessonPlaybackHeartbeatCallback? onHeartbeat;
   final bool compact;
 
   @override
@@ -43,12 +47,13 @@ class _CupertinoLessonPlayerWidgetState
 
   bool _audioOnly = false;
   double _speed = 1.0;
-  bool _isPlaying = false;
   bool _isFullscreen = false;
   bool _preparing = true;
-  int _positionSecs = 0;
-  int _durationSecs = 0;
   String? _playerError;
+
+  late final ValueNotifier<({int position, int duration})> _progressNotifier;
+  late final LessonHeartbeatManager _heartbeatManager;
+  PlayerFullscreenNotifier? _fullscreenNotifier;
 
   WebViewEnvironment? _windowsEnv;
   LoopbackHtmlHost? _loopbackHost;
@@ -56,47 +61,89 @@ class _CupertinoLessonPlayerWidgetState
   String? _initialWindowsUrl;
   String? _initialAndroidHtml;
 
+  int get _positionSecs => _progressNotifier.value.position;
+  int get _durationSecs => _progressNotifier.value.duration;
+
+  void _setProgress({int? position, int? duration}) {
+    final cur = _progressNotifier.value;
+    final nextPos = position ?? cur.position;
+    final nextDur =
+        (duration != null && duration > 0) ? duration : cur.duration;
+    if (nextPos != cur.position || nextDur != cur.duration) {
+      _progressNotifier.value = (position: nextPos, duration: nextDur);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _positionSecs = widget.playInfo.lastPlayPosition;
-    _durationSecs = widget.playInfo.durationSecs;
-    _bindController();
+    _fullscreenNotifier = ref.read(playerFullscreenProvider.notifier);
+    _progressNotifier = ValueNotifier<({int position, int duration})>((
+      position: widget.playInfo.lastPlayPosition,
+      duration: widget.playInfo.durationSecs,
+    ));
+    _heartbeatManager = LessonHeartbeatManager(
+      onHeartbeat: widget.onHeartbeat,
+      initialPositionSecs: widget.playInfo.lastPlayPosition,
+      initialDurationSecs: widget.playInfo.durationSecs,
+    );
+    _bindController(widget.controller);
     _prepareInitialLoad();
   }
 
-  void _bindController() {
-    // Allow external AI timestamp & note seek callbacks via public methods.
-    widget.controller?.currentPositionSecs = _positionSecs;
+  void _bindController(QingMeiLessonPlayerController? controller) {
+    controller?.currentPositionSecs = _positionSecs;
+    controller?.attach(onSeek: seekTo, onPause: pause);
   }
 
   @override
   void didUpdateWidget(covariant CupertinoLessonPlayerWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _heartbeatManager.onHeartbeat = widget.onHeartbeat;
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.detach(onSeek: seekTo, onPause: pause);
+      _bindController(widget.controller);
+    }
     if (oldWidget.playInfo.lessonId != widget.playInfo.lessonId ||
         oldWidget.playInfo.fileId != widget.playInfo.fileId ||
         oldWidget.playInfo.playUrl != widget.playInfo.playUrl) {
-      _positionSecs = widget.playInfo.lastPlayPosition;
-      _durationSecs = widget.playInfo.durationSecs;
+      _heartbeatManager.switchLesson(
+        nextPositionSecs: widget.playInfo.lastPlayPosition,
+        nextDurationSecs: widget.playInfo.durationSecs,
+        previousCallback: oldWidget.onHeartbeat,
+      );
+      _setProgress(
+        position: widget.playInfo.lastPlayPosition,
+        duration: widget.playInfo.durationSecs,
+      );
+      widget.controller?.currentPositionSecs = widget.playInfo.lastPlayPosition;
+      _audioOnly = false;
+      _speed = 1.0;
       _playerError = null;
+      unawaited(_setWakelock(false));
       _reloadCurrentPlayInfo();
     }
   }
 
   @override
   void dispose() {
+    _heartbeatManager.dispose();
+    widget.controller?.detach(onSeek: seekTo, onPause: pause);
     if (_isFullscreen) {
-      _restoreSystemAfterFullscreen();
+      _restoreSystemAfterFullscreen(fromDispose: true);
     }
     unawaited(_setWakelock(false));
     unawaited(_loopbackHost?.close());
     _loopbackHost = null;
     _webController = null;
+    _progressNotifier.dispose();
     super.dispose();
   }
 
   Future<void> _setWakelock(bool enable) async {
-    if (QingMeiWebViewEnv.isTestEnv) return;
+    if (QingMeiWebViewEnv.isTestEnv || !QingMeiWebViewEnv.isSupportedPlatform) {
+      return;
+    }
     try {
       if (enable) {
         await WakelockPlus.enable();
@@ -132,24 +179,28 @@ class _CupertinoLessonPlayerWidgetState
       if (QingMeiWebViewEnv.isWindows) {
         final env =
             _windowsEnv ?? await QingMeiWebViewEnv.ensureWindowsEnvironment();
+        if (!mounted) return;
         if (env == null) {
-          if (mounted) {
-            setState(() {
-              _preparing = false;
-              _playerError = '未检测到 WebView2 运行时，无法播放课程视频';
-            });
-          }
+          setState(() {
+            _preparing = false;
+            _playerError = '未检测到 WebView2 运行时，无法播放课程视频';
+          });
           return;
         }
         final host = _loopbackHost ??= LoopbackHtmlHost();
         final url = await host.serve(html);
-        if (mounted) {
-          setState(() {
-            _windowsEnv = env;
-            _initialWindowsUrl = url;
-            _preparing = false;
-          });
+        if (!mounted) {
+          unawaited(host.close());
+          if (identical(_loopbackHost, host)) {
+            _loopbackHost = null;
+          }
+          return;
         }
+        setState(() {
+          _windowsEnv = env;
+          _initialWindowsUrl = url;
+          _preparing = false;
+        });
       } else if (QingMeiWebViewEnv.isAndroid) {
         if (mounted) {
           setState(() {
@@ -193,9 +244,16 @@ class _CupertinoLessonPlayerWidgetState
       if (QingMeiWebViewEnv.isWindows) {
         final host = _loopbackHost ??= LoopbackHtmlHost();
         final url = await host.serve(html);
-        await _webController!.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+        if (!mounted) {
+          unawaited(host.close());
+          if (identical(_loopbackHost, host)) {
+            _loopbackHost = null;
+          }
+          return;
+        }
+        await _webController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
       } else if (QingMeiWebViewEnv.isAndroid) {
-        await _webController!.loadData(
+        await _webController?.loadData(
           data: html,
           baseUrl: WebUri('https://www.zhumavip.com/'),
         );
@@ -218,19 +276,40 @@ class _CupertinoLessonPlayerWidgetState
           final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
           widget.controller?.currentPositionSecs = pos;
           widget.onPositionChanged?.call(pos);
-          setState(() {
-            _positionSecs = pos;
-            if (dur > 0) _durationSecs = dur;
-          });
+          _heartbeatManager.onTimeUpdate(
+            positionSecs: pos,
+            durationSecs: dur > 0 ? dur : null,
+          );
+          _setProgress(position: pos, duration: dur > 0 ? dur : null);
         case 'duration':
           final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
-          if (dur > 0) setState(() => _durationSecs = dur);
+          if (dur > 0) {
+            _heartbeatManager.onDurationChanged(dur);
+            _setProgress(duration: dur);
+          }
+        case 'ratechange':
+          final rate = (decoded['rate'] as num?)?.toDouble();
+          if (rate != null && rate > 0) {
+            _heartbeatManager.onRateChanged(rate);
+            if ((rate - _speed).abs() >= 0.01) {
+              setState(() => _speed = rate);
+            }
+          }
         case 'playing':
           final playing = decoded['playing'] == true;
-          if (playing != _isPlaying) {
-            setState(() => _isPlaying = playing);
+          if (playing != _heartbeatManager.isPlaying) {
             unawaited(_setWakelock(playing));
+            _heartbeatManager.onPlayingChanged(playing);
           }
+        case 'ended':
+          final pos = (decoded['position'] as num?)?.toInt() ?? _positionSecs;
+          final dur = (decoded['duration'] as num?)?.toInt() ?? _durationSecs;
+          _setProgress(position: pos, duration: dur > 0 ? dur : null);
+          unawaited(_setWakelock(false));
+          _heartbeatManager.onEnded(
+            positionSecs: pos,
+            durationSecs: dur > 0 ? dur : null,
+          );
         case 'error':
           final msg = decoded['message']?.toString();
           if (msg != null && msg.isNotEmpty) {
@@ -246,12 +325,16 @@ class _CupertinoLessonPlayerWidgetState
     if (_isFullscreen) return;
     _isFullscreen = true;
     if (QingMeiWebViewEnv.isAndroid) {
-      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+      unawaited(
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
       unawaited(SystemChrome.setPreferredOrientations(const [
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]));
     } else if (QingMeiWebViewEnv.isWindows) {
+      if (!widget.compact) {
+        _fullscreenNotifier?.setFullscreen(true);
+      }
       try {
         WindowManager.instance.getCurrent()?.isFullScreen = true;
       } catch (_) {}
@@ -259,7 +342,7 @@ class _CupertinoLessonPlayerWidgetState
     if (mounted) setState(() {});
   }
 
-  void _restoreSystemAfterFullscreen() {
+  void _restoreSystemAfterFullscreen({required bool fromDispose}) {
     _isFullscreen = false;
     if (QingMeiWebViewEnv.isAndroid) {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
@@ -273,19 +356,44 @@ class _CupertinoLessonPlayerWidgetState
       try {
         WindowManager.instance.getCurrent()?.isFullScreen = false;
       } catch (_) {}
+      if (!widget.compact) {
+        final notifier = _fullscreenNotifier;
+        if (notifier == null) return;
+        if (fromDispose) {
+          Future.microtask(() {
+            try {
+              notifier.setFullscreen(false);
+            } catch (_) {}
+          });
+        } else {
+          notifier.setFullscreen(false);
+        }
+      }
     }
   }
 
   Future<void> seekTo(int seconds) async {
+    if (!mounted) return;
     final maxSecs = _durationSecs > 0 ? _durationSecs : 86400;
     final target = seconds.clamp(0, maxSecs);
-    setState(() => _positionSecs = target);
+    _setProgress(position: target);
+    _heartbeatManager.onTimeUpdate(positionSecs: target);
     widget.controller?.currentPositionSecs = target;
     widget.onPositionChanged?.call(target);
     if (_webController != null) {
       try {
         await _webController!.evaluateJavascript(
           source: 'window.__qmSeek && window.__qmSeek($target);',
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> pause() async {
+    if (_webController != null) {
+      try {
+        await _webController!.evaluateJavascript(
+          source: 'window.__qmPause && window.__qmPause();',
         );
       } catch (_) {}
     }
@@ -323,8 +431,9 @@ class _CupertinoLessonPlayerWidgetState
         ),
       ),
     );
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() => _speed = picked);
+    _heartbeatManager.onRateChanged(picked);
     if (_webController != null) {
       try {
         await _webController!.evaluateJavascript(
@@ -349,6 +458,17 @@ class _CupertinoLessonPlayerWidgetState
   Widget build(BuildContext context) {
     final p = context.qmCupertino;
     final info = widget.playInfo;
+    final desktopFullscreen =
+        !widget.compact && QingMeiWebViewEnv.isWindows && _isFullscreen;
+
+    final stage = ColoredBox(
+      color: const Color(0xFF0B1110),
+      child: _buildStage(p),
+    );
+
+    if (desktopFullscreen) {
+      return SizedBox.expand(child: stage);
+    }
 
     return Container(
       decoration: BoxDecoration(
@@ -365,10 +485,7 @@ class _CupertinoLessonPlayerWidgetState
         children: [
           AspectRatio(
             aspectRatio: 16 / 9,
-            child: ColoredBox(
-              color: const Color(0xFF0B1110),
-              child: _buildStage(p),
-            ),
+            child: stage,
           ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -387,39 +504,44 @@ class _CupertinoLessonPlayerWidgetState
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CupertinoButton.tinted(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
+                ValueListenableBuilder<({int position, int duration})>(
+                  valueListenable: _progressNotifier,
+                  builder: (context, progress, _) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CupertinoButton.tinted(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        minimumSize: Size.zero,
+                        onPressed: () => seekTo(progress.position - 15),
+                        child: const Text('-15s',
+                            style: TextStyle(fontSize: 12.5)),
                       ),
-                      minimumSize: Size.zero,
-                      onPressed: () => seekTo(_positionSecs - 15),
-                      child: const Text('-15s', style: TextStyle(fontSize: 12.5)),
-                    ),
-                    const SizedBox(width: 6),
-                    CupertinoButton.tinted(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
+                      const SizedBox(width: 6),
+                      CupertinoButton.tinted(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        minimumSize: Size.zero,
+                        onPressed: () => seekTo(progress.position + 15),
+                        child: const Text('+15s',
+                            style: TextStyle(fontSize: 12.5)),
                       ),
-                      minimumSize: Size.zero,
-                      onPressed: () => seekTo(_positionSecs + 15),
-                      child: const Text('+15s', style: TextStyle(fontSize: 12.5)),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '${formatDurationSecs(_positionSecs)} / ${formatDurationSecs(_durationSecs)}',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: p.secondaryLabel,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        decoration: TextDecoration.none,
+                      const SizedBox(width: 10),
+                      Text(
+                        '${formatDurationSecs(progress.position)} / ${formatDurationSecs(progress.duration)}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: p.secondaryLabel,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          decoration: TextDecoration.none,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 Row(
                   mainAxisSize: MainAxisSize.min,
@@ -521,13 +643,19 @@ class _CupertinoLessonPlayerWidgetState
           mediaPlaybackRequiresUserGesture: false,
           allowsInlineMediaPlayback: true,
           useHybridComposition: true,
+          useShouldOverrideUrlLoading: true,
+        ),
+        shouldOverrideUrlLoading: (_, action) async =>
+            QingMeiWebViewEnv.playerNavigationPolicy(
+          action,
+          loopbackPort: _loopbackHost?.port,
         ),
         gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
           Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
         },
         onEnterFullscreen: (_) => _onEnterFullscreen(),
         onExitFullscreen: (_) {
-          _restoreSystemAfterFullscreen();
+          _restoreSystemAfterFullscreen(fromDispose: false);
           if (mounted) setState(() {});
         },
         onWebViewCreated: (controller) {

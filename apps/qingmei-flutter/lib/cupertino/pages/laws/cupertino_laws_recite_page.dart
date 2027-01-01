@@ -4,6 +4,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -48,6 +49,8 @@ class _CupertinoLawsRecitePageState
   bool _loadingArticles = false;
 
   // Recite cards state
+  final _reciteGuard = RequestGenerationGuard();
+  final _searchGuard = RequestGenerationGuard();
   bool _loadingRecite = false;
   Object? _reciteError;
   ReciteGraspStats? _stats;
@@ -66,6 +69,8 @@ class _CupertinoLawsRecitePageState
   @override
   void dispose() {
     _debounce?.cancel();
+    _reciteGuard.invalidate();
+    _searchGuard.invalidate();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -142,6 +147,8 @@ class _CupertinoLawsRecitePageState
         _lawVersion = info;
         _syncingLaws = false;
       });
+      await _loadLawTree();
+      if (!mounted) return;
       showCupertinoToast(context, '法条库已同步（共 ${info.totalArticles} 条）');
     } catch (e) {
       if (!mounted) return;
@@ -156,6 +163,7 @@ class _CupertinoLawsRecitePageState
 
   Future<void> _searchStatutes(String raw) async {
     final kw = raw.trim();
+    final token = _searchGuard.next();
     if (kw.isEmpty) {
       setState(() {
         _hits = const [];
@@ -172,14 +180,14 @@ class _CupertinoLawsRecitePageState
       final res = await ref
           .read(qingMeiApiProvider)
           .lawSearchOffline(LawSearchQuery(keywords: kw, limit: 50));
-      if (!mounted) return;
+      if (!mounted || !_searchGuard.isCurrent(token)) return;
       setState(() {
         _hits = res;
         _selectedHit = res.isNotEmpty ? res.first : null;
         _searching = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_searchGuard.isCurrent(token)) return;
       setState(() {
         _lawError = e;
         _searching = false;
@@ -187,7 +195,11 @@ class _CupertinoLawsRecitePageState
     }
   }
 
-  Future<void> _loadReciteData() async {
+  Future<void> _loadReciteData({bool resetSubject = false}) async {
+    final token = _reciteGuard.next();
+    if (resetSubject) {
+      _selectedSubjectId = null;
+    }
     setState(() {
       _loadingRecite = true;
       _reciteError = null;
@@ -195,15 +207,16 @@ class _CupertinoLawsRecitePageState
     try {
       final biz = ref.read(activeBusinessTypeProvider);
       final api = ref.read(qingMeiApiProvider);
-      List<ReciteSubjectOption> subjects = _reciteSubjects;
+      List<ReciteSubjectOption> subjects = resetSubject ? const [] : _reciteSubjects;
       try {
         subjects = await api.lawReciteSubjects(businessType: biz);
       } catch (_) {}
+      if (!mounted || !_reciteGuard.isCurrent(token)) return;
       final results = await Future.wait([
         api.lawReciteStats(),
         api.lawReciteCards(subjectId: _selectedSubjectId),
       ]);
-      if (!mounted) return;
+      if (!mounted || !_reciteGuard.isCurrent(token)) return;
       setState(() {
         _reciteSubjects = subjects;
         _stats = results[0] as ReciteGraspStats;
@@ -213,7 +226,7 @@ class _CupertinoLawsRecitePageState
         _loadingRecite = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_reciteGuard.isCurrent(token)) return;
       setState(() {
         _reciteError = e;
         _loadingRecite = false;
@@ -237,6 +250,35 @@ class _CupertinoLawsRecitePageState
           );
       if (!mounted) return;
       setState(() {
+        final prevStatus = card.graspStatus;
+        if (status != null && status != prevStatus && _stats != null) {
+          var grasped = _stats!.graspedCount;
+          var notGrasped = _stats!.notGraspedCount;
+          var unlearned = _stats!.unlearnedCount;
+          switch (prevStatus) {
+            case ReciteGraspStatus.grasped:
+              if (grasped > 0) grasped -= 1;
+            case ReciteGraspStatus.notGrasped:
+              if (notGrasped > 0) notGrasped -= 1;
+            case ReciteGraspStatus.unlearned:
+              if (unlearned > 0) unlearned -= 1;
+          }
+          switch (status) {
+            case ReciteGraspStatus.grasped:
+              grasped += 1;
+            case ReciteGraspStatus.notGrasped:
+              notGrasped += 1;
+            case ReciteGraspStatus.unlearned:
+              unlearned += 1;
+          }
+          _stats = ReciteGraspStats(
+            totalCards: _stats!.totalCards,
+            graspedCount: grasped,
+            notGraspedCount: notGrasped,
+            unlearnedCount: unlearned,
+            importantCount: _stats!.importantCount,
+          );
+        }
         _cards = [
           for (final c in _cards)
             if (c.id == card.id)
@@ -256,6 +298,11 @@ class _CupertinoLawsRecitePageState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadReciteData(resetSubject: true);
+      }
+    });
     final p = context.qmCupertino;
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
@@ -344,58 +391,66 @@ class _CupertinoLawsRecitePageState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        CupertinoSlidingSegmentedControl<int>(
-          groupValue: _lawSubMode,
-          children: const {
-            0: Padding(
-              padding: EdgeInsets.symmetric(vertical: 4),
-              child: Text('目录树浏览', style: TextStyle(fontSize: 12.5)),
-            ),
-            1: Padding(
-              padding: EdgeInsets.symmetric(vertical: 4),
-              child: Text('关键词检索', style: TextStyle(fontSize: 12.5)),
-            ),
-          },
-          onValueChanged: (v) {
-            if (v == null) return;
-            setState(() => _lawSubMode = v);
-            if (v == 0 && _lawTree.isEmpty && !_loadingTree) {
-              _loadLawTree();
-            }
-          },
-        ),
-        const SizedBox(height: 10),
-        if (_lawSubMode == 0)
-          Expanded(child: _buildCupertinoLawTree(p, isWide, fontScale))
-        else ...[
         Row(
           children: [
             Expanded(
-              child: CupertinoSearchTextField(
-                controller: _searchCtrl,
-                placeholder: '全文检索法条（如：表见代理、正当防卫、第584条）',
-                onChanged: (v) {
-                  _debounce?.cancel();
-                  _debounce = Timer(
-                    const Duration(milliseconds: 280),
-                    () => _searchStatutes(v),
-                  );
+              child: CupertinoSlidingSegmentedControl<int>(
+                groupValue: _lawSubMode,
+                children: const {
+                  0: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 4),
+                    child: Text('目录树浏览', style: TextStyle(fontSize: 12.5)),
+                  ),
+                  1: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 4),
+                    child: Text('关键词检索', style: TextStyle(fontSize: 12.5)),
+                  ),
                 },
-                onSubmitted: _searchStatutes,
+                onValueChanged: (v) {
+                  if (v == null) return;
+                  setState(() => _lawSubMode = v);
+                  if (v == 0 && _lawTree.isEmpty && !_loadingTree) {
+                    _loadLawTree();
+                  }
+                },
               ),
             ),
             if (isPhone) ...[
               const SizedBox(width: 8),
               CupertinoButton.tinted(
-                padding: const EdgeInsets.all(8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 minimumSize: const Size(34, 34),
                 onPressed: _syncingLaws ? null : _syncStatutes,
                 child: _syncingLaws
                     ? const CupertinoActivityIndicator(radius: 7)
-                    : const Icon(CupertinoIcons.cloud_download, size: 17),
+                    : const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(CupertinoIcons.cloud_download, size: 15),
+                          SizedBox(width: 4),
+                          Text('同步', style: TextStyle(fontSize: 12)),
+                        ],
+                      ),
               ),
             ],
           ],
+        ),
+        const SizedBox(height: 10),
+        if (_lawSubMode == 0)
+          Expanded(child: _buildCupertinoLawTree(p, isWide, fontScale))
+        else ...[
+        CupertinoSearchTextField(
+          controller: _searchCtrl,
+          placeholder: '全文检索法条（如：表见代理、正当防卫、第584条）',
+          onChanged: (v) {
+            _debounce?.cancel();
+            _debounce = Timer(
+              const Duration(milliseconds: 280),
+              () => _searchStatutes(v),
+            );
+          },
+          onSubmitted: _searchStatutes,
         ),
         const SizedBox(height: 12),
         Expanded(
@@ -490,34 +545,77 @@ class _CupertinoLawsRecitePageState
       return const CupertinoLoadingView(message: '加载法条目录树...');
     }
     if (_lawTree.isEmpty) {
-      return const CupertinoEmptyView(
+      return CupertinoEmptyView(
         icon: CupertinoIcons.book,
         title: '暂无法条目录树',
-        subtitle: '点击右上角「同步离线法条」即可按分类、法律、编章节浏览',
+        subtitle: '同步离线法条后即可按分类、法律、编章节浏览',
+        action: CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+          onPressed: _syncingLaws ? null : _syncStatutes,
+          child: Text(
+            _syncingLaws ? '同步法条中...' : '立即同步离线法条',
+            style: const TextStyle(fontSize: 13.5),
+          ),
+        ),
       );
     }
 
-    Widget buildNode(
-      LawTreeNode node, {
+    final visibleRows = <({
+      LawTreeNode node,
+      int depth,
+      String effId,
+      String effTitle,
+      bool hasAncestorLaw,
+    })>[];
+
+    void flatten(
+      List<LawTreeNode> nodes, {
       int depth = 0,
       String? ancestorLawId,
       String? ancestorLawTitle,
     }) {
-      final isCategory = node.nodeType == 0;
-      final isLaw = node.nodeType == 1;
-      final isLeaf = node.nodeType == 4;
-      final effId = isLaw ? node.id : (ancestorLawId ?? node.id);
-      final effTitle = isLaw ? node.title : (ancestorLawTitle ?? node.title);
-      final expanded = _expandedTreeIds.contains(node.id);
-      final hasChildren = node.children.isNotEmpty;
-      final selected = _selectedLawId == effId &&
-          ((isLaw && _selectedChapterTitle == null) ||
-              (!isLaw && !isCategory && _selectedChapterTitle == node.title));
+      for (final node in nodes) {
+        final isLaw = node.nodeType == 1;
+        final effId = isLaw ? node.id : (ancestorLawId ?? node.id);
+        final effTitle = isLaw ? node.title : (ancestorLawTitle ?? node.title);
+        visibleRows.add((
+          node: node,
+          depth: depth,
+          effId: effId,
+          effTitle: effTitle,
+          hasAncestorLaw: ancestorLawId != null,
+        ));
+        if (node.children.isNotEmpty && _expandedTreeIds.contains(node.id)) {
+          flatten(
+            node.children,
+            depth: depth + 1,
+            ancestorLawId: effId,
+            ancestorLawTitle: effTitle,
+          );
+        }
+      }
+    }
 
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          GestureDetector(
+    flatten(_lawTree);
+
+    final treePane = CupertinoGroupedCard(
+      padding: const EdgeInsets.all(10),
+      child: ListView.builder(
+        itemCount: visibleRows.length,
+        itemBuilder: (ctx, idx) {
+          final row = visibleRows[idx];
+          final node = row.node;
+          final isCategory = node.nodeType == 0;
+          final isLaw = node.nodeType == 1;
+          final isLeaf = node.nodeType == 4;
+          final expanded = _expandedTreeIds.contains(node.id);
+          final hasChildren = node.children.isNotEmpty;
+          final selected = _selectedLawId == row.effId &&
+              ((isLaw && _selectedChapterTitle == null) ||
+                  (!isLaw &&
+                      !isCategory &&
+                      _selectedChapterTitle == node.title));
+          return GestureDetector(
             onTap: () {
               if (hasChildren) {
                 setState(() {
@@ -530,17 +628,17 @@ class _CupertinoLawsRecitePageState
               }
               if (!isCategory) {
                 _selectLawNode(
-                  lawId: effId,
-                  lawTitle: effTitle,
-                  chapterTitle: isLaw || (isLeaf && ancestorLawId == null)
+                  lawId: row.effId,
+                  lawTitle: row.effTitle,
+                  chapterTitle: isLaw || (isLeaf && !row.hasAncestorLaw)
                       ? null
                       : node.title,
-                  isLeaf: isLeaf && ancestorLawId == null,
+                  isLeaf: isLeaf && !row.hasAncestorLaw,
                 );
               }
             },
             child: Container(
-              padding: EdgeInsets.fromLTRB(10.0 + depth * 12.0, 8, 10, 8),
+              padding: EdgeInsets.fromLTRB(10.0 + row.depth * 12.0, 8, 10, 8),
               decoration: BoxDecoration(
                 color: selected ? p.accentTint : CupertinoColors.transparent,
                 borderRadius: BorderRadius.circular(8),
@@ -563,8 +661,8 @@ class _CupertinoLawsRecitePageState
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: depth == 0 ? 14 : 13,
-                        fontWeight: depth <= 1 || selected
+                        fontSize: row.depth == 0 ? 14 : 13,
+                        fontWeight: row.depth <= 1 || selected
                             ? FontWeight.w600
                             : FontWeight.w400,
                         color: selected ? p.accent : p.label,
@@ -575,25 +673,8 @@ class _CupertinoLawsRecitePageState
                 ],
               ),
             ),
-          ),
-          if (hasChildren && expanded)
-            for (final ch in node.children)
-              buildNode(
-                ch,
-                depth: depth + 1,
-                ancestorLawId: effId,
-                ancestorLawTitle: effTitle,
-              ),
-        ],
-      );
-    }
-
-    final treePane = CupertinoGroupedCard(
-      padding: const EdgeInsets.all(10),
-      child: ListView(
-        children: [
-          for (final root in _lawTree) buildNode(root),
-        ],
+          );
+        },
       ),
     );
 

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -22,7 +23,8 @@ class CupertinoQuestionBankPage extends ConsumerStatefulWidget {
 
 class _CupertinoQuestionBankPageState
     extends ConsumerState<CupertinoQuestionBankPage> {
-  BusinessType? _loadedBiz;
+  final _bizGuard = RequestGenerationGuard();
+  final _pastExamsGuard = RequestGenerationGuard();
   int _activeSegment = 0; // 0: 考点刷题, 1: 历年真题, 2: 智能组卷
 
   // Lobby & Catalog
@@ -60,6 +62,7 @@ class _CupertinoQuestionBankPageState
   void initState() {
     super.initState();
     Future.microtask(() {
+      if (!mounted) return;
       final prefs = ref.read(preferencesProvider);
       _practiceSettings = PracticeSettings(
         questionCount: prefs.defaultQuestionCount,
@@ -68,9 +71,16 @@ class _CupertinoQuestionBankPageState
     });
   }
 
+  @override
+  void dispose() {
+    _bizGuard.invalidate();
+    _pastExamsGuard.invalidate();
+    super.dispose();
+  }
+
   Future<void> _loadAllForCurrentBiz() async {
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
+    final token = _bizGuard.next();
     _expandedSubjectIds.clear();
     _subjectTrees.clear();
     _selectedSmartSubjects.clear();
@@ -79,13 +89,14 @@ class _CupertinoQuestionBankPageState
     _selectedSmartDifficulty = null;
 
     await Future.wait([
-      _loadLobby(biz),
+      _loadLobby(biz, token: token),
       _loadPastExams(biz),
-      _loadSmartVolumes(biz),
+      _loadSmartVolumes(biz, token: token),
     ]);
   }
 
-  Future<void> _loadLobby(BusinessType biz) async {
+  Future<void> _loadLobby(BusinessType biz, {int? token}) async {
+    final reqToken = token ?? _bizGuard.current;
     if (mounted) {
       setState(() {
         _loadingLobby = true;
@@ -94,13 +105,13 @@ class _CupertinoQuestionBankPageState
     }
     try {
       final lobby = await ref.read(qingMeiApiProvider).qbLobby(biz);
-      if (!mounted) return;
+      if (!mounted || !_bizGuard.isCurrent(reqToken)) return;
       setState(() {
         _lobby = lobby;
         _loadingLobby = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_bizGuard.isCurrent(reqToken)) return;
       setState(() {
         _lobbyError = e;
         _loadingLobby = false;
@@ -109,6 +120,7 @@ class _CupertinoQuestionBankPageState
   }
 
   Future<void> _loadPastExams(BusinessType biz) async {
+    final token = _pastExamsGuard.next();
     if (mounted) {
       setState(() {
         _loadingPastExams = true;
@@ -119,13 +131,13 @@ class _CupertinoQuestionBankPageState
       final groups = await ref
           .read(qingMeiApiProvider)
           .qbPastExams(biz, isSubjective: _pastExamsSubjective);
-      if (!mounted) return;
+      if (!mounted || !_pastExamsGuard.isCurrent(token)) return;
       setState(() {
         _pastExams = groups;
         _loadingPastExams = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_pastExamsGuard.isCurrent(token)) return;
       setState(() {
         _pastExamsError = e;
         _loadingPastExams = false;
@@ -133,7 +145,8 @@ class _CupertinoQuestionBankPageState
     }
   }
 
-  Future<void> _loadSmartVolumes(BusinessType biz) async {
+  Future<void> _loadSmartVolumes(BusinessType biz, {int? token}) async {
+    final reqToken = token ?? _bizGuard.current;
     if (mounted) {
       setState(() {
         _loadingSmart = true;
@@ -146,14 +159,14 @@ class _CupertinoQuestionBankPageState
         api.qbSmartVolumeFilters(biz),
         api.qbSmartVolumes(biz),
       ]);
-      if (!mounted) return;
+      if (!mounted || !_bizGuard.isCurrent(reqToken)) return;
       setState(() {
         _smartFilters = results[0] as SmartVolumeFilterOptions;
         _smartVolumes = results[1] as List<SmartVolumeCatalogItem>;
         _loadingSmart = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_bizGuard.isCurrent(reqToken)) return;
       setState(() {
         _smartError = e;
         _loadingSmart = false;
@@ -214,6 +227,14 @@ class _CupertinoQuestionBankPageState
       'subjective': '$isSubjective',
       'kindId': '$kindId',
       'code': '${code ?? kindId}',
+      'questionCount': '${_practiceSettings.questionCount}',
+      if (_practiceSettings.startYear != null)
+        'startYear': '${_practiceSettings.startYear}',
+      if (_practiceSettings.endYear != null)
+        'endYear': '${_practiceSettings.endYear}',
+      if (_practiceSettings.excludeDone) 'excludeDone': 'true',
+      if (_practiceSettings.onlyWrong) 'onlyWrong': 'true',
+      if (_practiceSettings.deduplicateKnowledge) 'deduplicateKnowledge': 'true',
       if (questionTypeId != null && questionTypeId.isNotEmpty)
         'questionTypeId': questionTypeId,
     };
@@ -225,7 +246,9 @@ class _CupertinoQuestionBankPageState
     setState(() => _generatingSmart = true);
     try {
       final biz = ref.read(activeBusinessTypeProvider);
-      final created = await ref.read(qingMeiApiProvider).qbGenerateSmartVolume(
+      final paper = await ref
+          .read(qingMeiApiProvider)
+          .qbGenerateSmartVolumePaper(
             SmartVolumeRequest(
               businessType: biz,
               subjectIds: _selectedSmartSubjects.toList(),
@@ -237,12 +260,27 @@ class _CupertinoQuestionBankPageState
             ),
           );
       if (!mounted) return;
+      final created = SmartVolumeCatalogItem(
+        id: paper.paperId,
+        title: paper.title.isNotEmpty ? paper.title : '智能组卷',
+        totalCount: paper.questions.length,
+        doneCount: 0,
+      );
       setState(() {
-        _smartVolumes = [created, ..._smartVolumes];
+        _smartVolumes = [
+          created,
+          ..._smartVolumes.where((e) => e.id != created.id),
+        ];
         _generatingSmart = false;
       });
       showCupertinoToast(context, '已生成试卷：「${created.title}」');
-      _openExercise(created.id, created.title, isSubjective: false);
+      _openExercise(
+        paper.paperId,
+        created.title,
+        isSubjective: paper.isSubjective,
+        kindId: 1,
+        code: 9,
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _generatingSmart = false);
@@ -352,10 +390,12 @@ class _CupertinoQuestionBankPageState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadAllForCurrentBiz();
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz) {
-      Future.microtask(_loadAllForCurrentBiz);
-    }
 
     final p = context.qmCupertino;
     final width = MediaQuery.sizeOf(context).width;
@@ -459,7 +499,17 @@ class _CupertinoQuestionBankPageState
                     ),
                   ),
                   if (isPhone) ...[
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
+                    CupertinoButton.tinted(
+                      padding: const EdgeInsets.all(8),
+                      minimumSize: const Size(34, 34),
+                      onPressed: () => context.push('/data-report'),
+                      child: const Icon(
+                        CupertinoIcons.chart_bar_alt_fill,
+                        size: 17,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
                     CupertinoButton.tinted(
                       padding: const EdgeInsets.all(8),
                       minimumSize: const Size(34, 34),

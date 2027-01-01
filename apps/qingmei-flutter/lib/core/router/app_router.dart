@@ -574,6 +574,9 @@ GoRouter createQingMeiRouter({
                   courseId: courseId,
                   specId: specId,
                   lessonTitle: title,
+                  isSubVideo: isSubVideo,
+                  isLive: isLive,
+                  initialPositionSecs: startPos,
                 ),
               );
             },

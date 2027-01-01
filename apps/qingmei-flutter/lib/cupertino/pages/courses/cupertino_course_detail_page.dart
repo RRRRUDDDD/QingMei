@@ -88,9 +88,23 @@ class _CupertinoCourseDetailPageState
       if (_detail?.courseId.isNotEmpty == true) 'courseId': _detail!.courseId,
       if ((_detail?.skuId ?? widget.skuId)?.isNotEmpty == true)
         'specId': (_detail?.skuId ?? widget.skuId)!,
+      if (lesson.isSubVideo) 'isSubVideo': 'true',
+      if (lesson.isLive) 'isLive': 'true',
     };
     context.push(
       '/course/$pkgEnc/lesson/$lessonEnc?${Uri(queryParameters: params).query}',
+    );
+  }
+
+  void _openDailyQuestion(String title) {
+    final pkgEnc = Uri.encodeComponent(widget.packageId);
+    final sku = _detail?.skuId ?? widget.skuId;
+    final params = <String, String>{
+      'title': title,
+      if (sku != null && sku.isNotEmpty) 'skuId': sku,
+    };
+    context.push(
+      '/course/$pkgEnc/daily-question?${Uri(queryParameters: params).query}',
     );
   }
 
@@ -150,17 +164,7 @@ class _CupertinoCourseDetailPageState
                         vertical: 6,
                       ),
                       minimumSize: Size.zero,
-                      onPressed: () {
-                        final pkgEnc = Uri.encodeComponent(widget.packageId);
-                        final sku = _detail?.skuId ?? widget.skuId;
-                        final params = <String, String>{
-                          'title': title,
-                          if (sku != null && sku.isNotEmpty) 'skuId': sku,
-                        };
-                        context.push(
-                          '/course/$pkgEnc/daily-question?${Uri(queryParameters: params).query}',
-                        );
-                      },
+                      onPressed: () => _openDailyQuestion(title),
                       child: const Text('每日一题', style: TextStyle(fontSize: 13)),
                     ),
                   ],
@@ -179,14 +183,33 @@ class _CupertinoCourseDetailPageState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (isPhone) ...[
-                          Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                              color: p.label,
-                              decoration: TextDecoration.none,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  title,
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.label,
+                                    decoration: TextDecoration.none,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              CupertinoButton.tinted(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                minimumSize: Size.zero,
+                                onPressed: () => _openDailyQuestion(title),
+                                child: const Text(
+                                  '每日一题',
+                                  style: TextStyle(fontSize: 12.5),
+                                ),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 6),
                         ],

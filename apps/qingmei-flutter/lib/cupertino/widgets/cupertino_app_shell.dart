@@ -273,10 +273,12 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
       };
 
   Future<void> _openSpotlight() async {
+    final isFashuo = ref.read(activeBusinessTypeProvider) == BusinessType.fashuo;
     await showCupertinoDialog<void>(
       context: context,
       barrierDismissible: true,
       builder: (ctx) => _SpotlightPaletteModal(
+        isFashuo: isFashuo,
         onNavigate: (route) {
           Navigator.of(ctx).pop();
           context.go(route);
@@ -915,44 +917,54 @@ class _CupertinoAppShellState extends ConsumerState<CupertinoAppShell> {
     QingMeiCupertinoPalette p,
   ) {
     final primaries = kCupertinoPrimaryDestinations;
-    return Column(
-      children: [
-        const SizedBox(height: 10),
-        for (final item in primaries) ...[
-          _CupertinoRailItem(
-            item: item,
-            selected: currentDest.route == item.route,
-            onTap: () {
-              HapticFeedback.selectionClick();
-              context.go(item.route);
-            },
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: IntrinsicHeight(
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+                for (final item in primaries) ...[
+                  _CupertinoRailItem(
+                    item: item,
+                    selected: currentDest.route == item.route,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      context.go(item.route);
+                    },
+                  ),
+                  const SizedBox(height: 4),
+                ],
+                const Spacer(),
+                _CupertinoRailIconAction(
+                  icon: CupertinoIcons.search,
+                  label: '搜索',
+                  selected: false,
+                  onTap: _openSpotlight,
+                ),
+                const SizedBox(height: 4),
+                _CupertinoRailIconAction(
+                  icon: CupertinoIcons.square_grid_2x2,
+                  label: '全部',
+                  selected:
+                      !kCupertinoPrimaryRoutes.contains(currentDest.route) &&
+                          currentDest.route != '/settings',
+                  onTap: () => _openDirectorySheet(currentDest),
+                ),
+                const SizedBox(height: 4),
+                _CupertinoRailIconAction(
+                  icon: CupertinoIcons.gear_alt_fill,
+                  label: '设置',
+                  selected: currentDest.route == '/settings',
+                  onTap: () => context.go('/settings'),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
           ),
-          const SizedBox(height: 4),
-        ],
-        const Spacer(),
-        _CupertinoRailIconAction(
-          icon: CupertinoIcons.search,
-          label: '搜索',
-          selected: false,
-          onTap: _openSpotlight,
         ),
-        const SizedBox(height: 4),
-        _CupertinoRailIconAction(
-          icon: CupertinoIcons.square_grid_2x2,
-          label: '全部',
-          selected: !kCupertinoPrimaryRoutes.contains(currentDest.route) &&
-              currentDest.route != '/settings',
-          onTap: () => _openDirectorySheet(currentDest),
-        ),
-        const SizedBox(height: 4),
-        _CupertinoRailIconAction(
-          icon: CupertinoIcons.gear_alt_fill,
-          label: '设置',
-          selected: currentDest.route == '/settings',
-          onTap: () => context.go('/settings'),
-        ),
-        const SizedBox(height: 12),
-      ],
+      ),
     );
   }
 
@@ -1236,12 +1248,14 @@ class _CupertinoUserChip extends StatelessWidget {
 
 class _SpotlightPaletteModal extends StatefulWidget {
   const _SpotlightPaletteModal({
+    required this.isFashuo,
     required this.onNavigate,
     required this.onCycleTheme,
     required this.onToggleExam,
     required this.onFlushSync,
   });
 
+  final bool isFashuo;
   final ValueChanged<String> onNavigate;
   final VoidCallback onCycleTheme;
   final VoidCallback onToggleExam;
@@ -1266,6 +1280,7 @@ class _SpotlightPaletteModalState extends State<_SpotlightPaletteModal> {
     final p = context.qmCupertino;
     final q = _query.trim().toLowerCase();
     final matched = kCupertinoNavDestinations.where((item) {
+      if (widget.isFashuo && item.route == '/selected-case') return false;
       if (q.isEmpty) return true;
       return item.label.toLowerCase().contains(q) ||
           item.group.toLowerCase().contains(q) ||

@@ -1,8 +1,9 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/theme/cupertino_theme.dart';
-import '../../core/utils/formatters.dart';
 
 /// Pure Cupertino native Flutter HTML renderer (zero WebView, zero material_ui).
 class CupertinoRichHtmlView extends StatelessWidget {
@@ -33,6 +34,13 @@ class CupertinoRichHtmlView extends StatelessWidget {
         color: color,
         decoration: TextDecoration.none,
       ),
+      onTapUrl: (url) async {
+        final uri = Uri.tryParse(url);
+        if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+        }
+        return true;
+      },
       customStylesBuilder: (element) {
         if (element.localName == 'mark') {
           return {
@@ -75,19 +83,26 @@ class CupertinoHighlightableCaseText extends StatefulWidget {
 
 class _CupertinoHighlightableCaseTextState
     extends State<CupertinoHighlightableCaseText> {
-  final Set<int> _highlighted = <int>{};
+  final CaseTextHighlightController _highlightController =
+      CaseTextHighlightController();
 
-  List<String> _splitSentences(String rawHtml) {
-    final plain = stripHtmlTags(rawHtml);
-    if (plain.isEmpty) return const [];
-    final regex = RegExp(r'[^。！？；\n]+[。！？；\n]*');
-    final matches = regex.allMatches(plain).map((m) => m.group(0)!).toList();
-    return matches.isEmpty ? [plain] : matches;
+  @override
+  void initState() {
+    super.initState();
+    _highlightController.syncHtml(widget.html);
+  }
+
+  @override
+  void didUpdateWidget(covariant CupertinoHighlightableCaseText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.html != widget.html) {
+      _highlightController.syncHtml(widget.html);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final sentences = _splitSentences(widget.html);
+    final sentences = _highlightController.sentences;
     if (sentences.isEmpty) return const SizedBox.shrink();
     final muted = widget.mutedColor ?? widget.textColor.withValues(alpha: 0.65);
 
@@ -99,7 +114,7 @@ class _CupertinoHighlightableCaseTextState
             Icon(CupertinoIcons.pencil_outline, size: 15, color: muted),
             const SizedBox(width: 6),
             Text(
-              '点击句子高亮标注（${_highlighted.length}）',
+              '点击句子高亮标注（${_highlightController.highlightedCount}）',
               style: TextStyle(
                 fontSize: 12,
                 color: muted,
@@ -107,11 +122,11 @@ class _CupertinoHighlightableCaseTextState
               ),
             ),
             const Spacer(),
-            if (_highlighted.isNotEmpty)
+            if (_highlightController.hasHighlights)
               CupertinoButton(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 minimumSize: Size.zero,
-                onPressed: () => setState(_highlighted.clear),
+                onPressed: () => setState(_highlightController.clear),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -135,16 +150,14 @@ class _CupertinoHighlightableCaseTextState
               GestureDetector(
                 onTap: () {
                   setState(() {
-                    if (!_highlighted.remove(i)) {
-                      _highlighted.add(i);
-                    }
+                    _highlightController.toggle(i);
                   });
                 },
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 140),
                   padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
                   decoration: BoxDecoration(
-                    color: _highlighted.contains(i)
+                    color: _highlightController.isHighlighted(i)
                         ? widget.highlightColor
                         : CupertinoColors.transparent,
                     borderRadius: BorderRadius.circular(4),

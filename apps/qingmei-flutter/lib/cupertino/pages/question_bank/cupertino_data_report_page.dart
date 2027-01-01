@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -21,7 +22,8 @@ class CupertinoDataReportPage extends ConsumerStatefulWidget {
 
 class _CupertinoDataReportPageState
     extends ConsumerState<CupertinoDataReportPage> {
-  BusinessType? _loadedBiz;
+  final RequestGenerationGuard _reportGuard = RequestGenerationGuard();
+  final RequestGenerationGuard _chapterGuard = RequestGenerationGuard();
   DataReportPeriod _period = DataReportPeriod.today;
   DataReportOverview? _overview;
   bool _loading = true;
@@ -37,24 +39,31 @@ class _CupertinoDataReportPageState
     Future.microtask(_loadReport);
   }
 
-  Future<void> _loadReport({DataReportPeriod? period}) async {
+  @override
+  void dispose() {
+    _reportGuard.invalidate();
+    _chapterGuard.invalidate();
+    super.dispose();
+  }
+
+  Future<void> _loadReport({DataReportPeriod? period, bool forceLoading = false}) async {
+    final token = _reportGuard.next();
     final targetPeriod = period ?? _period;
     final biz = ref.read(activeBusinessTypeProvider);
     setState(() {
       _period = targetPeriod;
-      _loading = _overview == null || _loadedBiz != biz;
+      _loading = _overview == null || forceLoading;
       _error = null;
     });
     try {
       final overview = await ref
           .read(qingMeiApiProvider)
           .qbReportOverview(biz, period: targetPeriod);
-      if (!mounted) return;
+      if (!mounted || !_reportGuard.isCurrent(token)) return;
       final tabIdx = _selectedTabIndex < overview.chapterTabs.length
           ? _selectedTabIndex
           : 0;
       setState(() {
-        _loadedBiz = biz;
         _overview = overview;
         _selectedTabIndex = tabIdx;
         _loading = false;
@@ -65,7 +74,7 @@ class _CupertinoDataReportPageState
         setState(() => _chapters = const []);
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_reportGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -77,18 +86,19 @@ class _CupertinoDataReportPageState
     BusinessType biz,
     DataReportChapterTab tab,
   ) async {
+    final token = _chapterGuard.next();
     setState(() => _loadingChapters = true);
     try {
       final list = await ref
           .read(qingMeiApiProvider)
           .qbReportChapters(biz, tab.questionTypeId, tab.catalogId);
-      if (!mounted) return;
+      if (!mounted || !_chapterGuard.isCurrent(token)) return;
       setState(() {
         _chapters = list;
         _loadingChapters = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || !_chapterGuard.isCurrent(token)) return;
       setState(() => _loadingChapters = false);
     }
   }
@@ -121,9 +131,9 @@ class _CupertinoDataReportPageState
                     child: Center(child: CupertinoActivityIndicator()),
                   );
                 }
-                if (snap.hasError) {
+                if (snap.hasError || !snap.hasData) {
                   return Text(
-                    '加载失败：${snap.error}',
+                    '加载失败：${snap.error ?? '暂无章节详情'}',
                     style: TextStyle(
                       fontSize: 13.5,
                       color: p.destructive,
@@ -257,10 +267,12 @@ class _CupertinoDataReportPageState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadReport(forceLoading: true);
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz && !_loading) {
-      Future.microtask(_loadReport);
-    }
 
     final p = context.qmCupertino;
     final width = MediaQuery.sizeOf(context).width;

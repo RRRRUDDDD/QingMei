@@ -4,11 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
 import '../../../core/theme/qingmei_theme.dart' show QingMeiBreakpoints;
 import '../../widgets/cupertino_state_views.dart';
+import '../../widgets/cupertino_toast.dart';
 
 /// Pure Apple HIG My Courses & Open Classes page built with `cupertino_ui`.
 class CupertinoMyCoursesPage extends ConsumerStatefulWidget {
@@ -21,14 +23,9 @@ class CupertinoMyCoursesPage extends ConsumerStatefulWidget {
 
 class _CupertinoMyCoursesPageState
     extends ConsumerState<CupertinoMyCoursesPage> {
-  BusinessType? _loadedBiz;
+  final PaginatedListController<CourseSummary> _listCtrl =
+      PaginatedListController<CourseSummary>();
   CourseFilterTab _tab = CourseFilterTab.all;
-  bool _loading = true;
-  bool _loadingMore = false;
-  Object? _error;
-  final List<CourseSummary> _courses = [];
-  int _pageNum = 1;
-  bool _hasMore = false;
 
   @override
   void initState() {
@@ -36,59 +33,39 @@ class _CupertinoMyCoursesPageState
     Future.microtask(() => _load(reset: true));
   }
 
+  @override
+  void dispose() {
+    _listCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _load({required bool reset}) async {
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
-    if (reset) {
-      if (mounted) {
-        setState(() {
-          _loading = true;
-          _error = null;
-          _pageNum = 1;
-        });
-      }
-    } else {
-      if (_loadingMore || !_hasMore) return;
-      setState(() => _loadingMore = true);
-    }
-
-    try {
-      final api = ref.read(qingMeiApiProvider);
-      final nextPage = reset ? 1 : _pageNum + 1;
-      final PageResult<CourseSummary> res;
-      if (_tab == CourseFilterTab.open) {
-        res = await api.courseOpenList(
-          OpenCourseQuery(
-            businessType: biz,
-            pageNum: nextPage,
-            pageSize: 20,
-          ),
-        );
-      } else {
-        res = await api.courseMyList(
+    final tab = _tab;
+    final api = ref.read(qingMeiApiProvider);
+    await _listCtrl.load(
+      reset: reset,
+      fetcher: (nextPage) {
+        if (tab == CourseFilterTab.open) {
+          return api.courseOpenList(
+            OpenCourseQuery(
+              businessType: biz,
+              pageNum: nextPage,
+              pageSize: 20,
+            ),
+          );
+        }
+        return api.courseMyList(
           biz,
-          _tab,
+          tab,
           pageNum: nextPage,
           pageSize: 20,
         );
-      }
-      if (!mounted) return;
-      setState(() {
-        if (reset) _courses.clear();
-        _courses.addAll(res.records);
-        _pageNum = nextPage;
-        _hasMore = res.hasMore;
-        _loading = false;
-        _loadingMore = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e;
-        _loading = false;
-        _loadingMore = false;
-      });
-    }
+      },
+      onLoadMoreError: (e) {
+        if (mounted) showCupertinoToast(context, '加载更多失败：$e', isError: true);
+      },
+    );
   }
 
   void _openCourse(CourseSummary c) {
@@ -104,129 +81,159 @@ class _CupertinoMyCoursesPageState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _load(reset: true);
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz) {
-      Future.microtask(() => _load(reset: true));
-    }
-
     final p = context.qmCupertino;
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
     final padH = isPhone ? 16.0 : 28.0;
+    final contentWidth = width - padH * 2;
+    final cols = contentWidth >= 960 ? 3 : (contentWidth >= 560 ? 2 : 1);
 
-    return CustomScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      slivers: [
-        CupertinoSliverRefreshControl(onRefresh: () => _load(reset: true)),
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(padH, isPhone ? 12 : 22, padH, 32),
-          sliver: SliverList(
-            delegate: SliverChildListDelegate([
-              if (!isPhone) ...[
-                CupertinoPageHeader(
-                  title: '我的课程',
-                  subtitle: '${biz.displayName}系统班与免费公开课',
-                  leadingIcon: CupertinoIcons.play_circle_fill,
-                  actions: [
-                    CupertinoButton.tinted(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      minimumSize: Size.zero,
-                      onPressed: () => context.go('/watch-history'),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(CupertinoIcons.clock, size: 15),
-                          SizedBox(width: 5),
-                          Text('观看历史', style: TextStyle(fontSize: 13)),
+    return ListenableBuilder(
+      listenable: _listCtrl,
+      builder: (context, _) {
+        final state = _listCtrl.state;
+        return CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            CupertinoSliverRefreshControl(onRefresh: () => _load(reset: true)),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(padH, isPhone ? 12 : 22, padH, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!isPhone) ...[
+                      CupertinoPageHeader(
+                        title: '我的课程',
+                        subtitle: '${biz.displayName}系统班与免费公开课',
+                        leadingIcon: CupertinoIcons.play_circle_fill,
+                        actions: [
+                          CupertinoButton.tinted(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            minimumSize: Size.zero,
+                            onPressed: () => context.go('/watch-history'),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(CupertinoIcons.clock, size: 15),
+                                SizedBox(width: 5),
+                                Text('观看历史', style: TextStyle(fontSize: 13)),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
+                      const SizedBox(height: 14),
+                    ],
+                    CupertinoSlidingSegmentedControl<CourseFilterTab>(
+                      groupValue: _tab,
+                      children: const {
+                        CourseFilterTab.all: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 6),
+                          child: Text('全部', style: TextStyle(fontSize: 13)),
+                        ),
+                        CourseFilterTab.active: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 6),
+                          child: Text('学习中', style: TextStyle(fontSize: 13)),
+                        ),
+                        CourseFilterTab.expired: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 6),
+                          child: Text('已过期', style: TextStyle(fontSize: 13)),
+                        ),
+                        CourseFilterTab.open: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 6),
+                          child: Text('公开课', style: TextStyle(fontSize: 13)),
+                        ),
+                      },
+                      onValueChanged: (t) {
+                        if (t == null || t == _tab) return;
+                        HapticFeedback.selectionClick();
+                        setState(() => _tab = t);
+                        _load(reset: true);
+                      },
                     ),
+                    const SizedBox(height: 16),
                   ],
                 ),
-                const SizedBox(height: 14),
-              ],
-              CupertinoSlidingSegmentedControl<CourseFilterTab>(
-                groupValue: _tab,
-                children: const {
-                  CourseFilterTab.all: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 6),
-                    child: Text('全部', style: TextStyle(fontSize: 13)),
-                  ),
-                  CourseFilterTab.active: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 6),
-                    child: Text('学习中', style: TextStyle(fontSize: 13)),
-                  ),
-                  CourseFilterTab.expired: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 6),
-                    child: Text('已过期', style: TextStyle(fontSize: 13)),
-                  ),
-                  CourseFilterTab.open: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 6),
-                    child: Text('公开课', style: TextStyle(fontSize: 13)),
-                  ),
-                },
-                onValueChanged: (t) {
-                  if (t == null || t == _tab) return;
-                  HapticFeedback.selectionClick();
-                  setState(() => _tab = t);
-                  _load(reset: true);
-                },
               ),
-              const SizedBox(height: 16),
-              if (_loading)
-                const CupertinoLoadingView()
-              else if (_error != null)
-                CupertinoErrorView(
-                  error: _error!,
+            ),
+            if (state.loading)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: CupertinoLoadingView(),
+              )
+            else if (state.error != null)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: CupertinoErrorView(
+                  error: state.error!,
                   onRetry: () => _load(reset: true),
-                )
-              else if (_courses.isEmpty)
-                const CupertinoEmptyView(
+                ),
+              )
+            else if (state.items.isEmpty)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: CupertinoEmptyView(
                   icon: CupertinoIcons.play_rectangle,
                   title: '暂无课程',
                   subtitle: '切换课程分组或考试类型查看其他课程',
-                )
-              else ...[
-                LayoutBuilder(
-                  builder: (ctx, constraints) {
-                    final cols = constraints.maxWidth >= 960
-                        ? 3
-                        : (constraints.maxWidth >= 560 ? 2 : 1);
-                    const gap = 12.0;
-                    final w = (constraints.maxWidth - gap * (cols - 1)) / cols;
-                    return Wrap(
-                      spacing: gap,
-                      runSpacing: gap,
-                      children: [
-                        for (final c in _courses)
-                          SizedBox(
-                            width: w,
-                            child: _buildCourseCard(c, p),
-                          ),
-                      ],
-                    );
-                  },
                 ),
-                if (_hasMore) ...[
-                  const SizedBox(height: 16),
-                  Center(
-                    child: CupertinoButton.tinted(
-                      onPressed:
-                          _loadingMore ? null : () => _load(reset: false),
-                      child: _loadingMore
-                          ? const CupertinoActivityIndicator(radius: 8)
-                          : const Text('加载更多', style: TextStyle(fontSize: 13.5)),
+              )
+            else ...[
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: padH),
+                sliver: cols == 1
+                    ? SliverList.builder(
+                        itemCount: state.items.length,
+                        itemBuilder: (ctx, i) => Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: _buildCourseCard(state.items[i], p),
+                        ),
+                      )
+                    : SliverGrid.builder(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: cols,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
+                          childAspectRatio: 0.92,
+                        ),
+                        itemCount: state.items.length,
+                        itemBuilder: (ctx, i) =>
+                            _buildCourseCard(state.items[i], p),
+                      ),
+              ),
+              if (state.hasMore)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(0, 16, 0, 32),
+                  sliver: SliverToBoxAdapter(
+                    child: Center(
+                      child: CupertinoButton.tinted(
+                        onPressed: state.loadingMore
+                            ? null
+                            : () => _load(reset: false),
+                        child: state.loadingMore
+                            ? const CupertinoActivityIndicator(radius: 8)
+                            : const Text('加载更多',
+                                style: TextStyle(fontSize: 13.5)),
+                      ),
                     ),
                   ),
-                ],
-              ],
-            ]),
-          ),
-        ),
-      ],
+                )
+              else
+                const SliverToBoxAdapter(child: SizedBox(height: 32)),
+            ],
+          ],
+        );
+      },
     );
   }
 

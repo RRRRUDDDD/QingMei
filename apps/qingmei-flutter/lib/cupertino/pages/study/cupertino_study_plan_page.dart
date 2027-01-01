@@ -1,6 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -20,7 +21,7 @@ class CupertinoStudyPlanPage extends ConsumerStatefulWidget {
 
 class _CupertinoStudyPlanPageState
     extends ConsumerState<CupertinoStudyPlanPage> {
-  BusinessType? _loadedBiz;
+  final RequestGenerationGuard _loadGuard = RequestGenerationGuard();
   bool _loading = true;
   Object? _error;
   StudyPlanSummary? _plan;
@@ -35,9 +36,15 @@ class _CupertinoStudyPlanPageState
     Future.microtask(_load);
   }
 
+  @override
+  void dispose() {
+    _loadGuard.invalidate();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    final token = _loadGuard.next();
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
     setState(() {
       _loading = true;
       _error = null;
@@ -49,7 +56,7 @@ class _CupertinoStudyPlanPageState
       if (!plan.hasPlan) {
         qs = await api.studyDiagnosticQuestions(biz);
       }
-      if (!mounted) return;
+      if (!mounted || !_loadGuard.isCurrent(token)) return;
       _answers.clear();
       for (final q in qs) {
         _answers[q.id] = q.selectedValues.toSet();
@@ -61,7 +68,7 @@ class _CupertinoStudyPlanPageState
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_loadGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -118,10 +125,12 @@ class _CupertinoStudyPlanPageState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _load();
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz) {
-      Future.microtask(_load);
-    }
     final p = context.qmCupertino;
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);

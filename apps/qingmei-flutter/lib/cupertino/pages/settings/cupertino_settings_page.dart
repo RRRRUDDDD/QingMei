@@ -96,7 +96,7 @@ class _CupertinoSettingsPageState extends ConsumerState<CupertinoSettingsPage> {
       confirmText: '清理缓存',
       isDestructive: true,
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _clearingCache = true);
     try {
@@ -122,7 +122,7 @@ class _CupertinoSettingsPageState extends ConsumerState<CupertinoSettingsPage> {
       confirmText: '退出登录',
       isDestructive: true,
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _loggingOut = true);
     await ref.read(sessionProvider.notifier).logout();

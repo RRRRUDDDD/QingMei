@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/controllers/controllers.dart';
 import '../../../core/models/models.dart';
 import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
@@ -14,6 +15,7 @@ import '../../../core/utils/formatters.dart';
 import '../../../widgets/answer_sheet.dart' show AnswerSheetItemState;
 import '../../../widgets/window_titlebar.dart' show isWindowsDesktopRuntime;
 import '../../widgets/cupertino_answer_sheet.dart';
+import '../../widgets/cupertino_lesson_player.dart';
 import '../../widgets/cupertino_modal.dart';
 import '../../widgets/cupertino_rich_content.dart';
 import '../../widgets/cupertino_state_views.dart';
@@ -90,6 +92,7 @@ class _CupertinoCbtExercisePageState
 
   // Subjective editing undo/redo & AI grading
   final Map<String, TextEditingController> _subControllers = {};
+  final Map<String, ValueNotifier<int>> _subRevisionNotifiers = {};
   final Map<String, List<String>> _undoStacks = {};
   final Map<String, List<String>> _redoStacks = {};
   final Map<String, AiSubjectiveScoreResult> _aiScores = {};
@@ -99,12 +102,15 @@ class _CupertinoCbtExercisePageState
   bool _showDesktopSheetRail = true;
 
   // Timer & submission
-  int _elapsedSecs = 0;
+  final ValueNotifier<int> _elapsedSecsNotifier = ValueNotifier<int>(0);
   Timer? _timer;
-  Timer? _subSaveDebounce;
+  final KeyedDebounceManager<String> _subSaveDebounce =
+      KeyedDebounceManager<String>();
   bool _submitting = false;
   PracticeReport? _report;
   bool _showingReport = false;
+
+  int get _elapsedSecs => _elapsedSecsNotifier.value;
 
   @override
   void initState() {
@@ -112,14 +118,27 @@ class _CupertinoCbtExercisePageState
     Future.microtask(_loadPaper);
   }
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _subSaveDebounce?.cancel();
-    _keyboardFocusNode.dispose();
+  void _disposeSubControllers() {
+    _subSaveDebounce.cancelAll();
     for (final ctrl in _subControllers.values) {
       ctrl.dispose();
     }
+    _subControllers.clear();
+    for (final n in _subRevisionNotifiers.values) {
+      n.dispose();
+    }
+    _subRevisionNotifiers.clear();
+    _undoStacks.clear();
+    _redoStacks.clear();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _subSaveDebounce.dispose();
+    _elapsedSecsNotifier.dispose();
+    _keyboardFocusNode.dispose();
+    _disposeSubControllers();
     super.dispose();
   }
 
@@ -242,13 +261,19 @@ class _CupertinoCbtExercisePageState
         );
       }
       if (!mounted) return;
+      _disposeSubControllers();
       _answers.clear();
       _subAnswers.clear();
       _markedIds.clear();
       _favoritedIds.clear();
       _notes.clear();
       for (final q in paper.questions) {
-        if (q.userAnswer?.isNotEmpty == true) _answers[q.id] = q.userAnswer!;
+        if (q.userAnswer?.isNotEmpty == true) {
+          _answers[q.id] = q.userAnswer!;
+          if (q.subQuestions.isEmpty) {
+            _subAnswers['${q.id}::main'] = q.userAnswer!;
+          }
+        }
         if (q.isMarked) _markedIds.add(q.id);
         if (q.isFavorited) _favoritedIds.add(q.id);
         if (q.noteContent?.isNotEmpty == true) _notes[q.id] = q.noteContent!;
@@ -266,11 +291,12 @@ class _CupertinoCbtExercisePageState
           }
         }
       }
+      _elapsedSecsNotifier.value =
+          initialReport?.elapsedSecs ?? paper.elapsedSecs;
       setState(() {
         _paper = paper;
         _report = initialReport;
         _showingReport = initialReport != null;
-        _elapsedSecs = initialReport?.elapsedSecs ?? paper.elapsedSecs;
         _currentIndex = 0;
         _loading = false;
       });
@@ -290,7 +316,7 @@ class _CupertinoCbtExercisePageState
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _report == null) {
-        setState(() => _elapsedSecs += 1);
+        _elapsedSecsNotifier.value = _elapsedSecsNotifier.value + 1;
       }
     });
   }
@@ -346,34 +372,65 @@ class _CupertinoCbtExercisePageState
     );
   }
 
+  ValueNotifier<int> _revisionNotifierForSub(String key) {
+    return _subRevisionNotifiers.putIfAbsent(key, () => ValueNotifier<int>(0));
+  }
+
+  void _syncSubAnswerValue(String qId, String subId, String value) {
+    final key = '$qId::$subId';
+    final wasNonEmpty = (_subAnswers[key] ?? '').trim().isNotEmpty;
+    _subAnswers[key] = value;
+    if (subId == 'main') {
+      if (value.isEmpty) {
+        _answers.remove(qId);
+      } else {
+        _answers[qId] = value;
+      }
+    }
+    final rev = _revisionNotifierForSub(key);
+    rev.value = rev.value + 1;
+    final isNonEmpty = value.trim().isNotEmpty;
+    if (wasNonEmpty != isNonEmpty && mounted) {
+      setState(() {});
+    }
+  }
+
   TextEditingController _controllerForSub(String qId, String subId) {
     final key = '$qId::$subId';
     return _subControllers.putIfAbsent(key, () {
-      final initial = _subAnswers[key] ?? '';
+      final initial =
+          _subAnswers[key] ?? (subId == 'main' ? (_answers[qId] ?? '') : '');
+      if (initial.isNotEmpty) {
+        _subAnswers[key] = initial;
+        if (subId == 'main') _answers[qId] = initial;
+      }
       _undoStacks[key] = [initial];
       _redoStacks[key] = [];
+      _revisionNotifierForSub(key);
       final ctrl = TextEditingController(text: initial);
       ctrl.addListener(() {
         if (_applyingHistory) return;
         final next = ctrl.text;
-        _subAnswers[key] = next;
         final stack = _undoStacks.putIfAbsent(key, () => ['']);
         if (stack.isEmpty || stack.last != next) {
           stack.add(next);
           if (stack.length > 60) stack.removeAt(0);
           _redoStacks[key]?.clear();
         }
-        if (mounted) setState(() {});
-        _subSaveDebounce?.cancel();
-        _subSaveDebounce = Timer(const Duration(milliseconds: 650), () {
-          if (mounted) {
-            _saveDraft(
-              qId,
-              next,
-              subQuestionId: subId == 'main' ? null : subId,
-            );
-          }
-        });
+        _syncSubAnswerValue(qId, subId, next);
+        _subSaveDebounce.schedule(
+          key,
+          const Duration(milliseconds: 650),
+          () {
+            if (mounted) {
+              _saveDraft(
+                qId,
+                next,
+                subQuestionId: subId == 'main' ? null : subId,
+              );
+            }
+          },
+        );
       });
       return ctrl;
     });
@@ -388,9 +445,8 @@ class _CupertinoCbtExercisePageState
     _applyingHistory = true;
     ctrl.text = undo.last;
     ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-    _subAnswers[key] = undo.last;
     _applyingHistory = false;
-    setState(() {});
+    _syncSubAnswerValue(qId, subId, undo.last);
     _saveDraft(qId, undo.last, subQuestionId: subId == 'main' ? null : subId);
   }
 
@@ -403,9 +459,8 @@ class _CupertinoCbtExercisePageState
     _applyingHistory = true;
     ctrl.text = next;
     ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-    _subAnswers[key] = next;
     _applyingHistory = false;
-    setState(() {});
+    _syncSubAnswerValue(qId, subId, next);
     _saveDraft(qId, next, subQuestionId: subId == 'main' ? null : subId);
   }
 
@@ -503,58 +558,78 @@ class _CupertinoCbtExercisePageState
   }
 
   Future<void> _editNote(QuestionItem q) async {
-    final ctrl = TextEditingController(text: _notes[q.id] ?? '');
-    await showCupertinoAdaptiveModal<void>(
+    final savedText = await showCupertinoAdaptiveModal<String>(
       context: context,
       title: '题目笔记',
-      builder: (ctx) {
-        final p = ctx.qmCupertino;
-        return CupertinoTextField(
-          controller: ctrl,
-          minLines: 4,
-          maxLines: 7,
-          placeholder: '记录本题解题思路、考点辨析或法条依据...',
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: p.groupedBg,
-            borderRadius: BorderRadius.circular(
-              QingMeiCupertinoMetrics.controlRadius,
+      builder: (ctx) => _CbtNoteModalBody(
+        initialText: _notes[q.id] ?? '',
+        onSave: (text) => ref.read(qingMeiApiProvider).pbSaveNote(
+              SaveQuestionNoteRequest(questionId: q.id, content: text),
             ),
-            border: Border.all(
-              color: p.separator,
-              width: QingMeiCupertinoMetrics.hairline,
-            ),
-          ),
+      ),
+    );
+    if (savedText != null && mounted) {
+      setState(() => _notes[q.id] = savedText);
+      showCupertinoToast(context, '笔记已保存');
+    }
+  }
+
+  Future<void> _openTeacherVideoDialog(QuestionItem q) async {
+    final videoId = q.videoId ?? q.id;
+    final videoSignFuture = ref.read(qingMeiApiProvider).pbTeacherVideoSign(
+          TeacherVideoSignRequest(questionId: q.id, videoId: videoId),
         );
-      },
+    await showCupertinoAdaptiveModal<void>(
+      context: context,
+      title: '名师视频解析',
+      maxDialogWidth: 680,
+      builder: (ctx) => FutureBuilder<TeacherVideoSignInfo>(
+        future: videoSignFuture,
+        builder: (ctx, snap) {
+          final p = ctx.qmCupertino;
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(child: CupertinoActivityIndicator()),
+            );
+          }
+          if (snap.hasError || !snap.hasData) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Text(
+                '获取视频解析失败：${snap.error ?? '暂无视频数据'}',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: p.destructive,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            );
+          }
+          final info = snap.data!;
+          final playInfo = LessonPlayInfo.fromTeacherVideoSign(
+            info,
+            questionId: q.id,
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CupertinoLessonPlayerWidget(
+                playInfo: playInfo,
+                compact: true,
+              ),
+            ],
+          );
+        },
+      ),
       actionsBuilder: (ctx) => [
         CupertinoButton(
           onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('取消'),
-        ),
-        CupertinoButton.filled(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-          onPressed: () async {
-            final text = ctrl.text.trim();
-            Navigator.of(ctx).pop();
-            try {
-              await ref.read(qingMeiApiProvider).pbSaveNote(
-                    SaveQuestionNoteRequest(questionId: q.id, content: text),
-                  );
-              if (!mounted) return;
-              setState(() => _notes[q.id] = text);
-              showCupertinoToast(context, '笔记已保存');
-            } catch (e) {
-              if (mounted) {
-                showCupertinoToast(context, '保存失败：$e', isError: true);
-              }
-            }
-          },
-          child: const Text('保存', style: TextStyle(fontSize: 14)),
+          child: const Text('关闭'),
         ),
       ],
     );
-    ctrl.dispose();
   }
 
   Future<void> _runAiScore(QuestionItem q, SubQuestionItem sub) async {
@@ -603,6 +678,7 @@ class _CupertinoCbtExercisePageState
     }
     final paper = _paper;
     if (paper == null || _submitting) return;
+    _subSaveDebounce.flushAll();
     final answeredCount = _countAnswered(paper);
     final confirmed = await showCupertinoConfirmDialog(
       context: context,
@@ -610,7 +686,7 @@ class _CupertinoCbtExercisePageState
       content: '已作答 $answeredCount/${paper.questions.length} 题，提交后将生成成绩报告并展示解析。',
       confirmText: '交卷',
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _submitting = true);
     try {
@@ -630,10 +706,12 @@ class _CupertinoCbtExercisePageState
             );
           }
         } else {
+          final answer =
+              _answers[q.id] ?? _subAnswers['${q.id}::main'] ?? '';
           payloads.add(
             AnswerItemPayload(
               questionId: q.id,
-              answer: _answers[q.id] ?? '',
+              answer: answer,
               elapsedMs: _elapsedSecs * 1000,
               isMarked: _markedIds.contains(q.id),
             ),
@@ -867,147 +945,16 @@ class _CupertinoCbtExercisePageState
   }
 
   Future<void> _openStatuteLookup() async {
-    final searchCtrl = TextEditingController();
-    List<LawSearchHit> hits = const [];
-    bool searching = false;
-    String? err;
-
+    final api = ref.read(qingMeiApiProvider);
     await showCupertinoAdaptiveModal<void>(
       context: context,
       title: '离线法条速查（FTS5）',
       maxDialogWidth: 620,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          final p = ctx.qmCupertino;
-          Future<void> runSearch(String kw) async {
-            final q = kw.trim();
-            if (q.isEmpty) {
-              setModalState(() {
-                hits = const [];
-                err = null;
-              });
-              return;
-            }
-            setModalState(() {
-              searching = true;
-              err = null;
-            });
-            try {
-              final res = await ref
-                  .read(qingMeiApiProvider)
-                  .lawSearchOffline(LawSearchQuery(keywords: q, limit: 30));
-              setModalState(() {
-                hits = res;
-                searching = false;
-              });
-            } catch (e) {
-              setModalState(() {
-                err = e is ApiErrorDto ? e.message : e.toString();
-                searching = false;
-              });
-            }
-          }
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              CupertinoSearchTextField(
-                controller: searchCtrl,
-                autofocus: true,
-                placeholder: '输入法条关键词，如：优先购买权 / 正当防卫',
-                onSubmitted: runSearch,
-                onSuffixTap: () {
-                  searchCtrl.clear();
-                  setModalState(() {
-                    hits = const [];
-                    err = null;
-                  });
-                },
-              ),
-              const SizedBox(height: 12),
-              if (searching)
-                const Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Center(child: CupertinoActivityIndicator()),
-                )
-              else if (err != null)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: p.destructiveTint,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    err!,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: p.destructive,
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
-                )
-              else if (hits.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 28),
-                  child: Column(
-                    children: [
-                      Icon(
-                        CupertinoIcons.book,
-                        size: 30,
-                        color: p.tertiaryLabel,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '输入关键词后按回车检索离线法条库',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: p.secondaryLabel,
-                          decoration: TextDecoration.none,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                for (final hit in hits) ...[
-                  CupertinoGroupedCard(
-                    padding: const EdgeInsets.all(13),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${hit.lawTitle} · ${hit.articleNo}',
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: p.accent,
-                                  decoration: TextDecoration.none,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        CupertinoRichHtmlView(
-                          html: hit.contentHtml.isNotEmpty
-                              ? hit.contentHtml
-                              : hit.snippetHtml,
-                          fontSize: 13.5,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-            ],
-          );
-        },
+      builder: (ctx) => _CbtStatuteLookupModalBody(
+        onSearch: (kw) =>
+            api.lawSearchOffline(LawSearchQuery(keywords: kw, limit: 30)),
       ),
     );
-    searchCtrl.dispose();
   }
 
   int _countAnswered(ExercisePaper paper) {
@@ -1024,7 +971,8 @@ class _CupertinoCbtExercisePageState
         (s) => (_subAnswers['${q.id}::${s.id}'] ?? '').trim().isNotEmpty,
       );
     }
-    return (_answers[q.id] ?? '').trim().isNotEmpty;
+    final single = _answers[q.id] ?? _subAnswers['${q.id}::main'] ?? '';
+    return single.trim().isNotEmpty;
   }
 
   void _handleKeyEvent(KeyEvent event) {
@@ -1379,15 +1327,18 @@ class _CupertinoCbtExercisePageState
                                   decoration: TextDecoration.none,
                                 ),
                               ),
-                              Text(
-                                ' · ${formatDurationSecs(_elapsedSecs)}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: cbt.mutedText,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                  decoration: TextDecoration.none,
+                              ValueListenableBuilder<int>(
+                                valueListenable: _elapsedSecsNotifier,
+                                builder: (_, secs, _) => Text(
+                                  ' · ${formatDurationSecs(secs)}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: cbt.mutedText,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                    decoration: TextDecoration.none,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1508,16 +1459,19 @@ class _CupertinoCbtExercisePageState
             color: _report != null ? cbt.accent : cbt.mutedText,
           ),
           const SizedBox(width: 5),
-          Text(
-            _report != null
-                ? '已交卷 · ${formatDurationSecs(_elapsedSecs)}'
-                : formatDurationSecs(_elapsedSecs),
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: cbt.text,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              decoration: TextDecoration.none,
+          ValueListenableBuilder<int>(
+            valueListenable: _elapsedSecsNotifier,
+            builder: (_, secs, _) => Text(
+              _report != null
+                  ? '已交卷 · ${formatDurationSecs(secs)}'
+                  : formatDurationSecs(secs),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: cbt.text,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                decoration: TextDecoration.none,
+              ),
             ),
           ),
         ],
@@ -1879,6 +1833,17 @@ class _CupertinoCbtExercisePageState
                           cbt: cbt,
                           onTap: () => _toggleFavorite(q),
                         ),
+                        if (q.videoId?.isNotEmpty == true) ...[
+                          const SizedBox(width: 6),
+                          _QuestionActionChip(
+                            icon: CupertinoIcons.play_circle,
+                            label: isPhone ? null : '视频解析',
+                            active: false,
+                            activeColor: cbt.accent,
+                            cbt: cbt,
+                            onTap: () => _openTeacherVideoDialog(q),
+                          ),
+                        ],
                         const SizedBox(width: 6),
                         _QuestionActionChip(
                           icon: CupertinoIcons.square_pencil,
@@ -2330,6 +2295,65 @@ class _CupertinoCbtExercisePageState
     final width = MediaQuery.sizeOf(context).width;
     final isWide = QingMeiBreakpoints.supportsMasterDetail(width);
     final pad = isPhone ? 14.0 : 18.0;
+    final marked = _markedIds.contains(q.id);
+    final fav = _favoritedIds.contains(q.id);
+    final note = _notes[q.id] ?? '';
+    final revealed = _report != null || (_revealedAnalysis[q.id] ?? false);
+
+    final actionBar = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        _QuestionActionChip(
+          icon: marked ? CupertinoIcons.flag_fill : CupertinoIcons.flag,
+          label: isPhone ? null : '标记',
+          active: marked,
+          activeColor: CupertinoColors.systemOrange,
+          cbt: cbt,
+          onTap: () => _toggleMark(q),
+        ),
+        _QuestionActionChip(
+          icon: fav ? CupertinoIcons.star_fill : CupertinoIcons.star,
+          label: isPhone ? null : '收藏',
+          active: fav,
+          activeColor: CupertinoColors.systemOrange,
+          cbt: cbt,
+          onTap: () => _toggleFavorite(q),
+        ),
+        _QuestionActionChip(
+          icon: CupertinoIcons.square_pencil,
+          label: isPhone ? null : '笔记',
+          active: note.isNotEmpty,
+          activeColor: cbt.accent,
+          cbt: cbt,
+          onTap: () => _editNote(q),
+        ),
+        if (q.videoId?.isNotEmpty == true)
+          _QuestionActionChip(
+            icon: CupertinoIcons.play_circle,
+            label: isPhone ? null : '视频解析',
+            active: false,
+            activeColor: cbt.accent,
+            cbt: cbt,
+            onTap: () => _openTeacherVideoDialog(q),
+          ),
+        if (_report == null)
+          _QuestionActionChip(
+            icon: revealed
+                ? CupertinoIcons.eye_slash
+                : CupertinoIcons.lightbulb,
+            label: revealed ? '隐藏解析' : '看解析',
+            active: revealed,
+            activeColor: cbt.accent,
+            cbt: cbt,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _revealedAnalysis[q.id] = !revealed);
+            },
+          ),
+      ],
+    );
 
     final materialPane = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2339,31 +2363,64 @@ class _CupertinoCbtExercisePageState
             icon: CupertinoIcons.doc_text,
             title: '案情材料',
             cbt: cbt,
+            trailing: actionBar,
           ),
         Expanded(
           child: SingleChildScrollView(
             padding: EdgeInsets.all(pad),
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: cbt.paper,
-                borderRadius: BorderRadius.circular(
-                  QingMeiCupertinoMetrics.cardRadius,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!isWide) ...[
+                  actionBar,
+                  const SizedBox(height: 10),
+                ],
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: cbt.paper,
+                    borderRadius: BorderRadius.circular(
+                      QingMeiCupertinoMetrics.cardRadius,
+                    ),
+                    border: Border.all(
+                      color: cbt.border,
+                      width: QingMeiCupertinoMetrics.hairline,
+                    ),
+                  ),
+                  child: CupertinoHighlightableCaseText(
+                    key: ValueKey('case_${q.id}'),
+                    html: (q.materialHtml?.isNotEmpty == true)
+                        ? q.materialHtml!
+                        : q.stemHtml,
+                    fontSize: 15 * fontScale,
+                    textColor: cbt.text,
+                    mutedColor: cbt.mutedText,
+                    highlightColor: cbt.highlightYellow,
+                  ),
                 ),
-                border: Border.all(
-                  color: cbt.border,
-                  width: QingMeiCupertinoMetrics.hairline,
-                ),
-              ),
-              child: CupertinoHighlightableCaseText(
-                html: (q.materialHtml?.isNotEmpty == true)
-                    ? q.materialHtml!
-                    : q.stemHtml,
-                fontSize: 15 * fontScale,
-                textColor: cbt.text,
-                mutedColor: cbt.mutedText,
-                highlightColor: cbt.highlightYellow,
-              ),
+                if (note.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: cbt.accentContainer.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: cbt.accent.withValues(alpha: 0.35),
+                        width: QingMeiCupertinoMetrics.hairline,
+                      ),
+                    ),
+                    child: Text(
+                      '我的笔记：$note',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: cbt.text,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ),
@@ -2372,7 +2429,15 @@ class _CupertinoCbtExercisePageState
 
     final subs = q.subQuestions.isNotEmpty
         ? q.subQuestions
-        : [SubQuestionItem(id: 'main', index: 1, promptHtml: q.stemHtml)];
+        : [
+            SubQuestionItem(
+              id: 'main',
+              index: 1,
+              promptHtml: q.stemHtml,
+              referenceAnswerHtml: q.correctAnswer,
+              analysisHtml: q.analysisHtml,
+            ),
+          ];
 
     final answerPane = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2396,8 +2461,47 @@ class _CupertinoCbtExercisePageState
                     i + 1,
                     cbt,
                     fontScale,
+                    revealed: revealed,
                   ),
                   const SizedBox(height: 14),
+                ],
+                if (revealed &&
+                    q.subQuestions.isNotEmpty &&
+                    q.analysisHtml?.isNotEmpty == true) ...[
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: cbt.paper,
+                      borderRadius: BorderRadius.circular(
+                        QingMeiCupertinoMetrics.cardRadius,
+                      ),
+                      border: Border.all(
+                        color: cbt.border,
+                        width: QingMeiCupertinoMetrics.hairline,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '整题解析',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: cbt.accent,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        CupertinoRichHtmlView(
+                          html: q.analysisHtml!,
+                          fontSize: 14 * fontScale,
+                          lineHeight: 1.65,
+                          textColor: cbt.text,
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -2461,6 +2565,7 @@ class _CupertinoCbtExercisePageState
     required IconData icon,
     required String title,
     required CbtThemePalette cbt,
+    Widget? trailing,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
@@ -2477,15 +2582,18 @@ class _CupertinoCbtExercisePageState
         children: [
           Icon(icon, size: 15, color: cbt.accent),
           const SizedBox(width: 7),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: cbt.text,
-              decoration: TextDecoration.none,
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: cbt.text,
+                decoration: TextDecoration.none,
+              ),
             ),
           ),
+          ?trailing,
         ],
       ),
     );
@@ -2496,14 +2604,14 @@ class _CupertinoCbtExercisePageState
     SubQuestionItem sub,
     int orderIndex,
     CbtThemePalette cbt,
-    double fontScale,
-  ) {
+    double fontScale, {
+    required bool revealed,
+  }) {
     final key = '${q.id}::${sub.id}';
     final ctrl = _controllerForSub(q.id, sub.id);
+    final revNotifier = _revisionNotifierForSub(key);
     final scoring = _scoringKeys.contains(key);
     final score = _aiScores[key];
-    final canUndo = (_undoStacks[key]?.length ?? 0) > 1;
-    final canRedo = _redoStacks[key]?.isNotEmpty ?? false;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -2536,13 +2644,16 @@ class _CupertinoCbtExercisePageState
                 ),
               ],
               const Spacer(),
-              Text(
-                '${ctrl.text.length} 字',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: cbt.mutedText,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  decoration: TextDecoration.none,
+              ValueListenableBuilder<int>(
+                valueListenable: revNotifier,
+                builder: (_, _, _) => Text(
+                  '${ctrl.text.length} 字',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cbt.mutedText,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    decoration: TextDecoration.none,
+                  ),
                 ),
               ),
             ],
@@ -2555,63 +2666,74 @@ class _CupertinoCbtExercisePageState
             textColor: cbt.text,
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                minimumSize: Size.zero,
-                onPressed: canUndo ? () => _undoSub(q.id, sub.id, ctrl) : null,
-                child: Icon(
-                  CupertinoIcons.arrow_uturn_left,
-                  size: 16,
-                  color: canUndo
-                      ? cbt.text.withValues(alpha: 0.78)
-                      : cbt.mutedText.withValues(alpha: 0.4),
-                ),
-              ),
-              CupertinoButton(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                minimumSize: Size.zero,
-                onPressed: canRedo ? () => _redoSub(q.id, sub.id, ctrl) : null,
-                child: Icon(
-                  CupertinoIcons.arrow_uturn_right,
-                  size: 16,
-                  color: canRedo
-                      ? cbt.text.withValues(alpha: 0.78)
-                      : cbt.mutedText.withValues(alpha: 0.4),
-                ),
-              ),
-              const Spacer(),
-              CupertinoButton(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                minimumSize: Size.zero,
-                color: cbt.accentContainer,
-                borderRadius: BorderRadius.circular(8),
-                onPressed: scoring ? null : () => _runAiScore(q, sub),
-                child: scoring
-                    ? const CupertinoActivityIndicator(radius: 7)
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            CupertinoIcons.sparkles,
-                            size: 14,
-                            color: cbt.accent,
+          ValueListenableBuilder<int>(
+            valueListenable: revNotifier,
+            builder: (_, _, _) {
+              final canUndo = (_undoStacks[key]?.length ?? 0) > 1;
+              final canRedo = _redoStacks[key]?.isNotEmpty ?? false;
+              return Row(
+                children: [
+                  CupertinoButton(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    minimumSize: Size.zero,
+                    onPressed:
+                        canUndo ? () => _undoSub(q.id, sub.id, ctrl) : null,
+                    child: Icon(
+                      CupertinoIcons.arrow_uturn_left,
+                      size: 16,
+                      color: canUndo
+                          ? cbt.text.withValues(alpha: 0.78)
+                          : cbt.mutedText.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  CupertinoButton(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    minimumSize: Size.zero,
+                    onPressed:
+                        canRedo ? () => _redoSub(q.id, sub.id, ctrl) : null,
+                    child: Icon(
+                      CupertinoIcons.arrow_uturn_right,
+                      size: 16,
+                      color: canRedo
+                          ? cbt.text.withValues(alpha: 0.78)
+                          : cbt.mutedText.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  const Spacer(),
+                  CupertinoButton(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                    minimumSize: Size.zero,
+                    color: cbt.accentContainer,
+                    borderRadius: BorderRadius.circular(8),
+                    onPressed: scoring ? null : () => _runAiScore(q, sub),
+                    child: scoring
+                        ? const CupertinoActivityIndicator(radius: 7)
+                        : Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                CupertinoIcons.sparkles,
+                                size: 14,
+                                color: cbt.accent,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'AI 批改',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: cbt.accent,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 5),
-                          Text(
-                            'AI 批改',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: cbt.accent,
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-            ],
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           CupertinoTextField(
@@ -2640,6 +2762,67 @@ class _CupertinoCbtExercisePageState
               ),
             ),
           ),
+          if (revealed &&
+              ((sub.referenceAnswerHtml?.isNotEmpty == true) ||
+                  (sub.analysisHtml?.isNotEmpty == true))) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: cbt.background,
+                borderRadius: BorderRadius.circular(
+                  QingMeiCupertinoMetrics.controlRadius,
+                ),
+                border: Border.all(
+                  color: cbt.border,
+                  width: QingMeiCupertinoMetrics.hairline,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (sub.referenceAnswerHtml?.isNotEmpty == true) ...[
+                    Text(
+                      '参考答案',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: CupertinoColors.systemGreen,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    CupertinoRichHtmlView(
+                      html: sub.referenceAnswerHtml!,
+                      fontSize: 13.5 * fontScale,
+                      lineHeight: 1.65,
+                      textColor: cbt.text,
+                    ),
+                  ],
+                  if (sub.analysisHtml?.isNotEmpty == true) ...[
+                    if (sub.referenceAnswerHtml?.isNotEmpty == true)
+                      const SizedBox(height: 10),
+                    Text(
+                      '解析',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: cbt.accent,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    CupertinoRichHtmlView(
+                      html: sub.analysisHtml!,
+                      fontSize: 13.5 * fontScale,
+                      lineHeight: 1.65,
+                      textColor: cbt.text,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
           if (score != null) ...[
             const SizedBox(height: 12),
             Container(
@@ -3426,6 +3609,257 @@ class _ReportStat extends StatelessWidget {
             decoration: TextDecoration.none,
           ),
         ),
+      ],
+    );
+  }
+}
+
+class _CbtNoteModalBody extends StatefulWidget {
+  const _CbtNoteModalBody({
+    required this.initialText,
+    required this.onSave,
+  });
+
+  final String initialText;
+  final Future<void> Function(String text) onSave;
+
+  @override
+  State<_CbtNoteModalBody> createState() => _CbtNoteModalBodyState();
+}
+
+class _CbtNoteModalBodyState extends State<_CbtNoteModalBody> {
+  late final TextEditingController _ctrl;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final text = _ctrl.text.trim();
+    setState(() => _saving = true);
+    try {
+      await widget.onSave(text);
+      if (!mounted) return;
+      Navigator.of(context).pop(text);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      showCupertinoToast(context, '保存失败：$e', isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.qmCupertino;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        CupertinoTextField(
+          controller: _ctrl,
+          minLines: 4,
+          maxLines: 7,
+          placeholder: '记录本题解题思路、考点辨析或法条依据...',
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: p.groupedBg,
+            borderRadius: BorderRadius.circular(
+              QingMeiCupertinoMetrics.controlRadius,
+            ),
+            border: Border.all(
+              color: p.separator,
+              width: QingMeiCupertinoMetrics.hairline,
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            CupertinoButton(
+              onPressed: _saving ? null : () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 8),
+            CupertinoButton.filled(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              onPressed: _saving ? null : _save,
+              child: _saving
+                  ? const CupertinoActivityIndicator(
+                      color: CupertinoColors.white,
+                    )
+                  : const Text('保存', style: TextStyle(fontSize: 14)),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _CbtStatuteLookupModalBody extends StatefulWidget {
+  const _CbtStatuteLookupModalBody({required this.onSearch});
+
+  final Future<List<LawSearchHit>> Function(String keywords) onSearch;
+
+  @override
+  State<_CbtStatuteLookupModalBody> createState() =>
+      _CbtStatuteLookupModalBodyState();
+}
+
+class _CbtStatuteLookupModalBodyState
+    extends State<_CbtStatuteLookupModalBody> {
+  final _searchCtrl = TextEditingController();
+  final _searchGuard = RequestGenerationGuard();
+  List<LawSearchHit> _hits = const [];
+  bool _searching = false;
+  String? _err;
+
+  @override
+  void dispose() {
+    _searchGuard.invalidate();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runSearch(String kw) async {
+    final q = kw.trim();
+    final token = _searchGuard.next();
+    if (q.isEmpty) {
+      setState(() {
+        _hits = const [];
+        _err = null;
+        _searching = false;
+      });
+      return;
+    }
+    setState(() {
+      _searching = true;
+      _err = null;
+    });
+    try {
+      final res = await widget.onSearch(q);
+      if (!mounted || !_searchGuard.isCurrent(token)) return;
+      setState(() {
+        _hits = res;
+        _searching = false;
+      });
+    } catch (e) {
+      if (!mounted || !_searchGuard.isCurrent(token)) return;
+      setState(() {
+        _err = e is ApiErrorDto ? e.message : e.toString();
+        _searching = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.qmCupertino;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        CupertinoSearchTextField(
+          controller: _searchCtrl,
+          autofocus: true,
+          placeholder: '输入法条关键词，如：优先购买权 / 正当防卫',
+          onSubmitted: _runSearch,
+          onSuffixTap: () {
+            _searchCtrl.clear();
+            _searchGuard.invalidate();
+            setState(() {
+              _hits = const [];
+              _err = null;
+              _searching = false;
+            });
+          },
+        ),
+        const SizedBox(height: 12),
+        if (_searching)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CupertinoActivityIndicator()),
+          )
+        else if (_err != null)
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: p.destructiveTint,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              _err!,
+              style: TextStyle(
+                fontSize: 13,
+                color: p.destructive,
+                decoration: TextDecoration.none,
+              ),
+            ),
+          )
+        else if (_hits.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 28),
+            child: Column(
+              children: [
+                Icon(
+                  CupertinoIcons.book,
+                  size: 30,
+                  color: p.tertiaryLabel,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '输入关键词后按回车检索离线法条库',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: p.secondaryLabel,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          for (final hit in _hits) ...[
+            CupertinoGroupedCard(
+              padding: const EdgeInsets.all(13),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${hit.lawTitle} · ${hit.articleNo}',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: p.accent,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  CupertinoRichHtmlView(
+                    html: hit.contentHtml.isNotEmpty
+                        ? hit.contentHtml
+                        : hit.snippetHtml,
+                    fontSize: 13.5,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
       ],
     );
   }
