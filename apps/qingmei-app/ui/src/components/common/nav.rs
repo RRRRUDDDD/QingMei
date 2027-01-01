@@ -4,7 +4,7 @@
 //! - Exam Type switcher (Fakao / Fashuo) calling `ipc::session_switch_business_type`
 //! - Pure-study navigation with ZERO mall/store/cart/orders/coupons/VIP links.
 
-use gloo_timers::callback::Timeout;
+use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
@@ -150,19 +150,27 @@ fn ExamSwitcher(#[prop(optional)] compact: bool) -> impl IntoView {
     let switching = RwSignal::new(false);
 
     let on_switch = move |target: BusinessType| {
-        if ctx.business_type.get_untracked() == target || switching.get_untracked() {
+        let prev = ctx.business_type.get_untracked();
+        if prev == target || switching.get_untracked() {
             return;
         }
         switching.set(true);
         ctx.business_type.set(target);
         spawn_local(async move {
-            let _ = ipc::session_switch_business_type(target).await;
-            let mut prefs = ctx.prefs.get_untracked();
-            prefs.default_business_type = target;
-            ctx.prefs.set(prefs.clone());
-            let _ = ipc::prefs_save(prefs).await;
-            ctx.notify(format!("已切换考种：{}", target.display_name()));
-            switching.set(false);
+            match ipc::session_switch_business_type(target).await {
+                Ok(()) => {
+                    let mut prefs = ctx.prefs.try_get_untracked().unwrap_or_default();
+                    prefs.default_business_type = target;
+                    let _ = ctx.prefs.try_set(prefs.clone());
+                    let _ = ipc::prefs_save(prefs).await;
+                    ctx.notify(format!("已切换考种：{}", target.display_name()));
+                }
+                Err(err) => {
+                    let _ = ctx.business_type.try_set(prev);
+                    ctx.notify(format!("切换考种失败：{}", err.message));
+                }
+            }
+            let _ = switching.try_set(false);
         });
     };
 
@@ -328,15 +336,30 @@ pub fn AppShell(children: Children) -> impl IntoView {
         }
     });
 
+    // Auto-dismiss global toast after 4 seconds (generation-guarded).
+    let toast_seq = RwSignal::new(0u64);
+    Effect::new(move |_| {
+        if ctx.toast.get().is_some() {
+            let seq = toast_seq.get_untracked().wrapping_add(1);
+            toast_seq.set(seq);
+            spawn_local(async move {
+                TimeoutFuture::new(4000).await;
+                if toast_seq.try_get_untracked() == Some(seq) {
+                    let _ = ctx.toast.try_set(None);
+                }
+            });
+        }
+    });
+
     // Defer closing the drawer past the current DOM click dispatch so `<Show>`
-    // never unmounts an active event listener closure synchronously.
+    // never unmounts an active event listener closure synchronously, without leaking a Timeout closure.
     let defer_close_drawer = move || {
-        Timeout::new(0, move || {
+        spawn_local(async move {
+            TimeoutFuture::new(0).await;
             if drawer_open.try_get_untracked().unwrap_or(false) {
                 let _ = drawer_open.try_set(false);
             }
-        })
-        .forget();
+        });
     };
 
     let close_drawer = Callback::new(move |()| defer_close_drawer());

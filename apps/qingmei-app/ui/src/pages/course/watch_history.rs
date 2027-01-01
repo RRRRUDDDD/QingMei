@@ -15,17 +15,29 @@ pub fn WatchHistoryPage() -> impl IntoView {
     let loading = RwSignal::new(true);
     let error_msg = RwSignal::new(Option::<String>::None);
     let data = RwSignal::new(PageResult::<WatchHistoryItem>::default());
+    let req_seq = RwSignal::new(0u64);
 
     Effect::new(move |_| {
         let p = page.get();
+        let seq = crate::utils::next_req_seq(req_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
             match ipc::study_watch_history(p, 20).await {
-                Ok(res) => data.set(res),
-                Err(e) => error_msg.set(Some(e.to_string())),
+                Ok(res) => {
+                    if crate::utils::is_current_req(req_seq, seq) {
+                        let _ = data.try_set(res);
+                    }
+                }
+                Err(e) => {
+                    if crate::utils::is_current_req(req_seq, seq) {
+                        let _ = error_msg.try_set(Some(e.to_string()));
+                    }
+                }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(req_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     });
 

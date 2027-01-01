@@ -19,18 +19,30 @@ pub fn SelectedCasePage() -> impl IntoView {
     let expanded = RwSignal::new(BTreeSet::<String>::new());
     let loading = RwSignal::new(false);
     let error = RwSignal::new(Option::<String>::None);
+    let req_seq = RwSignal::new(0u64);
 
     Effect::new(move |_| {
         let m = mode.get();
         let _biz = ctx.business_type.get();
+        let seq = crate::utils::next_req_seq(req_seq);
         loading.set(true);
         error.set(None);
         spawn_local(async move {
             match ipc::qb_selected_cases(m, None).await {
-                Ok(list) => items.set(list),
-                Err(err) => error.set(Some(err.message)),
+                Ok(list) => {
+                    if crate::utils::is_current_req(req_seq, seq) {
+                        let _ = items.try_set(list);
+                    }
+                }
+                Err(err) => {
+                    if crate::utils::is_current_req(req_seq, seq) {
+                        let _ = error.try_set(Some(err.message));
+                    }
+                }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(req_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     });
 

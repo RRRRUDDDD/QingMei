@@ -63,6 +63,8 @@ pub fn SearchQuestionPage() -> impl IntoView {
     let video_play_info = RwSignal::new(Option::<LessonPlayInfo>::None);
     let video_loading = RwSignal::new(false);
     let video_audio_only = RwSignal::new(false);
+    let search_seq = RwSignal::new(0u64);
+    let video_seq = RwSignal::new(0u64);
 
     let run_search = move |target_page: u32| {
         let kw = query_input.get_untracked().trim().to_string();
@@ -72,6 +74,7 @@ pub fn SearchQuestionPage() -> impl IntoView {
         }
         let ids = parse_question_ids(&kw);
         let biz = ctx.business_type.get_untracked();
+        let seq = crate::utils::next_req_seq(search_seq);
         loading.set(true);
         searched.set(true);
         error.set(None);
@@ -87,15 +90,22 @@ pub fn SearchQuestionPage() -> impl IntoView {
             };
             match ipc::qb_search_questions(req).await {
                 Ok(page) => {
-                    total.set(page.total);
-                    has_more.set(page.has_more);
-                    results.set(page.records);
+                    if !crate::utils::is_current_req(search_seq, seq) {
+                        return;
+                    }
+                    let _ = total.try_set(page.total);
+                    let _ = has_more.try_set(page.has_more);
+                    let _ = results.try_set(page.records);
                 }
                 Err(err) => {
-                    error.set(Some(format!("搜题失败：{}", err.message)));
+                    if crate::utils::is_current_req(search_seq, seq) {
+                        let _ = error.try_set(Some(format!("搜题失败：{}", err.message)));
+                    }
                 }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(search_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     };
 
@@ -106,6 +116,7 @@ pub fn SearchQuestionPage() -> impl IntoView {
         video_play_info.set(None);
         detail_modal_open.set(true);
         if has_video {
+            let seq = crate::utils::next_req_seq(video_seq);
             video_loading.set(true);
             spawn_local(async move {
                 let req = TeacherVideoSignRequest {
@@ -113,9 +124,13 @@ pub fn SearchQuestionPage() -> impl IntoView {
                     video_id: qid.clone(),
                 };
                 if let Ok(sign) = ipc::pb_teacher_video_sign(req).await {
-                    video_play_info.set(Some(teacher_sign_to_play_info(qid, sign)));
+                    if crate::utils::is_current_req(video_seq, seq) {
+                        let _ = video_play_info.try_set(Some(teacher_sign_to_play_info(qid, sign)));
+                    }
                 }
-                video_loading.set(false);
+                if crate::utils::is_current_req(video_seq, seq) {
+                    let _ = video_loading.try_set(false);
+                }
             });
         }
     };

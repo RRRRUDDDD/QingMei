@@ -7,7 +7,7 @@
 //! - Smart Group Volume Wizard (`ipc::qb_smart_volume_filters`, `qb_smart_volumes`, `qb_generate_smart_volume`)
 //! - Suji Recite Entry
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -80,10 +80,27 @@ fn build_exercise_url(paper_or_catalog_id: &str, settings: &PracticeSettings) ->
     format!("/exercise/{paper_or_catalog_id}?{}", params.join("&"))
 }
 
-fn collect_flat_nodes(nodes: &[CatalogNode], out: &mut Vec<(String, String)>) {
+fn collect_flat_nodes(
+    nodes: &[CatalogNode],
+    children_map: &HashMap<String, Vec<CatalogNode>>,
+    out: &mut Vec<(String, String)>,
+) {
     for n in nodes {
         out.push((n.id.clone(), n.name.clone()));
-        collect_flat_nodes(&n.children, out);
+        if let Some(loaded) = children_map.get(&n.id) {
+            collect_flat_nodes(loaded, children_map, out);
+        } else {
+            collect_flat_nodes(&n.children, children_map, out);
+        }
+    }
+}
+
+fn seed_children_map(nodes: &[CatalogNode], map: &mut HashMap<String, Vec<CatalogNode>>) {
+    for n in nodes {
+        if !n.children.is_empty() {
+            map.insert(n.id.clone(), n.children.clone());
+            seed_children_map(&n.children, map);
+        }
     }
 }
 
@@ -92,14 +109,16 @@ fn CatalogNodeView(
     node: CatalogNode,
     settings: RwSignal<PracticeSettings>,
     expanded: RwSignal<BTreeSet<String>>,
+    children_map: RwSignal<HashMap<String, Vec<CatalogNode>>>,
+    loading_children: RwSignal<BTreeSet<String>>,
     on_load_children: Callback<String>,
 ) -> AnyView {
     let node_id = node.id.clone();
     let node_id_toggle = node.id.clone();
     let node_id_check = node.id.clone();
+    let node_id_children = node.id.clone();
+    let node_id_loading = StoredValue::new(node.id.clone());
     let has_children = node.has_children || !node.children.is_empty();
-    let children_sv = StoredValue::new(node.children.clone());
-    let needs_lazy_load = node.has_children && node.children.is_empty();
     let pct = if node.total_count > 0 {
         ((node.done_count as f32 / node.total_count as f32) * 100.0).min(100.0)
     } else {
@@ -107,6 +126,14 @@ fn CatalogNodeView(
     };
 
     let exercise_href = move || build_exercise_url(&node_id, &settings.get());
+
+    let node_children = Memo::new(move |_| {
+        children_map
+            .get()
+            .get(&node_id_children)
+            .cloned()
+            .unwrap_or_default()
+    });
 
     view! {
         <div class="qingmei-tree-node">
@@ -125,7 +152,7 @@ fn CatalogNodeView(
                                         expanded.update(|set| {
                                             if !set.remove(&id_t) {
                                                 set.insert(id_t.clone());
-                                                if needs_lazy_load {
+                                                if !children_map.get_untracked().contains_key(&id_t) {
                                                     should_load = true;
                                                 }
                                             }
@@ -162,43 +189,48 @@ fn CatalogNodeView(
             <Show when=move || has_children && expanded.get().contains(&node_id_check)>
                 <div class="qingmei-tree-children">
                     <Show
-                        when=move || children_sv.with_value(|c| !c.is_empty())
-                        fallback=|| view! { <div style="font-size:12.5px;color:var(--text-muted);padding:6px;">"暂无子节点或正在加载..."</div> }
+                        when=move || !node_children.get().is_empty()
+                        fallback=move || {
+                            view! {
+                                <div style="font-size:12.5px;color:var(--text-muted);padding:6px;">
+                                    {move || {
+                                        if node_id_loading.with_value(|id| loading_children.get().contains(id)) {
+                                            "正在加载子节点..."
+                                        } else {
+                                            "暂无子节点"
+                                        }
+                                    }}
+                                </div>
+                            }
+                        }
                     >
-                        {children_sv.with_value(|list| {
-                            list.iter()
-                                .cloned()
-                                .map(|child| {
-                                    view! {
-                                        <CatalogNodeView
-                                            node=child
-                                            settings=settings
-                                            expanded=expanded
-                                            on_load_children=on_load_children
-                                        />
-                                    }
-                                })
-                                .collect_view()
-                        })}
+                        <For
+                            each=move || node_children.get()
+                            key=|child| (
+                                child.id.clone(),
+                                child.done_count,
+                                child.total_count,
+                                child.mastery_rate.to_bits(),
+                            )
+                            children=move |child| {
+                                view! {
+                                    <CatalogNodeView
+                                        node=child
+                                        settings=settings
+                                        expanded=expanded
+                                        children_map=children_map
+                                        loading_children=loading_children
+                                        on_load_children=on_load_children
+                                    />
+                                }
+                            }
+                        />
                     </Show>
                 </div>
             </Show>
         </div>
     }
     .into_any()
-}
-
-fn attach_children(nodes: &mut [CatalogNode], parent_id: &str, loaded: Vec<CatalogNode>) -> bool {
-    for node in nodes.iter_mut() {
-        if node.id == parent_id {
-            node.children = loaded;
-            return true;
-        }
-        if attach_children(&mut node.children, parent_id, loaded.clone()) {
-            return true;
-        }
-    }
-    false
 }
 
 #[component]
@@ -213,12 +245,22 @@ pub fn QuestionBankPage() -> impl IntoView {
     let lobby = RwSignal::new(Option::<QuestionBankLobby>::None);
     let selected_subject_id = RwSignal::new(String::new());
     let catalog_nodes = RwSignal::new(Vec::<CatalogNode>::new());
+    let catalog_children = RwSignal::new(HashMap::<String, Vec<CatalogNode>>::new());
+    let loading_children = RwSignal::new(BTreeSet::<String>::new());
     let expanded_nodes = RwSignal::new(BTreeSet::<String>::new());
     let loading_catalog = RwSignal::new(false);
+    let reload_tick = RwSignal::new(0u64);
 
     // Past exams state
     let past_exams = RwSignal::new(Vec::<PastExamYearGroup>::new());
+    let past_exams_ver = RwSignal::new(0u64);
     let loading_past = RwSignal::new(false);
+
+    // Request generation counters
+    let lobby_seq = RwSignal::new(0u64);
+    let catalog_seq = RwSignal::new(0u64);
+    let past_seq = RwSignal::new(0u64);
+    let smart_seq = RwSignal::new(0u64);
 
     // Smart group volume state
     let smart_filters = RwSignal::new(SmartVolumeFilterOptions::default());
@@ -247,51 +289,88 @@ pub fn QuestionBankPage() -> impl IntoView {
 
     let error_msg = RwSignal::new(Option::<String>::None);
 
-    // Load lobby when exam type changes.
+    // Load lobby when exam type or reload_tick changes.
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
+        let _tick = reload_tick.get();
         let default_tab = match biz {
             BusinessType::Fakao => QuestionBankTab::FakaoObjective1,
             BusinessType::Fashuo => QuestionBankTab::FashuoObjective,
         };
         active_tab.set(default_tab);
         error_msg.set(None);
+        let seq = crate::utils::next_req_seq(lobby_seq);
         spawn_local(async move {
             match ipc::qb_lobby(biz).await {
                 Ok(data) => {
-                    if let Some(first_sub) = data.subjects.first() {
-                        selected_subject_id.set(
-                            first_sub
-                                .subject_id
-                                .clone()
-                                .unwrap_or_else(|| first_sub.id.clone()),
-                        );
-                    } else {
-                        selected_subject_id.set(String::new());
+                    if !crate::utils::is_current_req(lobby_seq, seq) {
+                        return;
                     }
-                    lobby.set(Some(data));
+                    let cur_sub = selected_subject_id.try_get_untracked().unwrap_or_default();
+                    let still_exists = !cur_sub.is_empty()
+                        && data.subjects.iter().any(|s| {
+                            s.subject_id.as_deref().unwrap_or(&s.id) == cur_sub
+                        });
+                    if !still_exists {
+                        if let Some(first_sub) = data.subjects.first() {
+                            let _ = selected_subject_id.try_set(
+                                first_sub
+                                    .subject_id
+                                    .clone()
+                                    .unwrap_or_else(|| first_sub.id.clone()),
+                            );
+                        } else {
+                            let _ = selected_subject_id.try_set(String::new());
+                        }
+                    }
+                    let _ = lobby.try_set(Some(data));
                 }
-                Err(err) => error_msg.set(Some(format!("加载题库大厅失败：{}", err.message))),
+                Err(err) => {
+                    if crate::utils::is_current_req(lobby_seq, seq) {
+                        let _ = error_msg
+                            .try_set(Some(format!("加载题库大厅失败：{}", err.message)));
+                    }
+                }
             }
         });
     });
 
-    // Load catalog tree when subject or mode changes.
+    // Load catalog tree when subject, mode, or reload_tick changes.
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
         let subj = selected_subject_id.get();
         let mode = catalog_mode.get();
         let sec = section.get();
+        let _tick = reload_tick.get();
         if sec != BankSection::Catalog || subj.is_empty() {
             return;
         }
+        let seq = crate::utils::next_req_seq(catalog_seq);
         loading_catalog.set(true);
+        expanded_nodes.set(BTreeSet::new());
+        catalog_children.set(HashMap::new());
+        loading_children.set(BTreeSet::new());
         spawn_local(async move {
             match ipc::qb_catalog_tree(biz, subj, None, mode).await {
-                Ok(tree) => catalog_nodes.set(tree),
-                Err(err) => error_msg.set(Some(format!("加载目录树失败：{}", err.message))),
+                Ok(tree) => {
+                    if !crate::utils::is_current_req(catalog_seq, seq) {
+                        return;
+                    }
+                    let mut seeded = HashMap::new();
+                    seed_children_map(&tree, &mut seeded);
+                    let _ = catalog_children.try_set(seeded);
+                    let _ = catalog_nodes.try_set(tree);
+                }
+                Err(err) => {
+                    if crate::utils::is_current_req(catalog_seq, seq) {
+                        let _ =
+                            error_msg.try_set(Some(format!("加载目录树失败：{}", err.message)));
+                    }
+                }
             }
-            loading_catalog.set(false);
+            if crate::utils::is_current_req(catalog_seq, seq) {
+                let _ = loading_catalog.try_set(false);
+            }
         });
     });
 
@@ -299,6 +378,7 @@ pub fn QuestionBankPage() -> impl IntoView {
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
         let tab = active_tab.get();
+        let _tick = reload_tick.get();
         if section.get() != BankSection::PastExams {
             return;
         }
@@ -306,28 +386,51 @@ pub fn QuestionBankPage() -> impl IntoView {
             tab,
             QuestionBankTab::FakaoSubjective | QuestionBankTab::FashuoSubjective
         );
+        let seq = crate::utils::next_req_seq(past_seq);
         loading_past.set(true);
         spawn_local(async move {
             match ipc::qb_past_exams(biz, is_subj).await {
-                Ok(groups) => past_exams.set(groups),
-                Err(err) => error_msg.set(Some(format!("加载历年真题失败：{}", err.message))),
+                Ok(groups) => {
+                    if !crate::utils::is_current_req(past_seq, seq) {
+                        return;
+                    }
+                    let _ = past_exams_ver.try_update(|v| *v = v.wrapping_add(1));
+                    let _ = past_exams.try_set(groups);
+                }
+                Err(err) => {
+                    if crate::utils::is_current_req(past_seq, seq) {
+                        let _ = error_msg
+                            .try_set(Some(format!("加载历年真题失败：{}", err.message)));
+                    }
+                }
             }
-            loading_past.set(false);
+            if crate::utils::is_current_req(past_seq, seq) {
+                let _ = loading_past.try_set(false);
+            }
         });
     });
 
-    // Load smart volume filters & existing volumes when SmartVolume section is active.
+    // Load smart volume filters & existing volumes concurrently when SmartVolume section is active.
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
         if section.get() != BankSection::SmartVolume {
             return;
         }
+        let seq = crate::utils::next_req_seq(smart_seq);
         spawn_local(async move {
-            if let Ok(filters) = ipc::qb_smart_volume_filters(biz).await {
-                smart_filters.set(filters);
+            let (filters_res, vols_res) = crate::utils::join2(
+                ipc::qb_smart_volume_filters(biz),
+                ipc::qb_smart_volumes(biz),
+            )
+            .await;
+            if !crate::utils::is_current_req(smart_seq, seq) {
+                return;
             }
-            if let Ok(vols) = ipc::qb_smart_volumes(biz).await {
-                smart_volumes.set(vols);
+            if let Ok(filters) = filters_res {
+                let _ = smart_filters.try_set(filters);
+            }
+            if let Ok(vols) = vols_res {
+                let _ = smart_volumes.try_set(vols);
             }
         });
     });
@@ -336,14 +439,29 @@ pub fn QuestionBankPage() -> impl IntoView {
         let biz = ctx.business_type.get_untracked();
         let subj = selected_subject_id.get_untracked();
         let mode = catalog_mode.get_untracked();
+        let seq = catalog_seq.get_untracked();
+        loading_children.update(|s| {
+            s.insert(parent_id.clone());
+        });
         spawn_local(async move {
-            if let Ok(children) =
-                ipc::qb_catalog_tree(biz, subj, Some(parent_id.clone()), mode).await
-            {
-                catalog_nodes.update(|nodes| {
-                    attach_children(nodes, &parent_id, children);
-                });
+            let res = ipc::qb_catalog_tree(biz, subj, Some(parent_id.clone()), mode).await;
+            if !crate::utils::is_current_req(catalog_seq, seq) {
+                return;
             }
+            match res {
+                Ok(children) => {
+                    let _ = catalog_children.try_update(|map| {
+                        seed_children_map(&children, map);
+                        map.insert(parent_id.clone(), children);
+                    });
+                }
+                Err(err) => {
+                    ctx.notify(format!("加载子节点失败：{}", err.message));
+                }
+            }
+            let _ = loading_children.try_update(|s| {
+                s.remove(&parent_id);
+            });
         });
     });
 
@@ -378,13 +496,14 @@ pub fn QuestionBankPage() -> impl IntoView {
             match ipc::qb_clear_records(req).await {
                 Ok(()) => {
                     ctx.notify("刷题记录已按所选范围清除");
-                    clear_modal_open.set(false);
-                    clear_selected_ids.set(BTreeSet::new());
-                    clear_all_flag.set(false);
+                    let _ = clear_modal_open.try_set(false);
+                    let _ = clear_selected_ids.try_set(BTreeSet::new());
+                    let _ = clear_all_flag.try_set(false);
+                    let _ = reload_tick.try_update(|t| *t = t.wrapping_add(1));
                 }
                 Err(err) => ctx.notify(format!("清除记录失败：{}", err.message)),
             }
-            clearing.set(false);
+            let _ = clearing.try_set(false);
         });
     };
 
@@ -425,7 +544,8 @@ pub fn QuestionBankPage() -> impl IntoView {
 
     let flat_nodes_for_clear = Memo::new(move |_| {
         let mut out = Vec::new();
-        collect_flat_nodes(&catalog_nodes.get(), &mut out);
+        let cmap = catalog_children.get();
+        collect_flat_nodes(&catalog_nodes.get(), &cmap, &mut out);
         out
     });
 
@@ -531,7 +651,7 @@ pub fn QuestionBankPage() -> impl IntoView {
                         <div class="qingmei-chip-bar">
                             <For
                                 each=move || lobby.get().map(|l| l.subjects).unwrap_or_default()
-                                key=|s| s.id.clone()
+                                key=|s| (s.id.clone(), s.done_count, s.total_count)
                                 children=move |subj| {
                                     let sid = subj.subject_id.clone().unwrap_or_else(|| subj.id.clone());
                                     let sid_check = sid.clone();
@@ -586,13 +706,20 @@ pub fn QuestionBankPage() -> impl IntoView {
                             <div>
                                 <For
                                     each=move || catalog_nodes.get()
-                                    key=|n| n.id.clone()
+                                    key=|n| (
+                                        n.id.clone(),
+                                        n.done_count,
+                                        n.total_count,
+                                        n.mastery_rate.to_bits(),
+                                    )
                                     children=move |node| {
                                         view! {
                                             <CatalogNodeView
                                                 node=node
                                                 settings=practice_settings
                                                 expanded=expanded_nodes
+                                                children_map=catalog_children
+                                                loading_children=loading_children
                                                 on_load_children=on_load_children
                                             />
                                         }
@@ -622,9 +749,16 @@ pub fn QuestionBankPage() -> impl IntoView {
                             fallback=|| view! { <div class="qingmei-empty">"暂无历年真题记录"</div> }
                         >
                             <For
-                                each=move || past_exams.get()
-                                key=|g| g.year.clone()
-                                children=move |group| {
+                                each=move || {
+                                    let ver = past_exams_ver.get();
+                                    past_exams
+                                        .get()
+                                        .into_iter()
+                                        .map(move |g| (ver, g))
+                                        .collect::<Vec<_>>()
+                                }
+                                key=|(ver, g)| (*ver, g.year.clone())
+                                children=move |(_, group)| {
                                     view! {
                                         <div class="qingmei-stack" style="gap:8px;">
                                             <h3 style="margin:6px 0 0;font-size:15px;color:var(--accent);">
@@ -821,7 +955,7 @@ pub fn QuestionBankPage() -> impl IntoView {
                         >
                             <For
                                 each=move || smart_volumes.get()
-                                key=|v| v.id.clone()
+                                key=|v| (v.id.clone(), v.done_count, v.total_count)
                                 children=move |vol| {
                                     let href = format!("/exercise/{}", vol.id);
                                     view! {
@@ -917,6 +1051,7 @@ pub fn QuestionBankPage() -> impl IntoView {
                         <label class="qingmei-field-label">"题目难度筛选"</label>
                         <select
                             class="qingmei-select"
+                            prop:value=move || practice_settings.get().difficulty.unwrap_or_default()
                             on:change=move |ev| {
                                 let v = event_target_value(&ev);
                                 practice_settings.update(|s| s.difficulty = if v.is_empty() { None } else { Some(v) });

@@ -31,13 +31,15 @@ pub fn AnswerSheet(
     #[prop(into)] current_index: Signal<usize>,
     on_select: Callback<usize>,
 ) -> impl IntoView {
+    // Group only structural `(kind, Vec<(index, question_id)>)` so DOM cells stay mounted
+    // while each cell reads `answered` / `flagged` / `is_correct` reactively from `items`.
     let grouped = Memo::new(move |_| {
-        let mut groups: Vec<(QuestionKind, Vec<AnswerSheetItem>)> = Vec::new();
+        let mut groups: Vec<(QuestionKind, Vec<(usize, String)>)> = Vec::new();
         for item in items.get() {
             if let Some((_, list)) = groups.iter_mut().find(|(k, _)| *k == item.kind) {
-                list.push(item);
+                list.push((item.index, item.question_id));
             } else {
-                groups.push((item.kind, vec![item]));
+                groups.push((item.kind, vec![(item.index, item.question_id)]));
             }
         }
         groups
@@ -73,7 +75,7 @@ pub fn AnswerSheet(
 
             <For
                 each=move || grouped.get()
-                key=|(kind, _)| format!("{kind:?}")
+                key=|(kind, indices)| (format!("{kind:?}"), indices.clone())
                 children=move |(kind, list)| {
                     view! {
                         <div class="qingmei-sheet-group">
@@ -83,15 +85,21 @@ pub fn AnswerSheet(
                             <div class="qingmei-sheet-grid">
                                 {list
                                     .into_iter()
-                                    .map(|item| {
-                                        let idx = item.index;
+                                    .map(|(idx, _qid)| {
                                         let is_active = move || current_index.get() == idx;
+                                        let item_state = move || {
+                                            items.with(|all| {
+                                                all.get(idx).map(|it| (it.answered, it.flagged, it.is_correct))
+                                            })
+                                        };
                                         let cls = move || {
+                                            let (answered, _, is_correct) =
+                                                item_state().unwrap_or((false, false, None));
                                             let mut c = "qingmei-sheet-cell".to_string();
-                                            match item.is_correct {
+                                            match is_correct {
                                                 Some(true) => c.push_str(" qingmei-sheet-cell--correct"),
                                                 Some(false) => c.push_str(" qingmei-sheet-cell--wrong"),
-                                                None if item.answered => {
+                                                None if answered => {
                                                     c.push_str(" qingmei-sheet-cell--answered");
                                                 }
                                                 None => {}
@@ -108,12 +116,16 @@ pub fn AnswerSheet(
                                                 on:click=move |_| on_select.run(idx)
                                             >
                                                 <span>{idx + 1}</span>
-                                                {if item.flagged {
-                                                    view! { <span class="qingmei-sheet-mark qingmei-sheet-mark--flag">"?"</span> }.into_any()
-                                                } else if !item.answered {
-                                                    view! { <span class="qingmei-sheet-mark qingmei-sheet-mark--unanswered">"*"</span> }.into_any()
-                                                } else {
-                                                    ().into_any()
+                                                {move || {
+                                                    let (answered, flagged, _) =
+                                                        item_state().unwrap_or((false, false, None));
+                                                    if flagged {
+                                                        view! { <span class="qingmei-sheet-mark qingmei-sheet-mark--flag">"?"</span> }.into_any()
+                                                    } else if !answered {
+                                                        view! { <span class="qingmei-sheet-mark qingmei-sheet-mark--unanswered">"*"</span> }.into_any()
+                                                    } else {
+                                                        ().into_any()
+                                                    }
                                                 }}
                                             </button>
                                         }

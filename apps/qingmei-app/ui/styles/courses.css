@@ -898,17 +898,7 @@
   border-radius: 0 8px 8px 0;
 }
 
-.qingmei-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.52);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  z-index: 60;
-}
-
+/* Modal backdrop z-index is canonically defined in app.css (z-index: 80). */
 .qingmei-modal-card {
   width: 100%;
   max-width: 560px;

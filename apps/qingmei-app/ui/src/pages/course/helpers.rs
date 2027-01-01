@@ -225,58 +225,10 @@ pub fn format_timestamp_datetime(raw: &str) -> String {
     )
 }
 
-/// Sanitizes Feishu/Lark and course rich-text HTML:
-/// - Strips `<script>`, `<iframe>`, `<object>`, `<embed>` blocks.
-/// - Neutralizes `javascript:` URLs and commercial/mall/tracking URLs.
+/// Sanitizes Feishu/Lark and course rich-text HTML via the unified strict whitelist
+/// sanitizer in `components::common::rich_text::sanitize_html`.
 pub fn sanitize_rich_html(raw: &str) -> String {
-    let mut out = strip_tag_block(raw, "script");
-    out = strip_tag_block(&out, "iframe");
-    out = strip_tag_block(&out, "object");
-    out = strip_tag_block(&out, "embed");
-    out = out.replace("javascript:", "#");
-    out = out.replace("JAVASCRIPT:", "#");
-
-    // Neutralize any commercial/mall/marketing paths so zero mall navigation leaks in.
-    for blocked in [
-        "/fakao/recommend",
-        "/fakao/book",
-        "/fakao/points",
-        "/fakao/my/orders",
-        "/fakao/my/orderBind",
-        "/fakao/my/coupon",
-        "/fakao/my/levelinfo",
-        "static.meiqia.com",
-        "hm.baidu.com",
-        "sentry.zhongheschool.com",
-    ] {
-        if out.contains(blocked) {
-            out = out.replace(blocked, "#blocked-commercial-link");
-        }
-    }
-    out
-}
-
-fn strip_tag_block(input: &str, tag: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    let open_pat = format!("<{tag}");
-    let close_pat = format!("</{tag}>");
-    let mut result = String::with_capacity(input.len());
-    let mut cursor = 0;
-
-    while let Some(rel_start) = lower[cursor..].find(&open_pat) {
-        let start = cursor + rel_start;
-        result.push_str(&input[cursor..start]);
-        if let Some(rel_end) = lower[start..].find(&close_pat) {
-            cursor = start + rel_end + close_pat.len();
-        } else {
-            cursor = input.len();
-            break;
-        }
-    }
-    if cursor < input.len() {
-        result.push_str(&input[cursor..]);
-    }
-    result
+    crate::components::common::rich_text::sanitize_html(raw)
 }
 
 /// Reusable pagination bar for course/study/quiz/experience/news lists.

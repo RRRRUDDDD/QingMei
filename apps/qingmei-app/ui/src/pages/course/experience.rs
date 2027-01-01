@@ -26,13 +26,15 @@ pub fn ExperiencePage() -> impl IntoView {
     let active_post_id = RwSignal::new(Option::<String>::None);
     let detail = RwSignal::new(Option::<ExperiencePostDetail>::None);
     let loading_detail = RwSignal::new(false);
+    let list_seq = RwSignal::new(0u64);
+    let detail_seq = RwSignal::new(0u64);
 
     // Fetch all 18 candidate-category tabs on mount
     Effect::new(move |_| {
         leptos::task::spawn_local(async move {
             if let Ok(mut list) = ipc::exp_category_tabs().await {
                 list.sort_by_key(|t| t.sort_order);
-                tabs.set(list);
+                let _ = tabs.try_set(list);
             }
         });
     });
@@ -41,14 +43,25 @@ pub fn ExperiencePage() -> impl IntoView {
     Effect::new(move |_| {
         let cat = selected_cat.get();
         let p = page.get();
+        let seq = crate::utils::next_req_seq(list_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
             match ipc::exp_list(cat, p, 12).await {
-                Ok(res) => data.set(res),
-                Err(e) => error_msg.set(Some(e.to_string())),
+                Ok(res) => {
+                    if crate::utils::is_current_req(list_seq, seq) {
+                        let _ = data.try_set(res);
+                    }
+                }
+                Err(e) => {
+                    if crate::utils::is_current_req(list_seq, seq) {
+                        let _ = error_msg.try_set(Some(e.to_string()));
+                    }
+                }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(list_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     });
 
@@ -58,16 +71,25 @@ pub fn ExperiencePage() -> impl IntoView {
             detail.set(None);
             return;
         };
+        let seq = crate::utils::next_req_seq(detail_seq);
         loading_detail.set(true);
         leptos::task::spawn_local(async move {
             match ipc::exp_detail(pid).await {
-                Ok(d) => detail.set(Some(d)),
+                Ok(d) => {
+                    if crate::utils::is_current_req(detail_seq, seq) {
+                        let _ = detail.try_set(Some(d));
+                    }
+                }
                 Err(e) => {
-                    detail.set(None);
-                    ctx.notify(format!("加载经验贴详情失败：{e}"));
+                    if crate::utils::is_current_req(detail_seq, seq) {
+                        let _ = detail.try_set(None);
+                        ctx.notify(format!("加载经验贴详情失败：{e}"));
+                    }
                 }
             }
-            loading_detail.set(false);
+            if crate::utils::is_current_req(detail_seq, seq) {
+                let _ = loading_detail.try_set(false);
+            }
         });
     });
 
@@ -97,14 +119,24 @@ pub fn ExperiencePage() -> impl IntoView {
 
         leptos::task::spawn_local(async move {
             if let Err(e) = ipc::exp_like(post_id.clone(), next_liked).await {
-                // Roll back on error
-                data.update(|res| {
+                // Roll back both list and detail on error
+                let _ = data.try_update(|res| {
                     if let Some(item) = res.records.iter_mut().find(|p| p.id == post_id) {
                         item.is_liked = current_liked;
                         if next_liked {
                             item.like_count = item.like_count.saturating_sub(1);
                         } else {
                             item.like_count = item.like_count.saturating_add(1);
+                        }
+                    }
+                });
+                let _ = detail.try_update(|d_opt| {
+                    if let Some(d) = d_opt.as_mut().filter(|d| d.summary.id == post_id) {
+                        d.summary.is_liked = current_liked;
+                        if next_liked {
+                            d.summary.like_count = d.summary.like_count.saturating_sub(1);
+                        } else {
+                            d.summary.like_count = d.summary.like_count.saturating_add(1);
                         }
                     }
                 });
@@ -273,11 +305,14 @@ pub fn ExperiencePage() -> impl IntoView {
                                                                     &post.score_badge,
                                                                 )}
 
-                                                                <h3
-                                                                    style="margin: 0; font-size: 16px; line-height: 1.45; cursor: pointer;"
-                                                                    on:click=move |_| active_post_id.set(Some(pid_open.clone()))
-                                                                >
-                                                                    {post.title}
+                                                                <h3 style="margin: 0; font-size: 16px; line-height: 1.45;">
+                                                                    <button
+                                                                        type="button"
+                                                                        class="qingmei-title-btn"
+                                                                        on:click=move |_| active_post_id.set(Some(pid_open.clone()))
+                                                                    >
+                                                                        {post.title}
+                                                                    </button>
                                                                 </h3>
 
                                                                 {post.summary.map(|sum| view! {

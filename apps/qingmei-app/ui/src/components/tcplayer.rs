@@ -4,9 +4,12 @@
 //! `wasm-bindgen` so official Tencent VOD DRM, `v_cube.license`, audio-only (`yinpin`),
 //! and `waterMarkDto` overlays stay completely intact.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use leptos::prelude::*;
-use serde::Serialize;
 use qingmei_shared::LessonPlayInfo;
+use serde::Serialize;
 
 use crate::state::AppContext;
 
@@ -31,7 +34,7 @@ pub fn seek_lesson_player(lesson_id: &str, abs_secs: f64) {
     js_bridge::seek_to(&container_id, abs_secs);
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TcPlayerMountConfig {
     #[serde(rename = "fileID")]
@@ -93,6 +96,7 @@ fn resolve_watermark_text(play_info: &LessonPlayInfo, ctx: Option<AppContext>) -
 
 #[cfg(target_arch = "wasm32")]
 mod js_bridge {
+    use serde::Serialize;
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::prelude::*;
 
@@ -101,7 +105,7 @@ mod js_bridge {
         #[wasm_bindgen(js_namespace = ["window", "QingMeiTcPlayer"], js_name = mount)]
         fn js_mount(
             container_id: &str,
-            config_json: &str,
+            config_val: &JsValue,
             on_progress: &js_sys::Function,
             on_status: &js_sys::Function,
         );
@@ -142,9 +146,9 @@ mod js_bridge {
             .unwrap_or(false)
     }
 
-    pub fn mount(
+    pub fn mount<T: Serialize>(
         container_id: &str,
-        config_json: &str,
+        config: &T,
         on_progress: impl FnMut(f64, f64, bool) + 'static,
         mut on_status: impl FnMut(String, String) + 'static,
     ) -> Option<CallbackGuard> {
@@ -155,11 +159,18 @@ mod js_bridge {
             );
             return None;
         }
+        let config_val = match serde_wasm_bindgen::to_value(config) {
+            Ok(v) => v,
+            Err(err) => {
+                on_status("error".to_string(), format!("播放参数序列化失败: {err}"));
+                return None;
+            }
+        };
         let prog_cb = Closure::wrap(Box::new(on_progress) as Box<dyn FnMut(f64, f64, bool)>);
         let status_cb = Closure::wrap(Box::new(on_status) as Box<dyn FnMut(String, String)>);
         js_mount(
             container_id,
-            config_json,
+            &config_val,
             prog_cb.as_ref().unchecked_ref(),
             status_cb.as_ref().unchecked_ref(),
         );
@@ -216,11 +227,13 @@ mod js_bridge {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod js_bridge {
+    use serde::Serialize;
+
     pub struct CallbackGuard;
 
-    pub fn mount(
+    pub fn mount<T: Serialize>(
         _container_id: &str,
-        _config_json: &str,
+        _config: &T,
         _on_progress: impl FnMut(f64, f64, bool) + 'static,
         _on_status: impl FnMut(String, String) + 'static,
     ) -> Option<CallbackGuard> {
@@ -243,6 +256,7 @@ pub fn TcPlayerView(
     play_info: LessonPlayInfo,
     audio_only: RwSignal<bool>,
     on_progress: Callback<f64>,
+    #[prop(optional)] on_ended: Option<Callback<()>>,
 ) -> impl IntoView {
     let ctx = use_context::<AppContext>();
     let container_id = tcplayer_container_id(&play_info.lesson_id);
@@ -270,6 +284,7 @@ pub fn TcPlayerView(
     let status_msg = RwSignal::new(String::new());
     let resume_banner_visible = RwSignal::new(play_info.last_play_position > 5);
     let guard_store = StoredValue::new_local(Option::<js_bridge::CallbackGuard>::None);
+    let alive = Arc::new(AtomicBool::new(true));
 
     let mount_config = {
         let app_id = play_info
@@ -279,7 +294,7 @@ pub fn TcPlayerView(
             .unwrap_or_default();
         let file_id = play_info.file_id.clone().unwrap_or_default();
         let wm = play_info.water_mark_dto.clone().unwrap_or_default();
-        let config = TcPlayerMountConfig {
+        TcPlayerMountConfig {
             file_id,
             app_id,
             t: play_info.video_sign.as_ref().map(|v| v.t.clone()),
@@ -297,41 +312,62 @@ pub fn TcPlayerView(
             water_mark_color: wm.color,
             water_mark_opacity: wm.opacity,
             water_mark_font_size: wm.font_size,
-        };
-        serde_json::to_string(&config).unwrap_or_else(|_| "{}".to_string())
+        }
     };
 
-    // Mount official TCPlayer once the DOM node is attached.
+    // Mount official TCPlayer once the DOM node is attached, guarding against unmount during delay.
     {
         let cid = container_id.clone();
-        let cfg_json = mount_config.clone();
+        let cfg = mount_config.clone();
+        let alive_eff = Arc::clone(&alive);
         Effect::new(move |_| {
             let cid_mount = cid.clone();
-            let cfg_mount = cfg_json.clone();
+            let cfg_mount = cfg.clone();
+            let alive_task = Arc::clone(&alive_eff);
             leptos::task::spawn_local(async move {
                 gloo_timers::future::TimeoutFuture::new(30).await;
+                if !alive_task.load(Ordering::Acquire) {
+                    return;
+                }
+                let alive_prog = Arc::clone(&alive_task);
+                let alive_status = Arc::clone(&alive_task);
                 let guard = js_bridge::mount(
                     &cid_mount,
                     &cfg_mount,
                     move |pos, dur, paused| {
-                        current_secs.set(pos);
-                        if dur > 0.0 {
-                            duration_secs.set(dur);
+                        if !alive_prog.load(Ordering::Acquire) {
+                            return;
                         }
-                        is_playing.set(!paused);
+                        let _ = current_secs.try_set(pos);
+                        if dur > 0.0 {
+                            let _ = duration_secs.try_set(dur);
+                        }
+                        let _ = is_playing.try_set(!paused);
                         on_progress.run(pos);
                     },
                     move |kind, msg| {
-                        if kind == "playing" {
-                            is_playing.set(true);
-                        } else if kind == "paused" || kind == "ended" {
-                            is_playing.set(false);
+                        if !alive_status.load(Ordering::Acquire) {
+                            return;
                         }
-                        status_kind.set(kind);
-                        status_msg.set(msg);
+                        if kind == "playing" {
+                            let _ = is_playing.try_set(true);
+                        } else if kind == "paused" || kind == "ended" {
+                            let _ = is_playing.try_set(false);
+                        }
+                        let ended = kind == "ended";
+                        let _ = status_kind.try_set(kind);
+                        let _ = status_msg.try_set(msg);
+                        if ended && continuous_play.try_get_untracked() == Some(true) {
+                            if let Some(cb) = on_ended {
+                                cb.run(());
+                            }
+                        }
                     },
                 );
-                guard_store.set_value(guard);
+                if !alive_task.load(Ordering::Acquire) || guard_store.try_set_value(guard).is_none()
+                {
+                    js_bridge::dispose(&cid_mount);
+                }
             });
         });
     }
@@ -350,12 +386,14 @@ pub fn TcPlayerView(
         });
     }
 
-    // Dispose player cleanly on unmount.
+    // Dispose player & release JS callbacks cleanly on unmount.
     {
         let cid = container_id.clone();
+        let alive_cleanup = Arc::clone(&alive);
         on_cleanup(move || {
+            alive_cleanup.store(false, Ordering::Release);
             js_bridge::dispose(&cid);
-            guard_store.set_value(None);
+            let _ = guard_store.try_set_value(None);
         });
     }
 
@@ -508,7 +546,11 @@ pub fn TcPlayerView(
                         title="前进 15 秒"
                         on:click=move |_| {
                             js_bridge::seek_by(&cid_fwd, 15.0);
-                            current_secs.update(|v| *v += 15.0);
+                            let dur = duration_secs.get_untracked();
+                            current_secs.update(|v| {
+                                let next = *v + 15.0;
+                                *v = if dur > 0.0 { next.min(dur) } else { next };
+                            });
                         }
                     >
                         "+15s"

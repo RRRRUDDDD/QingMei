@@ -26,21 +26,28 @@ pub fn App() -> impl IntoView {
     let ctx = AppContext::new();
     provide_context(ctx);
 
-    // Auto-hydrate auth session, local preferences, and offline sync queue summary on mount.
+    // Auto-hydrate auth session, local preferences, and offline sync queue summary concurrently on mount.
     Effect::new(move |_| {
         spawn_local(async move {
-            if let Ok(prefs) = ipc::prefs_get().await {
-                ctx.business_type.set(prefs.default_business_type);
-                ctx.prefs.set(prefs);
+            let (prefs_res, auth_res, summary_res) = crate::utils::join3(
+                ipc::prefs_get(),
+                ipc::auth_status(),
+                ipc::sync_get_summary(),
+            )
+            .await;
+
+            if let Ok(prefs) = prefs_res {
+                let _ = ctx.business_type.try_set(prefs.default_business_type);
+                let _ = ctx.prefs.try_set(prefs);
             }
-            if let Ok(auth_info) = ipc::auth_status().await {
+            if let Ok(auth_info) = auth_res {
                 if auth_info.is_authenticated {
-                    ctx.business_type.set(auth_info.business_type);
+                    let _ = ctx.business_type.try_set(auth_info.business_type);
                 }
-                ctx.auth.set(Some(auth_info));
+                let _ = ctx.auth.try_set(Some(auth_info));
             }
-            if let Ok(summary) = ipc::sync_get_summary().await {
-                ctx.sync_summary.set(summary);
+            if let Ok(summary) = summary_res {
+                let _ = ctx.sync_summary.try_set(summary);
             }
         });
     });

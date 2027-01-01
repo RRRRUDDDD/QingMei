@@ -94,6 +94,32 @@ button {
   cursor: pointer;
 }
 
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.qingmei-title-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+}
+
+.qingmei-title-btn:hover {
+  color: var(--accent);
+}
+
 /* ==========================================================================
    Global Shell — Desktop Sidebar + Topbar & Mobile Bottom Bar + Drawer
    ========================================================================== */
@@ -1354,6 +1380,20 @@ button {
   --cbt-border: #334155;
   --cbt-accent: #38bdf8;
   --cbt-accent-soft: #0c4a6e;
+  --bg-primary: #0f172a;
+  --bg-surface: #1e293b;
+  --bg-subtle: #162033;
+  --bg-muted: #273449;
+  --bg-elevated: #1e293b;
+  --text-primary: #e2e8f0;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --border: #334155;
+  --border-strong: #475569;
+  --info-soft: #172554;
+  --warning-soft: #422006;
+  --success-soft: #052e16;
+  --danger-soft: #450a0a;
 }
 
 .qingmei-cbt-header {

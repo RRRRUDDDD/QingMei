@@ -100,14 +100,24 @@ pub fn PersonalBankPage() -> impl IntoView {
     let export_result = RwSignal::new(Option::<ExportQuestionsResult>::None);
     let exporting = RwSignal::new(false);
 
+    // Request generation counters
+    let stats_seq = RwSignal::new(0u64);
+    let groups_seq = RwSignal::new(0u64);
+    let questions_seq = RwSignal::new(0u64);
+    let history_seq = RwSignal::new(0u64);
+    let video_seq = RwSignal::new(0u64);
+
     // Load stats when business type changes
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
         history_tab.set(PracticeHistoryTab::All);
+        let seq = crate::utils::next_req_seq(stats_seq);
         spawn_local(async move {
             if let Ok(st) = ipc::pb_stats(biz).await {
-                wrong_rule.set(st.wrong_removal_rule);
-                stats.set(st);
+                if crate::utils::is_current_req(stats_seq, seq) {
+                    let _ = wrong_rule.try_set(st.wrong_removal_rule);
+                    let _ = stats.try_set(st);
+                }
             }
         });
     });
@@ -123,15 +133,20 @@ pub fn PersonalBankPage() -> impl IntoView {
             PersonalTab::Note => PersonalBankSection::Note,
             PersonalTab::History => return,
         };
+        let seq = crate::utils::next_req_seq(groups_seq);
         selected_group_id.set(String::new());
+        selected_group_name.set(String::new());
         questions.set(Vec::new());
         spawn_local(async move {
             if let Ok(nodes) = ipc::pb_list_by_knowledge(biz, section, mode).await {
-                if let Some(first) = nodes.first() {
-                    selected_group_id.set(first.id.clone());
-                    selected_group_name.set(first.name.clone());
+                if !crate::utils::is_current_req(groups_seq, seq) {
+                    return;
                 }
-                groups.set(nodes);
+                if let Some(first) = nodes.first() {
+                    let _ = selected_group_id.try_set(first.id.clone());
+                    let _ = selected_group_name.try_set(first.name.clone());
+                }
+                let _ = groups.try_set(nodes);
             }
         });
     });
@@ -148,14 +163,20 @@ pub fn PersonalBankPage() -> impl IntoView {
             PersonalTab::Note => PersonalBankSection::Note,
             PersonalTab::History => return,
         };
+        let seq = crate::utils::next_req_seq(questions_seq);
         q_page.set(page);
         loading_questions.set(true);
         spawn_local(async move {
             if let Ok(res) = ipc::pb_detail_by_knowledge(biz, section, group_id, page, 20).await {
-                q_has_more.set(res.has_more);
-                questions.set(res.records);
+                if !crate::utils::is_current_req(questions_seq, seq) {
+                    return;
+                }
+                let _ = q_has_more.try_set(res.has_more);
+                let _ = questions.try_set(res.records);
             }
-            loading_questions.set(false);
+            if crate::utils::is_current_req(questions_seq, seq) {
+                let _ = loading_questions.try_set(false);
+            }
         });
     };
 
@@ -174,13 +195,19 @@ pub fn PersonalBankPage() -> impl IntoView {
             return;
         }
         let p = history_page.get();
+        let seq = crate::utils::next_req_seq(history_seq);
         loading_history.set(true);
         spawn_local(async move {
             if let Ok(res) = ipc::pb_practice_history(biz, htab, p, 20).await {
-                history_has_more.set(res.has_more);
-                history_items.set(res.records);
+                if !crate::utils::is_current_req(history_seq, seq) {
+                    return;
+                }
+                let _ = history_has_more.try_set(res.has_more);
+                let _ = history_items.try_set(res.records);
             }
-            loading_history.set(false);
+            if crate::utils::is_current_req(history_seq, seq) {
+                let _ = loading_history.try_set(false);
+            }
         });
     });
 
@@ -247,6 +274,7 @@ pub fn PersonalBankPage() -> impl IntoView {
         };
         let qid = q.id.clone();
         let vid = q.video_id.unwrap_or_else(|| q.id.clone());
+        let seq = crate::utils::next_req_seq(video_seq);
         video_loading.set(true);
         spawn_local(async move {
             let req = TeacherVideoSignRequest {
@@ -254,10 +282,16 @@ pub fn PersonalBankPage() -> impl IntoView {
                 video_id: vid,
             };
             match ipc::pb_teacher_video_sign(req).await {
-                Ok(sign) => video_play_info.set(Some(teacher_sign_to_play_info(qid, sign))),
+                Ok(sign) => {
+                    if crate::utils::is_current_req(video_seq, seq) {
+                        let _ = video_play_info.try_set(Some(teacher_sign_to_play_info(qid, sign)));
+                    }
+                }
                 Err(err) => ctx.notify(format!("获取名师视频解析失败：{}", err.message)),
             }
-            video_loading.set(false);
+            if crate::utils::is_current_req(video_seq, seq) {
+                let _ = video_loading.try_set(false);
+            }
         });
     };
 
@@ -449,7 +483,7 @@ pub fn PersonalBankPage() -> impl IntoView {
                             <div class="qingmei-stack" style="gap:6px;">
                                 <For
                                     each=move || groups.get()
-                                    key=|g| g.id.clone()
+                                    key=|g| (g.id.clone(), g.name.clone(), g.count)
                                     children=move |node| {
                                         let gid = node.id.clone();
                                         let gid_chk = node.id.clone();
@@ -502,7 +536,7 @@ pub fn PersonalBankPage() -> impl IntoView {
                             >
                                 <For
                                     each=move || questions.get()
-                                    key=|q| q.id.clone()
+                                    key=|q| (q.id.clone(), q.note_content.clone(), q.user_answer.clone())
                                     children=move |q| {
                                         let q_review = q.clone();
                                         let stem_sig = Signal::derive(move || q.stem_html.clone());
@@ -605,7 +639,7 @@ pub fn PersonalBankPage() -> impl IntoView {
                             <div class="qingmei-stack" style="gap:8px;">
                                 <For
                                     each=move || history_items.get()
-                                    key=|h| h.record_id.clone()
+                                    key=|h| (h.record_id.clone(), h.done_count, h.is_finished, h.updated_at.clone())
                                     children=move |item| {
                                         let href = format!("/exercise/{}", item.paper_id);
                                         view! {

@@ -8,6 +8,7 @@ use qingmei_shared::{
     BusinessType, PageResult, QaAskRequest, QaItem, QaSubjectFilter, QaTab, QaUnreadStatus,
 };
 
+use crate::components::common::Modal;
 use crate::ipc;
 use crate::pages::course::helpers::{format_timestamp_datetime, sanitize_rich_html, PaginationBar};
 use crate::state::AppContext;
@@ -37,25 +38,32 @@ pub fn QaPage() -> impl IntoView {
     let ask_title = RwSignal::new(String::new());
     let ask_content = RwSignal::new(String::new());
     let asking = RwSignal::new(false);
+    let list_seq = RwSignal::new(0u64);
 
-    // Load subjects & unread badge once on mount
+    // Load subjects & unread badge concurrently on mount
     Effect::new(move |_| {
         leptos::task::spawn_local(async move {
-            if let Ok(u) = ipc::study_qa_unread().await {
-                unread.set(u);
+            let (unread_res, subjs_res) =
+                crate::utils::join2(ipc::study_qa_unread(), ipc::study_qa_subjects()).await;
+            if let Ok(u) = unread_res {
+                let _ = unread.try_set(u);
             }
-            if let Ok(subjs) = ipc::study_qa_subjects().await {
-                if let Some(first) = subjs.first() {
-                    if ask_subject.get_untracked().is_empty() {
-                        ask_subject.set(first.subject_id.clone());
+            if let Ok(subjs) = subjs_res {
+                let cur_biz = ask_biz.try_get_untracked().unwrap_or(BusinessType::Fakao);
+                if ask_subject
+                    .try_get_untracked()
+                    .is_some_and(|s| s.is_empty())
+                {
+                    if let Some(first) = subjs.iter().find(|s| s.business_type == cur_biz) {
+                        let _ = ask_subject.try_set(first.subject_id.clone());
                     }
                 }
-                subjects.set(subjs);
+                let _ = subjects.try_set(subjs);
             }
         });
     });
 
-    // Load Q&A list
+    // Load Q&A list (generation-guarded)
     Effect::new(move |_| {
         let tab = active_tab.get();
         let p = page.get();
@@ -63,6 +71,7 @@ pub fn QaPage() -> impl IntoView {
         let biz = biz_filter.get().unwrap_or_else(|| ctx.business_type.get());
         let _tick = reload_tick.get();
 
+        let seq = crate::utils::next_req_seq(list_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
@@ -71,11 +80,18 @@ pub fn QaPage() -> impl IntoView {
             } else {
                 ipc::study_qa_list(tab, (!subj.is_empty()).then_some(subj), p, 15).await
             };
-            match res {
-                Ok(page_res) => data.set(page_res),
-                Err(e) => error_msg.set(Some(e.to_string())),
+            if !crate::utils::is_current_req(list_seq, seq) {
+                return;
             }
-            loading.set(false);
+            match res {
+                Ok(page_res) => {
+                    let _ = data.try_set(page_res);
+                }
+                Err(e) => {
+                    let _ = error_msg.try_set(Some(e.to_string()));
+                }
+            }
+            let _ = loading.try_set(false);
         });
     });
 
@@ -145,7 +161,9 @@ pub fn QaPage() -> impl IntoView {
                     type="button"
                     class="qingmei-c-btn-primary"
                     on:click=move |_| {
-                        ask_biz.set(ctx.business_type.get_untracked());
+                        let biz = ctx.business_type.get_untracked();
+                        ask_biz.set(biz);
+                        ask_subject.set(String::new());
                         ask_open.set(true);
                     }
                 >
@@ -335,98 +353,80 @@ pub fn QaPage() -> impl IntoView {
 
             <PaginationBar page=page has_more=has_more total=total />
 
-            // Ask Question Modal
-            {move || {
-                ask_open.get().then(|| view! {
-                    <div
-                        class="qingmei-modal-backdrop"
-                        on:click=move |_| ask_open.set(false)
-                    >
-                        <div class="qingmei-modal-card" on:click=move |ev| ev.stop_propagation()>
-                            <div class="qingmei-c-between" style="margin-bottom: 14px;">
-                                <h3 style="margin: 0; font-size: 18px;">"向专业教研提问"</h3>
-                                <button
-                                    type="button"
-                                    class="qingmei-c-btn-ghost"
-                                    on:click=move |_| ask_open.set(false)
-                                >
-                                    "关闭"
-                                </button>
-                            </div>
+            // Ask Question Modal (reusing accessible Modal component)
+            <Modal open=ask_open title="向专业教研提问">
+                <div class="qingmei-c-stack">
+                    <div class="qingmei-c-row">
+                        <select
+                            class="qingmei-c-select"
+                            on:change=move |ev| {
+                                let next_biz = if event_target_value(&ev) == "90" {
+                                    BusinessType::Fashuo
+                                } else {
+                                    BusinessType::Fakao
+                                };
+                                ask_biz.set(next_biz);
+                                ask_subject.set(String::new());
+                            }
+                        >
+                            <option value="104" selected=move || ask_biz.get() == BusinessType::Fakao>"法考"</option>
+                            <option value="90" selected=move || ask_biz.get() == BusinessType::Fashuo>"法硕"</option>
+                        </select>
 
-                            <div class="qingmei-c-stack">
-                                <div class="qingmei-c-row">
-                                    <select
-                                        class="qingmei-c-select"
-                                        on:change=move |ev| {
-                                            ask_biz.set(if event_target_value(&ev) == "90" {
-                                                BusinessType::Fashuo
-                                            } else {
-                                                BusinessType::Fakao
-                                            });
-                                        }
-                                    >
-                                        <option value="104" selected=move || ask_biz.get() == BusinessType::Fakao>"法考"</option>
-                                        <option value="90" selected=move || ask_biz.get() == BusinessType::Fashuo>"法硕"</option>
-                                    </select>
-
-                                    <select
-                                        class="qingmei-c-select"
-                                        style="flex: 1;"
-                                        prop:value=move || ask_subject.get()
-                                        on:change=move |ev| ask_subject.set(event_target_value(&ev))
-                                    >
-                                        <option value="">"选择学科"</option>
-                                        {move || {
-                                            let b = ask_biz.get();
-                                            subjects
-                                                .get()
-                                                .into_iter()
-                                                .filter(move |s| s.business_type == b)
-                                                .map(|s| view! { <option value=s.subject_id>{s.subject_name}</option> })
-                                                .collect_view()
-                                        }}
-                                    </select>
-                                </div>
-
-                                <input
-                                    type="text"
-                                    class="qingmei-c-input"
-                                    placeholder="请输入问题标题（如：关于善意取得构成要件的疑问）"
-                                    prop:value=move || ask_title.get()
-                                    on:input=move |ev| ask_title.set(event_target_value(&ev))
-                                />
-
-                                <textarea
-                                    class="qingmei-c-textarea"
-                                    rows="6"
-                                    placeholder="请详细描述遇到的知识点疑惑、题干背景或你的思考过程..."
-                                    prop:value=move || ask_content.get()
-                                    on:input=move |ev| ask_content.set(event_target_value(&ev))
-                                ></textarea>
-
-                                <div class="qingmei-c-between">
-                                    <button
-                                        type="button"
-                                        class="qingmei-c-btn"
-                                        on:click=move |_| ask_open.set(false)
-                                    >
-                                        "取消"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="qingmei-c-btn-primary"
-                                        disabled=move || asking.get()
-                                        on:click=submit_question
-                                    >
-                                        {move || if asking.get() { "提交中..." } else { "提交问题" }}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
+                        <select
+                            class="qingmei-c-select"
+                            style="flex: 1;"
+                            prop:value=move || ask_subject.get()
+                            on:change=move |ev| ask_subject.set(event_target_value(&ev))
+                        >
+                            <option value="">"选择学科"</option>
+                            {move || {
+                                let b = ask_biz.get();
+                                subjects
+                                    .get()
+                                    .into_iter()
+                                    .filter(move |s| s.business_type == b)
+                                    .map(|s| view! { <option value=s.subject_id>{s.subject_name}</option> })
+                                    .collect_view()
+                            }}
+                        </select>
                     </div>
-                })
-            }}
+
+                    <input
+                        type="text"
+                        class="qingmei-c-input"
+                        placeholder="请输入问题标题（如：关于善意取得构成要件的疑问）"
+                        prop:value=move || ask_title.get()
+                        on:input=move |ev| ask_title.set(event_target_value(&ev))
+                    />
+
+                    <textarea
+                        class="qingmei-c-textarea"
+                        rows="6"
+                        placeholder="请详细描述遇到的知识点疑惑、题干背景或你的思考过程..."
+                        prop:value=move || ask_content.get()
+                        on:input=move |ev| ask_content.set(event_target_value(&ev))
+                    ></textarea>
+
+                    <div class="qingmei-c-between">
+                        <button
+                            type="button"
+                            class="qingmei-c-btn"
+                            on:click=move |_| ask_open.set(false)
+                        >
+                            "取消"
+                        </button>
+                        <button
+                            type="button"
+                            class="qingmei-c-btn-primary"
+                            disabled=move || asking.get()
+                            on:click=submit_question
+                        >
+                            {move || if asking.get() { "提交中..." } else { "提交问题" }}
+                        </button>
+                    </div>
+                </div>
+            </Modal>
         </section>
     }
 }

@@ -50,15 +50,19 @@ pub fn LawsRecitePage() -> impl IntoView {
     let card_index = RwSignal::new(0usize);
     let flipped = RwSignal::new(false);
     let loading_cards = RwSignal::new(false);
+    let search_seq = RwSignal::new(0u64);
+    let cards_seq = RwSignal::new(0u64);
 
-    // Initial load of statute version + recite stats
+    // Initial concurrent load of statute version + recite stats
     Effect::new(move |_| {
         spawn_local(async move {
-            if let Ok(ver) = ipc::law_check_version().await {
-                law_version.set(Some(ver));
+            let (ver_res, stats_res) =
+                crate::utils::join2(ipc::law_check_version(), ipc::law_recite_stats()).await;
+            if let Ok(ver) = ver_res {
+                let _ = law_version.try_set(Some(ver));
             }
-            if let Ok(st) = ipc::law_recite_stats().await {
-                recite_stats.set(st);
+            if let Ok(st) = stats_res {
+                let _ = recite_stats.try_set(st);
             }
         });
     });
@@ -68,12 +72,24 @@ pub fn LawsRecitePage() -> impl IntoView {
         if active_tab.get() != LawsTab::ReciteCards || !all_cards.get_untracked().is_empty() {
             return;
         }
+        let seq = crate::utils::next_req_seq(cards_seq);
         loading_cards.set(true);
         spawn_local(async move {
-            if let Ok(cards) = ipc::law_recite_cards(None).await {
-                all_cards.set(cards);
+            match ipc::law_recite_cards(None).await {
+                Ok(cards) => {
+                    if crate::utils::is_current_req(cards_seq, seq) {
+                        let _ = all_cards.try_set(cards);
+                    }
+                }
+                Err(err) => {
+                    if crate::utils::is_current_req(cards_seq, seq) {
+                        ctx.notify(format!("加载 985 背诵卡片失败：{}", err.message));
+                    }
+                }
             }
-            loading_cards.set(false);
+            if crate::utils::is_current_req(cards_seq, seq) {
+                let _ = loading_cards.try_set(false);
+            }
         });
     });
 
@@ -100,6 +116,7 @@ pub fn LawsRecitePage() -> impl IntoView {
             search_hits.set(Vec::new());
             return;
         }
+        let seq = crate::utils::next_req_seq(search_seq);
         searching_laws.set(true);
         searched_once.set(true);
         spawn_local(async move {
@@ -110,10 +127,20 @@ pub fn LawsRecitePage() -> impl IntoView {
                 offset: 0,
             };
             match ipc::law_search_offline(query).await {
-                Ok(hits) => search_hits.set(hits),
-                Err(err) => ctx.notify(format!("离线检索失败：{}", err.message)),
+                Ok(hits) => {
+                    if crate::utils::is_current_req(search_seq, seq) {
+                        let _ = search_hits.try_set(hits);
+                    }
+                }
+                Err(err) => {
+                    if crate::utils::is_current_req(search_seq, seq) {
+                        ctx.notify(format!("离线检索失败：{}", err.message));
+                    }
+                }
             }
-            searching_laws.set(false);
+            if crate::utils::is_current_req(search_seq, seq) {
+                let _ = searching_laws.try_set(false);
+            }
         });
     };
 
@@ -141,23 +168,51 @@ pub fn LawsRecitePage() -> impl IntoView {
         }
     });
 
-    let mark_card = move |status: Option<ReciteGraspStatus>, important: Option<bool>| {
+    let mark_card = move |status: Option<ReciteGraspStatus>,
+                          important: Option<bool>,
+                          advance_if_kept: bool| {
         let Some(card) = current_card.get_untracked() else {
             return;
         };
         let cid = card.id.clone();
+        let prev_status = card.grasp_status;
+        let prev_important = card.is_important;
+        let active_filter = card_filter.get_untracked();
+        let new_status = status.unwrap_or(prev_status);
+        let new_important = important.unwrap_or(prev_important);
+
+        let stays_in_filter = match active_filter {
+            CardFilter::All => true,
+            CardFilter::UnlearnedOrNotGrasped => new_status != ReciteGraspStatus::Grasped,
+            CardFilter::Grasped => new_status == ReciteGraspStatus::Grasped,
+            CardFilter::Important => new_important,
+        };
+
         all_cards.update(|list| {
             if let Some(item) = list.iter_mut().find(|c| c.id == cid) {
-                if let Some(st) = status {
-                    item.grasp_status = st;
-                }
-                if let Some(imp) = important {
-                    item.is_important = imp;
-                }
+                item.grasp_status = new_status;
+                item.is_important = new_important;
             }
         });
+
+        let new_len = filtered_cards.get_untracked().len();
+        if advance_if_kept {
+            if stays_in_filter {
+                card_index.update(|i| {
+                    if *i + 1 < new_len {
+                        *i += 1;
+                    }
+                });
+            } else {
+                card_index.update(|i| *i = (*i).min(new_len.saturating_sub(1)));
+            }
+            flipped.set(false);
+        } else if !stays_in_filter {
+            card_index.update(|i| *i = (*i).min(new_len.saturating_sub(1)));
+        }
+
         let req = UpdateReciteCardStatusRequest {
-            card_id: cid,
+            card_id: cid.clone(),
             grasp_status: status,
             is_important: important,
         };
@@ -165,10 +220,19 @@ pub fn LawsRecitePage() -> impl IntoView {
             match ipc::law_mark_recite_card(req).await {
                 Ok(()) => {
                     if let Ok(st) = ipc::law_recite_stats().await {
-                        recite_stats.set(st);
+                        let _ = recite_stats.try_set(st);
                     }
                 }
-                Err(err) => ctx.notify(format!("标记卡片失败：{}", err.message)),
+                Err(err) => {
+                    // Roll back optimistic state on IPC failure
+                    let _ = all_cards.try_update(|list| {
+                        if let Some(item) = list.iter_mut().find(|c| c.id == cid) {
+                            item.grasp_status = prev_status;
+                            item.is_important = prev_important;
+                        }
+                    });
+                    ctx.notify(format!("标记卡片失败：{}", err.message));
+                }
             }
         });
     };
@@ -176,6 +240,14 @@ pub fn LawsRecitePage() -> impl IntoView {
     let on_recite_keydown = move |ev: leptos::ev::KeyboardEvent| {
         if active_tab.get_untracked() != LawsTab::ReciteCards {
             return;
+        }
+        if let Some(target) = ev.target() {
+            if let Ok(el) = wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target) {
+                let tag = el.tag_name().to_ascii_uppercase();
+                if matches!(tag.as_str(), "INPUT" | "TEXTAREA" | "SELECT" | "BUTTON" | "A") {
+                    return;
+                }
+            }
         }
         let len = filtered_cards.get_untracked().len();
         if len == 0 {
@@ -199,26 +271,14 @@ pub fn LawsRecitePage() -> impl IntoView {
                 flipped.set(false);
             }
             "1" => {
-                mark_card(Some(ReciteGraspStatus::NotGrasped), None);
-                card_index.update(|i| {
-                    if *i + 1 < len {
-                        *i += 1;
-                    }
-                });
-                flipped.set(false);
+                mark_card(Some(ReciteGraspStatus::NotGrasped), None, true);
             }
             "2" => {
-                mark_card(Some(ReciteGraspStatus::Grasped), None);
-                card_index.update(|i| {
-                    if *i + 1 < len {
-                        *i += 1;
-                    }
-                });
-                flipped.set(false);
+                mark_card(Some(ReciteGraspStatus::Grasped), None, true);
             }
             "3" => {
                 if let Some(c) = current_card.get_untracked() {
-                    mark_card(None, Some(!c.is_important));
+                    mark_card(None, Some(!c.is_important), false);
                 }
             }
             _ => {}
@@ -513,9 +573,7 @@ pub fn LawsRecitePage() -> impl IntoView {
                                                 type="button"
                                                 class="qingmei-btn qingmei-btn--sm qingmei-btn--danger"
                                                 on:click=move |_| {
-                                                    mark_card(Some(ReciteGraspStatus::NotGrasped), None);
-                                                    card_index.update(|i| if *i + 1 < list_len { *i += 1 });
-                                                    flipped.set(false);
+                                                    mark_card(Some(ReciteGraspStatus::NotGrasped), None, true);
                                                 }
                                             >
                                                 "未掌握 (1)"
@@ -524,9 +582,7 @@ pub fn LawsRecitePage() -> impl IntoView {
                                                 type="button"
                                                 class="qingmei-btn qingmei-btn--sm qingmei-btn--primary"
                                                 on:click=move |_| {
-                                                    mark_card(Some(ReciteGraspStatus::Grasped), None);
-                                                    card_index.update(|i| if *i + 1 < list_len { *i += 1 });
-                                                    flipped.set(false);
+                                                    mark_card(Some(ReciteGraspStatus::Grasped), None, true);
                                                 }
                                             >
                                                 "已掌握 (2)"
@@ -534,7 +590,7 @@ pub fn LawsRecitePage() -> impl IntoView {
                                             <button
                                                 type="button"
                                                 class=if is_imp { "qingmei-btn qingmei-btn--sm qingmei-btn--soft" } else { "qingmei-btn qingmei-btn--sm" }
-                                                on:click=move |_| mark_card(None, Some(!is_imp))
+                                                on:click=move |_| mark_card(None, Some(!is_imp), false)
                                             >
                                                 {if is_imp { "★ 已标记重点 (3)" } else { "☆ 标记重点 (3)" }}
                                             </button>

@@ -25,24 +25,38 @@ pub fn StudyPlanPage() -> impl IntoView {
     let questions = RwSignal::new(Vec::<DiagnosticQuestion>::new());
     let step_idx = RwSignal::new(0_usize);
     let answers_map = RwSignal::new(HashMap::<String, Vec<String>>::new());
+    let plan_seq = RwSignal::new(0u64);
+    let wiz_seq = RwSignal::new(0u64);
 
-    // Fetch current study plan when business_type changes
+    // Fetch current study plan when business_type changes (generation-guarded)
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
+        let seq = crate::utils::next_req_seq(plan_seq);
         loading.set(true);
         error_msg.set(None);
         wizard_open.set(false);
         leptos::task::spawn_local(async move {
             match ipc::study_get_diagnostics(biz).await {
-                Ok(summary) => plan.set(Some(summary)),
-                Err(e) => error_msg.set(Some(e.to_string())),
+                Ok(summary) => {
+                    if crate::utils::is_current_req(plan_seq, seq) {
+                        let _ = plan.try_set(Some(summary));
+                    }
+                }
+                Err(e) => {
+                    if crate::utils::is_current_req(plan_seq, seq) {
+                        let _ = error_msg.try_set(Some(e.to_string()));
+                    }
+                }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(plan_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     });
 
     let open_wizard = move |_| {
         let biz = ctx.business_type.get_untracked();
+        let seq = crate::utils::next_req_seq(wiz_seq);
         wizard_open.set(true);
         loading_questions.set(true);
         error_msg.set(None);
@@ -50,18 +64,27 @@ pub fn StudyPlanPage() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match ipc::study_diagnostic_questions(biz).await {
                 Ok(qs) => {
+                    if !crate::utils::is_current_req(wiz_seq, seq) {
+                        return;
+                    }
                     let mut initial = HashMap::new();
                     for q in &qs {
                         if !q.selected_values.is_empty() {
                             initial.insert(q.id.clone(), q.selected_values.clone());
                         }
                     }
-                    answers_map.set(initial);
-                    questions.set(qs);
+                    let _ = answers_map.try_set(initial);
+                    let _ = questions.try_set(qs);
                 }
-                Err(e) => error_msg.set(Some(format!("加载学情诊断问卷失败：{e}"))),
+                Err(e) => {
+                    if crate::utils::is_current_req(wiz_seq, seq) {
+                        let _ = error_msg.try_set(Some(format!("加载学情诊断问卷失败：{e}")));
+                    }
+                }
             }
-            loading_questions.set(false);
+            if crate::utils::is_current_req(wiz_seq, seq) {
+                let _ = loading_questions.try_set(false);
+            }
         });
     };
 

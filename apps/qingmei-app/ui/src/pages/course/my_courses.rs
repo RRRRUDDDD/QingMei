@@ -46,6 +46,15 @@ pub fn MyCoursesPage() -> impl IntoView {
     let loading = RwSignal::new(false);
     let error_msg = RwSignal::new(Option::<String>::None);
     let page_data = RwSignal::new(PageResult::<CourseSummary>::default());
+    let known_teachers = RwSignal::new(BTreeSet::<String>::new());
+    let list_seq = RwSignal::new(0u64);
+
+    // Reset teacher pool when exam type or open category changes
+    Effect::new(move |_| {
+        let _biz = ctx.business_type.get();
+        let _cat = open_category.get();
+        known_teachers.set(BTreeSet::new());
+    });
 
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
@@ -55,6 +64,7 @@ pub fn MyCoursesPage() -> impl IntoView {
         let cat = open_category.get();
         let teacher = open_teacher.get();
 
+        let seq = crate::utils::next_req_seq(list_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
@@ -70,24 +80,34 @@ pub fn MyCoursesPage() -> impl IntoView {
                 })
                 .await
             };
-            match res {
-                Ok(data) => page_data.set(data),
-                Err(e) => error_msg.set(Some(e.to_string())),
+            if !crate::utils::is_current_req(list_seq, seq) {
+                return;
             }
-            loading.set(false);
+            match res {
+                Ok(data) => {
+                    if tab_idx == 1 {
+                        let _ = known_teachers.try_update(|set| {
+                            for c in &data.records {
+                                for t in &c.teacher_names {
+                                    if !t.trim().is_empty() {
+                                        set.insert(t.clone());
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    let _ = page_data.try_set(data);
+                }
+                Err(e) => {
+                    let _ = error_msg.try_set(Some(e.to_string()));
+                }
+            }
+            let _ = loading.try_set(false);
         });
     });
 
     let teacher_options = Memo::new(move |_| {
-        let mut names = BTreeSet::new();
-        for c in page_data.get().records {
-            for t in c.teacher_names {
-                if !t.trim().is_empty() {
-                    names.insert(t);
-                }
-            }
-        }
-        names.into_iter().collect::<Vec<_>>()
+        known_teachers.get().into_iter().collect::<Vec<_>>()
     });
 
     let has_more = Signal::derive(move || page_data.get().has_more);
@@ -401,19 +421,28 @@ pub fn CourseDetailPage() -> impl IntoView {
     let selected_ex_lesson = RwSignal::new(Option::<(String, String)>::None);
     let exercises = RwSignal::new(Vec::<AfterClassExerciseItem>::new());
     let loading_exercises = RwSignal::new(false);
+    let detail_seq = RwSignal::new(0u64);
+    let ex_seq = RwSignal::new(0u64);
 
     Effect::new(move |_| {
         let cid = course_id.get();
         if cid.is_empty() {
             return;
         }
+        let seq = crate::utils::next_req_seq(detail_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
-            let pkg_res = ipc::course_package_detail(cid.clone()).await;
-            let main_res = ipc::course_main_videos(cid.clone(), None).await;
-            let tasks_res = ipc::study_today_tasks(None).await;
+            let (pkg_res, main_res, tasks_res) = crate::utils::join3(
+                ipc::course_package_detail(cid.clone()),
+                ipc::course_main_videos(cid.clone(), None),
+                ipc::study_today_tasks(None),
+            )
+            .await;
 
+            if !crate::utils::is_current_req(detail_seq, seq) {
+                return;
+            }
             match pkg_res {
                 Ok(pkg) => {
                     let initial_chapters = match main_res {
@@ -421,26 +450,28 @@ pub fn CourseDetailPage() -> impl IntoView {
                         _ => pkg.chapters.clone(),
                     };
                     if let Some(first_ch) = initial_chapters.first() {
-                        expanded_chapters.update(|set| {
+                        let _ = expanded_chapters.try_update(|set| {
                             set.insert(first_ch.id.clone());
                         });
                         if let Some(first_lesson) = first_ch.lessons.first() {
-                            selected_ex_lesson.set(Some((
+                            let _ = selected_ex_lesson.try_set(Some((
                                 first_lesson.lesson_id.clone(),
                                 first_lesson.title.clone(),
                             )));
                         }
                     }
-                    chapters.set(initial_chapters);
-                    detail.set(Some(pkg));
+                    let _ = chapters.try_set(initial_chapters);
+                    let _ = detail.try_set(Some(pkg));
                 }
-                Err(e) => error_msg.set(Some(e.to_string())),
+                Err(e) => {
+                    let _ = error_msg.try_set(Some(e.to_string()));
+                }
             }
 
             if let Ok(tasks) = tasks_res {
-                today_tasks.set(tasks);
+                let _ = today_tasks.try_set(tasks);
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
         });
     });
 
@@ -450,13 +481,22 @@ pub fn CourseDetailPage() -> impl IntoView {
             exercises.set(Vec::new());
             return;
         };
+        let seq = crate::utils::next_req_seq(ex_seq);
         loading_exercises.set(true);
         leptos::task::spawn_local(async move {
-            match ipc::course_after_class_exercises(lid).await {
-                Ok(list) => exercises.set(list),
-                Err(_) => exercises.set(Vec::new()),
+            let res = ipc::course_after_class_exercises(lid).await;
+            if !crate::utils::is_current_req(ex_seq, seq) {
+                return;
             }
-            loading_exercises.set(false);
+            match res {
+                Ok(list) => {
+                    let _ = exercises.try_set(list);
+                }
+                Err(_) => {
+                    let _ = exercises.try_set(Vec::new());
+                }
+            }
+            let _ = loading_exercises.try_set(false);
         });
     });
 

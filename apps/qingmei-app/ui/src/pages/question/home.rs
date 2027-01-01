@@ -70,38 +70,58 @@ pub fn HomePage() -> impl IntoView {
     let exp_posts = RwSignal::new(Vec::<ExperiencePostSummary>::new());
     let loading = RwSignal::new(true);
     let load_error = RwSignal::new(Option::<String>::None);
+    let req_seq = RwSignal::new(0u64);
 
-    // Reload workbench data whenever exam type changes.
+    // Reload workbench data concurrently whenever exam type changes (generation-guarded).
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
+        let seq = crate::utils::next_req_seq(req_seq);
         loading.set(true);
         load_error.set(None);
         spawn_local(async move {
-            match ipc::session_navbar_express(biz).await {
-                Ok(info) => express.set(Some(info)),
+            let exp_fut = async move {
+                if biz == BusinessType::Fakao {
+                    ipc::exp_list(None, 1, 4).await.ok().map(|p| p.records)
+                } else {
+                    Some(Vec::new())
+                }
+            };
+            let (express_res, lobby_res, stats_res, tasks_res, exp_res) = crate::utils::join5(
+                ipc::session_navbar_express(biz),
+                ipc::qb_lobby(biz),
+                ipc::pb_stats(biz),
+                ipc::study_today_tasks(None),
+                exp_fut,
+            )
+            .await;
+
+            if !crate::utils::is_current_req(req_seq, seq) {
+                return;
+            }
+            match express_res {
+                Ok(info) => {
+                    let _ = express.try_set(Some(info));
+                }
                 Err(err) => {
                     if err.session_expired {
-                        load_error.set(Some("登录会话已过期，请重新登录。".to_string()));
+                        let _ = load_error
+                            .try_set(Some("登录会话已过期，请重新登录。".to_string()));
                     }
                 }
             }
-            if let Ok(data) = ipc::qb_lobby(biz).await {
-                lobby.set(Some(data));
+            if let Ok(data) = lobby_res {
+                let _ = lobby.try_set(Some(data));
             }
-            if let Ok(stats) = ipc::pb_stats(biz).await {
-                pb_stats.set(Some(stats));
+            if let Ok(stats) = stats_res {
+                let _ = pb_stats.try_set(Some(stats));
             }
-            if let Ok(tasks) = ipc::study_today_tasks(None).await {
-                today_tasks.set(tasks);
+            if let Ok(tasks) = tasks_res {
+                let _ = today_tasks.try_set(tasks);
             }
-            if biz == BusinessType::Fakao {
-                if let Ok(page) = ipc::exp_list(None, 1, 4).await {
-                    exp_posts.set(page.records);
-                }
-            } else {
-                exp_posts.set(Vec::new());
+            if let Some(posts) = exp_res {
+                let _ = exp_posts.try_set(posts);
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
         });
     });
 

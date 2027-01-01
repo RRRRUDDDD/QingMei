@@ -16,6 +16,7 @@
     if (sdkPromise) return sdkPromise;
     sdkPromise = new Promise(function (resolve, reject) {
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        sdkPromise = null;
         reject(new Error("当前处于离线状态，无法加载腾讯云播放器 SDK"));
         return;
       }
@@ -23,11 +24,17 @@
       script.src = SDK_URL;
       script.async = true;
       script.onload = function () {
-        if (typeof global.TCPlayer === "function") resolve(global.TCPlayer);
-        else reject(new Error("腾讯云 TCPlayer SDK 未正确暴露 window.TCPlayer"));
+        if (typeof global.TCPlayer === "function") {
+          resolve(global.TCPlayer);
+        } else {
+          sdkPromise = null;
+          if (script.parentNode) script.parentNode.removeChild(script);
+          reject(new Error("腾讯云 TCPlayer SDK 未正确暴露 window.TCPlayer"));
+        }
       };
       script.onerror = function () {
         sdkPromise = null;
+        if (script.parentNode) script.parentNode.removeChild(script);
         reject(new Error("腾讯云 TCPlayer SDK 加载失败，请检查网络连接"));
       };
       document.head.appendChild(script);
@@ -43,7 +50,7 @@
     } catch (_) {}
     delete instances[containerId];
     const host = document.getElementById(containerId);
-    if (host) host.innerHTML = "";
+    if (host) host.replaceChildren();
   }
 
   function mount(containerId, configJson, onProgress, onStatus) {
@@ -70,8 +77,14 @@
       .then(function (TCPlayer) {
         if (instances[containerId] !== entry) return;
         const vidId = containerId + "-video";
-        host.innerHTML =
-          '<video id="' + vidId + '" preload="auto" playsinline webkit-playsinline style="width:100%;height:100%;"></video>';
+        const videoEl = document.createElement("video");
+        videoEl.id = vidId;
+        videoEl.setAttribute("preload", "auto");
+        videoEl.setAttribute("playsinline", "");
+        videoEl.setAttribute("webkit-playsinline", "");
+        videoEl.style.width = "100%";
+        videoEl.style.height = "100%";
+        host.replaceChildren(videoEl);
         const activePsign = cfg.audioOnly && cfg.audioPsign ? cfg.audioPsign : cfg.psign;
         const opts = {
           fileID: String(cfg.fileID),

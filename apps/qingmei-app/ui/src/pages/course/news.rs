@@ -30,41 +30,75 @@ pub fn NewsPage() -> impl IntoView {
     let detail = RwSignal::new(Option::<NewsDetail>::None);
     let loading_detail = RwSignal::new(false);
 
-    // Load categories, hot news, and hot tags whenever business_type changes
+    let meta_seq = RwSignal::new(0u64);
+    let list_seq = RwSignal::new(0u64);
+    let detail_seq = RwSignal::new(0u64);
+    let last_list_biz = RwSignal::new(ctx.business_type.get_untracked());
+
+    // Load categories, hot news, and hot tags concurrently whenever business_type changes
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
-        selected_cat.set(None);
-        selected_tag.set(None);
-        active_news_id.set(None);
-        page.set(1);
+        let seq = crate::utils::next_req_seq(meta_seq);
         leptos::task::spawn_local(async move {
-            if let Ok(mut cats) = ipc::news_categories(biz).await {
+            let (cats_res, hot_res, tags_res) = crate::utils::join3(
+                ipc::news_categories(biz),
+                ipc::news_hot(biz),
+                ipc::news_hot_tags(biz),
+            )
+            .await;
+            if !crate::utils::is_current_req(meta_seq, seq) {
+                return;
+            }
+            if let Ok(mut cats) = cats_res {
                 cats.sort_by_key(|c| c.sort_order);
-                categories.set(cats);
+                let _ = categories.try_set(cats);
             }
-            if let Ok(hot) = ipc::news_hot(biz).await {
-                hot_news.set(hot);
+            if let Ok(hot) = hot_res {
+                let _ = hot_news.try_set(hot);
             }
-            if let Ok(tags) = ipc::news_hot_tags(biz).await {
-                hot_tags.set(tags);
+            if let Ok(tags) = tags_res {
+                let _ = hot_tags.try_set(tags);
             }
         });
     });
 
-    // Load news list whenever business_type, category, tag, or page changes
+    // Load news list whenever business_type, category, tag, or page changes (without double fetch)
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
         let cat = selected_cat.get();
         let tag = selected_tag.get();
         let p = page.get();
+        if last_list_biz.get_untracked() != biz {
+            last_list_biz.set(biz);
+            if active_news_id.get_untracked().is_some() {
+                active_news_id.set(None);
+            }
+            if cat.is_some() || tag.is_some() || p != 1 {
+                selected_cat.set(None);
+                selected_tag.set(None);
+                page.set(1);
+                return;
+            }
+        }
+        let seq = crate::utils::next_req_seq(list_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
             match ipc::news_list(biz, cat, tag, p, 12).await {
-                Ok(res) => list_data.set(res),
-                Err(e) => error_msg.set(Some(e.to_string())),
+                Ok(res) => {
+                    if crate::utils::is_current_req(list_seq, seq) {
+                        let _ = list_data.try_set(res);
+                    }
+                }
+                Err(e) => {
+                    if crate::utils::is_current_req(list_seq, seq) {
+                        let _ = error_msg.try_set(Some(e.to_string()));
+                    }
+                }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(list_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     });
 
@@ -74,16 +108,25 @@ pub fn NewsPage() -> impl IntoView {
             detail.set(None);
             return;
         };
+        let seq = crate::utils::next_req_seq(detail_seq);
         loading_detail.set(true);
         leptos::task::spawn_local(async move {
             match ipc::news_detail(nid).await {
-                Ok(d) => detail.set(Some(d)),
+                Ok(d) => {
+                    if crate::utils::is_current_req(detail_seq, seq) {
+                        let _ = detail.try_set(Some(d));
+                    }
+                }
                 Err(e) => {
-                    detail.set(None);
-                    ctx.notify(format!("加载资讯详情失败：{e}"));
+                    if crate::utils::is_current_req(detail_seq, seq) {
+                        let _ = detail.try_set(None);
+                        ctx.notify(format!("加载资讯详情失败：{e}"));
+                    }
                 }
             }
-            loading_detail.set(false);
+            if crate::utils::is_current_req(detail_seq, seq) {
+                let _ = loading_detail.try_set(false);
+            }
         });
     });
 
@@ -264,11 +307,14 @@ pub fn NewsPage() -> impl IntoView {
                                                                         </div>
                                                                         <span class="qingmei-course-meta">{format!("阅读 {}", item.read_count)}</span>
                                                                     </div>
-                                                                    <h3
-                                                                        style="margin: 0 0 8px; font-size: 16px; line-height: 1.45; cursor: pointer;"
-                                                                        on:click=move |_| active_news_id.set(Some(nid_open.clone()))
-                                                                    >
-                                                                        {item.title}
+                                                                    <h3 style="margin: 0 0 8px; font-size: 16px; line-height: 1.45;">
+                                                                        <button
+                                                                            type="button"
+                                                                            class="qingmei-title-btn"
+                                                                            on:click=move |_| active_news_id.set(Some(nid_open.clone()))
+                                                                        >
+                                                                            {item.title}
+                                                                        </button>
                                                                     </h3>
                                                                     {item.summary.map(|sum| view! {
                                                                         <p class="qingmei-course-meta" style="margin: 0 0 10px; line-height: 1.6;">{sum}</p>

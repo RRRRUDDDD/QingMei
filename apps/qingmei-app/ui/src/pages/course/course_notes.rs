@@ -16,7 +16,7 @@ pub fn CourseNotesPage() -> impl IntoView {
     let ctx = use_context::<AppContext>().unwrap_or_default();
     let page = RwSignal::new(1_u32);
     let course_filter = RwSignal::new(Option::<String>::None);
-    let reload_tick = RwSignal::new(0_u32);
+    let req_seq = RwSignal::new(0u64);
 
     let loading = RwSignal::new(true);
     let error_msg = RwSignal::new(Option::<String>::None);
@@ -30,15 +30,25 @@ pub fn CourseNotesPage() -> impl IntoView {
     Effect::new(move |_| {
         let p = page.get();
         let cf = course_filter.get();
-        let _tick = reload_tick.get();
+        let seq = crate::utils::next_req_seq(req_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
             match ipc::course_list_notes(cf, p, 20).await {
-                Ok(res) => data.set(res),
-                Err(e) => error_msg.set(Some(e.to_string())),
+                Ok(res) => {
+                    if crate::utils::is_current_req(req_seq, seq) {
+                        let _ = data.try_set(res);
+                    }
+                }
+                Err(e) => {
+                    if crate::utils::is_current_req(req_seq, seq) {
+                        let _ = error_msg.try_set(Some(e.to_string()));
+                    }
+                }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(req_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     });
 
@@ -82,20 +92,19 @@ pub fn CourseNotesPage() -> impl IntoView {
             };
             match ipc::course_save_note(req).await {
                 Ok(updated) => {
-                    data.update(|page_res| {
+                    let _ = data.try_update(|page_res| {
                         if let Some(target) =
                             page_res.records.iter_mut().find(|n| n.id == updated.id)
                         {
                             *target = updated.clone();
                         }
                     });
-                    editing_note_id.set(None);
+                    let _ = editing_note_id.try_set(None);
                     ctx.notify("课程笔记已更新");
-                    reload_tick.update(|t| *t += 1);
                 }
                 Err(e) => ctx.notify(format!("保存失败：{e}")),
             }
-            saving.set(false);
+            let _ = saving.try_set(false);
         });
     };
 

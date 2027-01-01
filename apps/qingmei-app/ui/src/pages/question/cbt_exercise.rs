@@ -8,6 +8,8 @@
 //!   Offline FTS5《法律法规汇编》statute search drawer, AI subjective grading report via `ipc::exercise_ai_score`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
@@ -190,7 +192,16 @@ pub fn CbtExercisePage() -> impl IntoView {
     // Teacher video modal (post-submit review)
     let video_modal_open = RwSignal::new(false);
     let video_play_info = RwSignal::new(Option::<LessonPlayInfo>::None);
+    let video_loading = RwSignal::new(false);
+    let video_error = RwSignal::new(Option::<String>::None);
     let video_audio_only = RwSignal::new(false);
+
+    // Component liveness flag & request generation counters
+    let alive = Arc::new(AtomicBool::new(true));
+    let paper_req_seq = RwSignal::new(0u64);
+    let statute_req_seq = RwSignal::new(0u64);
+    let video_req_seq = RwSignal::new(0u64);
+    let subj_save_seqs = RwSignal::new(BTreeMap::<(String, String), u64>::new());
 
     // Load paper when `paper_id` changes
     Effect::new(move |_| {
@@ -215,17 +226,24 @@ pub fn CbtExercisePage() -> impl IntoView {
             ..PracticeSettings::default()
         };
 
+        let seq = crate::utils::next_req_seq(paper_req_seq);
         loading.set(true);
         error.set(None);
         report.set(None);
         review_mode.set(false);
+        timer_active.set(true);
+        ai_scores.set(BTreeMap::new());
+        save_status.set("就绪".to_string());
         current_idx.set(0);
         current_sub_idx.set(0);
 
         spawn_local(async move {
             match ipc::exercise_get_paper(biz, pid, settings).await {
                 Ok(p) => {
-                    elapsed_secs.set(p.elapsed_secs);
+                    if !crate::utils::is_current_req(paper_req_seq, seq) {
+                        return;
+                    }
+                    let _ = elapsed_secs.try_set(p.elapsed_secs);
                     let mut ans_map = BTreeMap::new();
                     let mut stack_map = BTreeMap::new();
                     let mut flag_set = BTreeSet::new();
@@ -252,45 +270,74 @@ pub fn CbtExercisePage() -> impl IntoView {
                             fav_set.insert(q.id.clone());
                         }
                     }
-                    answers.set(ans_map);
-                    subj_stacks.set(stack_map);
-                    flagged.set(flag_set);
-                    favorited.set(fav_set);
-                    paper.set(Some(p));
+                    let _ = answers.try_set(ans_map);
+                    let _ = subj_stacks.try_set(stack_map);
+                    let _ = flagged.try_set(flag_set);
+                    let _ = favorited.try_set(fav_set);
+                    let _ = paper.try_set(Some(p));
                 }
                 Err(err) => {
-                    error.set(Some(format!("加载试卷失败：{}", err.message)));
+                    if !crate::utils::is_current_req(paper_req_seq, seq) {
+                        return;
+                    }
+                    let _ = error.try_set(Some(format!("加载试卷失败：{}", err.message)));
                 }
             }
-            loading.set(false);
+            if crate::utils::is_current_req(paper_req_seq, seq) {
+                let _ = loading.try_set(false);
+            }
         });
     });
 
-    // Elapsed timer ticking every 1s
+    // Elapsed timer ticking every 1s (unmount-safe via alive flag & try_*)
     let timer_epoch = RwSignal::new(1u64);
-    Effect::new(move |_| {
-        let ep = timer_epoch.get_untracked();
-        spawn_local(async move {
-            while timer_epoch.get_untracked() == ep {
-                TimeoutFuture::new(1000).await;
-                if timer_epoch.get_untracked() != ep {
-                    break;
-                }
-                if timer_active.get_untracked()
-                    && report.get_untracked().is_none()
-                    && paper.get_untracked().is_some()
+    {
+        let alive_eff = Arc::clone(&alive);
+        Effect::new(move |_| {
+            let Some(ep) = timer_epoch.try_get_untracked() else {
+                return;
+            };
+            let alive_task = Arc::clone(&alive_eff);
+            spawn_local(async move {
+                while alive_task.load(Ordering::Acquire)
+                    && timer_epoch.try_get_untracked() == Some(ep)
                 {
-                    elapsed_secs.update(|s| *s += 1);
+                    TimeoutFuture::new(1000).await;
+                    if !alive_task.load(Ordering::Acquire)
+                        || timer_epoch.try_get_untracked() != Some(ep)
+                    {
+                        break;
+                    }
+                    let active = timer_active.try_get_untracked() == Some(true);
+                    let no_report = report
+                        .try_get_untracked()
+                        .map(|r| r.is_none())
+                        .unwrap_or(false);
+                    let has_paper = paper
+                        .try_get_untracked()
+                        .map(|p| p.is_some())
+                        .unwrap_or(false);
+                    if active && no_report && has_paper {
+                        if elapsed_secs.try_update(|s| *s += 1).is_none() {
+                            break;
+                        }
+                    }
                 }
-            }
+            });
         });
-    });
-    on_cleanup(move || timer_epoch.update(|e| *e = e.wrapping_add(1)));
+    }
+    {
+        let alive_cleanup = Arc::clone(&alive);
+        on_cleanup(move || {
+            alive_cleanup.store(false, Ordering::Release);
+            let _ = timer_epoch.try_update(|e| *e = e.wrapping_add(1));
+        });
+    }
 
     // Helper: persist single answer via `ipc::exercise_save_answer` (handles online + SQLite offline queue)
     let persist_answer =
         move |qid: String, sub_qid: Option<String>, ans: String, is_marked: bool| {
-            let Some(p) = paper.get_untracked() else {
+            let Some(Some(p)) = paper.try_get_untracked() else {
                 return;
             };
             let req = SaveAnswerRequest {
@@ -300,28 +347,65 @@ pub fn CbtExercisePage() -> impl IntoView {
                     question_id: qid,
                     sub_question_id: sub_qid,
                     answer: ans,
-                    elapsed_ms: (elapsed_secs.get_untracked() * 1000) as i64,
+                    elapsed_ms: (elapsed_secs.try_get_untracked().unwrap_or(0) * 1000) as i64,
                     is_marked,
                 },
             };
-            save_status.set("正在保存...".to_string());
+            let _ = save_status.try_set("正在保存...".to_string());
             spawn_local(async move {
                 match ipc::exercise_save_answer(req).await {
                     Ok(summary) => {
                         let queued = summary.pending_count > 0 || summary.failed_count > 0;
-                        ctx.sync_summary.set(summary);
+                        let _ = ctx.sync_summary.try_set(summary);
                         if queued {
-                            save_status.set("离线草稿已暂存（联网自动同步）".to_string());
+                            let _ = save_status
+                                .try_set("离线草稿已暂存（联网自动同步）".to_string());
                         } else {
-                            save_status.set("已实时云端保存".to_string());
+                            let _ = save_status.try_set("已实时云端保存".to_string());
                         }
                     }
                     Err(_) => {
-                        save_status.set("暂存待同步".to_string());
+                        let _ = save_status.try_set("暂存待同步".to_string());
                     }
                 }
             });
         };
+
+    // Debounced (800ms) subjective answer saver shared by typing, undo/redo, and statute citation
+    let alive_deb = Arc::clone(&alive);
+    let schedule_subj_save = Callback::new(move |(qid, sub_id, val): (String, String, String)| {
+        let key = (qid.clone(), sub_id.clone());
+        let mut seq = 0u64;
+        let _ = subj_save_seqs.try_update(|map| {
+            let entry = map.entry(key.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+            seq = *entry;
+        });
+        let _ = save_status.try_set("待自动保存...".to_string());
+        let alive_task = Arc::clone(&alive_deb);
+        spawn_local(async move {
+            TimeoutFuture::new(800).await;
+            if !alive_task.load(Ordering::Acquire) {
+                return;
+            }
+            let latest = subj_save_seqs
+                .try_get_untracked()
+                .and_then(|m| m.get(&key).copied());
+            if latest != Some(seq) {
+                return;
+            }
+            let is_marked = flagged
+                .try_get_untracked()
+                .map(|s| s.contains(&qid))
+                .unwrap_or(false);
+            let sub_opt = if sub_id.is_empty() {
+                None
+            } else {
+                Some(sub_id)
+            };
+            persist_answer(qid, sub_opt, val, is_marked);
+        });
+    });
 
     let current_question = Memo::new(move |_| {
         paper
@@ -330,12 +414,18 @@ pub fn CbtExercisePage() -> impl IntoView {
     });
 
     let select_objective_option = move |key: String| {
-        if report.get_untracked().is_some() && !review_mode.get_untracked() {
+        if report.get_untracked().is_some() {
             return;
         }
+        let Some(p) = paper.get_untracked() else {
+            return;
+        };
         let Some(q) = current_question.get_untracked() else {
             return;
         };
+        if is_subjective_question(&p, &q) {
+            return;
+        }
         let next_ans = match q.kind {
             QuestionKind::MultiChoice | QuestionKind::IndefiniteChoice => {
                 let prev = answers
@@ -536,18 +626,18 @@ pub fn CbtExercisePage() -> impl IntoView {
         spawn_local(async move {
             match ipc::exercise_submit_paper(req).await {
                 Ok(rep) => {
-                    report.set(Some(rep));
-                    timer_active.set(false);
+                    let _ = report.try_set(Some(rep));
+                    let _ = timer_active.try_set(false);
                     ctx.notify("交卷成功，已生成答题报告");
                     if let Ok(summary) = ipc::sync_get_summary().await {
-                        ctx.sync_summary.set(summary);
+                        let _ = ctx.sync_summary.try_set(summary);
                     }
                 }
                 Err(err) => {
                     ctx.notify(format!("交卷暂未完成（已本地保留草稿）：{}", err.message));
                 }
             }
-            submitting.set(false);
+            let _ = submitting.try_set(false);
         });
     };
 
@@ -578,6 +668,7 @@ pub fn CbtExercisePage() -> impl IntoView {
             statute_hits.set(Vec::new());
             return;
         }
+        let seq = crate::utils::next_req_seq(statute_req_seq);
         statute_searching.set(true);
         spawn_local(async move {
             let q = LawSearchQuery {
@@ -587,9 +678,13 @@ pub fn CbtExercisePage() -> impl IntoView {
                 offset: 0,
             };
             if let Ok(hits) = ipc::law_search_offline(q).await {
-                statute_hits.set(hits);
+                if crate::utils::is_current_req(statute_req_seq, seq) {
+                    let _ = statute_hits.try_set(hits);
+                }
             }
-            statute_searching.set(false);
+            if crate::utils::is_current_req(statute_req_seq, seq) {
+                let _ = statute_searching.try_set(false);
+            }
         });
     };
 
@@ -602,15 +697,31 @@ pub fn CbtExercisePage() -> impl IntoView {
     let font_style = move || format!("--cbt-font-scale: {:.2};", ctx.prefs.get().font_scale);
 
     let open_teacher_video = move |qid: String, vid: String| {
+        let seq = crate::utils::next_req_seq(video_req_seq);
         video_play_info.set(None);
+        video_error.set(None);
+        video_loading.set(true);
         video_modal_open.set(true);
         spawn_local(async move {
             let req = TeacherVideoSignRequest {
                 question_id: qid.clone(),
                 video_id: vid,
             };
-            if let Ok(sign) = ipc::pb_teacher_video_sign(req).await {
-                video_play_info.set(Some(teacher_sign_to_play_info(qid, sign)));
+            match ipc::pb_teacher_video_sign(req).await {
+                Ok(sign) => {
+                    if crate::utils::is_current_req(video_req_seq, seq) {
+                        let _ = video_play_info.try_set(Some(teacher_sign_to_play_info(qid, sign)));
+                    }
+                }
+                Err(err) => {
+                    if crate::utils::is_current_req(video_req_seq, seq) {
+                        let _ = video_error
+                            .try_set(Some(format!("获取名师视频解析失败：{}", err.message)));
+                    }
+                }
+            }
+            if crate::utils::is_current_req(video_req_seq, seq) {
+                let _ = video_loading.try_set(false);
             }
         });
     };
@@ -790,64 +901,100 @@ pub fn CbtExercisePage() -> impl IntoView {
                     if is_subj {
                         // ====================================================
                         // SUBJECTIVE CBT WORKSPACE (Split Pane / Mobile Tabs)
+                        // Note: `current_sub_idx` is intentionally read ONLY inside
+                        // the right pane so switching sub-questions never destroys
+                        // `HighlightableMaterial` on the left pane.
                         // ====================================================
                         let material_html = Signal::derive({
                             let mat = q.material_html.clone().unwrap_or_else(|| q.stem_html.clone());
                             move || mat.clone()
                         });
-                        let sub_questions = q.sub_questions.clone();
-                        let active_sq = sub_questions.get(current_sub_idx.get()).cloned();
-                        let sub_id = active_sq.as_ref().map(|s| s.id.clone()).unwrap_or_default();
-                        let stack_key = (q.id.clone(), sub_id.clone());
+                        let sub_questions_sv = StoredValue::new(q.sub_questions.clone());
+                        let q_id_sv = StoredValue::new(q.id.clone());
+                        let q_stem_sv = StoredValue::new(q.stem_html.clone());
+                        let q_analysis_sv = StoredValue::new(q.analysis_html.clone());
 
-                        let sk_count = stack_key.clone();
+                        let active_sub_id = move || {
+                            let sidx = current_sub_idx.get();
+                            sub_questions_sv.with_value(|list| {
+                                list.get(sidx).map(|s| s.id.clone()).unwrap_or_default()
+                            })
+                        };
+                        let active_sub_id_untracked = move || {
+                            let sidx = current_sub_idx.get_untracked();
+                            sub_questions_sv.with_value(|list| {
+                                list.get(sidx).map(|s| s.id.clone()).unwrap_or_default()
+                            })
+                        };
+
                         let current_char_count = move || {
+                            let key = (q_id_sv.get_value(), active_sub_id());
                             subj_stacks
                                 .get()
-                                .get(&sk_count)
+                                .get(&key)
                                 .map(|st| st.current().chars().count())
                                 .unwrap_or(0)
                         };
 
-                        let sk_input = stack_key.clone();
-                        let qid_save = q.id.clone();
-                        let sub_id_save = if sub_id.is_empty() { None } else { Some(sub_id.clone()) };
                         let on_text_input = move |ev: leptos::ev::Event| {
+                            if report.get_untracked().is_some() {
+                                return;
+                            }
                             let val = event_target_value(&ev);
+                            let qid_now = q_id_sv.get_value();
+                            let sub_id_now = active_sub_id_untracked();
+                            let key = (qid_now.clone(), sub_id_now.clone());
                             subj_stacks.update(|map| {
-                                map.entry(sk_input.clone())
+                                map.entry(key)
                                     .or_insert_with(|| UndoStack::new(String::new()))
                                     .push(val.clone());
                             });
-                            let is_marked = flagged.get_untracked().contains(&qid_save);
-                            persist_answer(qid_save.clone(), sub_id_save.clone(), val, is_marked);
+                            schedule_subj_save.run((qid_now, sub_id_now, val));
                         };
 
-                        let sk_undo = stack_key.clone();
                         let on_undo = move |_| {
+                            if report.get_untracked().is_some() {
+                                return;
+                            }
+                            let qid_now = q_id_sv.get_value();
+                            let sub_id_now = active_sub_id_untracked();
+                            let key = (qid_now.clone(), sub_id_now.clone());
+                            let mut next_val = None;
                             subj_stacks.update(|map| {
-                                if let Some(st) = map.get_mut(&sk_undo) {
-                                    st.undo();
+                                if let Some(st) = map.get_mut(&key) {
+                                    next_val = st.undo();
                                 }
                             });
+                            if let Some(val) = next_val {
+                                schedule_subj_save.run((qid_now, sub_id_now, val));
+                            }
                         };
 
-                        let sk_redo = stack_key.clone();
                         let on_redo = move |_| {
+                            if report.get_untracked().is_some() {
+                                return;
+                            }
+                            let qid_now = q_id_sv.get_value();
+                            let sub_id_now = active_sub_id_untracked();
+                            let key = (qid_now.clone(), sub_id_now.clone());
+                            let mut next_val = None;
                             subj_stacks.update(|map| {
-                                if let Some(st) = map.get_mut(&sk_redo) {
-                                    st.redo();
+                                if let Some(st) = map.get_mut(&key) {
+                                    next_val = st.redo();
                                 }
                             });
+                            if let Some(val) = next_val {
+                                schedule_subj_save.run((qid_now, sub_id_now, val));
+                            }
                         };
 
-                        let sk_ai = stack_key.clone();
-                        let qid_ai = q.id.clone();
-                        let sub_ai = if sub_id.is_empty() { None } else { Some(sub_id.clone()) };
                         let on_ai_score = move |_| {
+                            let qid_now = q_id_sv.get_value();
+                            let sub_id_now = active_sub_id_untracked();
+                            let key_store = (qid_now.clone(), sub_id_now.clone());
                             let text = subj_stacks
                                 .get_untracked()
-                                .get(&sk_ai)
+                                .get(&key_store)
                                 .map(UndoStack::current)
                                 .unwrap_or_default();
                             if text.trim().is_empty() {
@@ -855,11 +1002,10 @@ pub fn CbtExercisePage() -> impl IntoView {
                                 return;
                             }
                             ai_scoring.set(true);
-                            let key_store = sk_ai.clone();
                             let cur_paper = paper.get_untracked();
                             let req = AiSubjectiveScoreRequest {
-                                question_id: qid_ai.clone(),
-                                sub_question_id: sub_ai.clone(),
+                                question_id: qid_now,
+                                sub_question_id: (!sub_id_now.is_empty()).then_some(sub_id_now),
                                 user_answer: text,
                                 paper_id: cur_paper.as_ref().map(|p| p.paper_id.clone()),
                                 record_id: cur_paper.and_then(|p| p.record_id),
@@ -867,20 +1013,16 @@ pub fn CbtExercisePage() -> impl IntoView {
                             spawn_local(async move {
                                 match ipc::exercise_ai_score(req).await {
                                     Ok(res) => {
-                                        ai_scores.update(|m| {
+                                        let _ = ai_scores.try_update(|m| {
                                             m.insert(key_store, res);
                                         });
                                         ctx.notify("AI 主观题判分已完成");
                                     }
                                     Err(err) => ctx.notify(format!("AI 判分失败：{}", err.message)),
                                 }
-                                ai_scoring.set(false);
+                                let _ = ai_scoring.try_set(false);
                             });
                         };
-
-                        let sk_ai_read = stack_key.clone();
-                        let sk_undo_chk = stack_key.clone();
-                        let sk_redo_chk = stack_key.clone();
 
                         view! {
                             <div style="padding:10px 16px 0;" class="qingmei-mobile-only">
@@ -949,47 +1091,52 @@ pub fn CbtExercisePage() -> impl IntoView {
                                         "qingmei-cbt-pane qingmei-stack"
                                     }
                                 }>
-                                    {if !sub_questions.is_empty() {
-                                        view! {
-                                            <div class="qingmei-tabs">
-                                                {sub_questions
-                                                    .iter()
-                                                    .enumerate()
-                                                    .map(|(s_idx, sq)| {
-                                                        view! {
-                                                            <button
-                                                                type="button"
-                                                                class=move || if current_sub_idx.get() == s_idx { "qingmei-tab qingmei-tab--active" } else { "qingmei-tab" }
-                                                                on:click=move |_| current_sub_idx.set(s_idx)
-                                                            >
-                                                                {format!("第 {} 问", sq.index.max((s_idx + 1) as u32))}
-                                                            </button>
-                                                        }
-                                                    })
-                                                    .collect_view()}
-                                            </div>
-                                        }.into_any()
-                                    } else {
-                                        ().into_any()
-                                    }}
-
-                                    {if let Some(sq) = active_sq.clone() {
-                                        let prompt_sig = Signal::derive(move || sq.prompt_html.clone());
-                                        view! {
-                                            <div class="qingmei-stack" style="gap:6px;">
-                                                <div class="qingmei-row-between">
-                                                    <strong>"设问要求"</strong>
-                                                    {sq.max_score.map(|ms| view! { <span class="qingmei-badge">{format!("满分 {:.1} 分", ms)}</span> })}
+                                    {sub_questions_sv.with_value(|list| {
+                                        if !list.is_empty() {
+                                            view! {
+                                                <div class="qingmei-tabs">
+                                                    {list
+                                                        .iter()
+                                                        .enumerate()
+                                                        .map(|(s_idx, sq)| {
+                                                            let num = sq.index.max((s_idx + 1) as u32);
+                                                            view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class=move || if current_sub_idx.get() == s_idx { "qingmei-tab qingmei-tab--active" } else { "qingmei-tab" }
+                                                                    on:click=move |_| current_sub_idx.set(s_idx)
+                                                                >
+                                                                    {format!("第 {num} 问")}
+                                                                </button>
+                                                            }
+                                                        })
+                                                        .collect_view()}
                                                 </div>
-                                                <RichText html=prompt_sig />
-                                            </div>
-                                        }.into_any()
-                                    } else {
-                                        let stem_sig = Signal::derive({
-                                            let st = q.stem_html.clone();
-                                            move || st.clone()
-                                        });
-                                        view! { <RichText html=stem_sig /> }.into_any()
+                                            }.into_any()
+                                        } else {
+                                            ().into_any()
+                                        }
+                                    })}
+
+                                    {move || {
+                                        let sidx = current_sub_idx.get();
+                                        let active_sq = sub_questions_sv
+                                            .with_value(|list| list.get(sidx).cloned());
+                                        if let Some(sq) = active_sq {
+                                            let prompt_sig = Signal::derive(move || sq.prompt_html.clone());
+                                            view! {
+                                                <div class="qingmei-stack" style="gap:6px;">
+                                                    <div class="qingmei-row-between">
+                                                        <strong>"设问要求"</strong>
+                                                        {sq.max_score.map(|ms| view! { <span class="qingmei-badge">{format!("满分 {:.1} 分", ms)}</span> })}
+                                                    </div>
+                                                    <RichText html=prompt_sig />
+                                                </div>
+                                            }.into_any()
+                                        } else {
+                                            let stem_sig = Signal::derive(move || q_stem_sv.get_value());
+                                            view! { <RichText html=stem_sig /> }.into_any()
+                                        }
                                     }}
 
                                     // Editor Toolbar: Undo / Redo / Statute Drawer / Word count
@@ -998,7 +1145,11 @@ pub fn CbtExercisePage() -> impl IntoView {
                                             <button
                                                 type="button"
                                                 class="qingmei-btn qingmei-btn--sm"
-                                                disabled=move || !subj_stacks.get().get(&sk_undo_chk).map(UndoStack::can_undo).unwrap_or(false)
+                                                disabled=move || {
+                                                    let key = (q_id_sv.get_value(), active_sub_id());
+                                                    report.get().is_some()
+                                                        || !subj_stacks.get().get(&key).map(UndoStack::can_undo).unwrap_or(false)
+                                                }
                                                 on:click=on_undo
                                             >
                                                 "↶ 撤销"
@@ -1006,7 +1157,11 @@ pub fn CbtExercisePage() -> impl IntoView {
                                             <button
                                                 type="button"
                                                 class="qingmei-btn qingmei-btn--sm"
-                                                disabled=move || !subj_stacks.get().get(&sk_redo_chk).map(UndoStack::can_redo).unwrap_or(false)
+                                                disabled=move || {
+                                                    let key = (q_id_sv.get_value(), active_sub_id());
+                                                    report.get().is_some()
+                                                        || !subj_stacks.get().get(&key).map(UndoStack::can_redo).unwrap_or(false)
+                                                }
                                                 on:click=on_redo
                                             >
                                                 "↷ 恢复"
@@ -1027,16 +1182,15 @@ pub fn CbtExercisePage() -> impl IntoView {
                                     <textarea
                                         class="qingmei-textarea"
                                         style="min-height:220px;font-size:inherit;"
-                                        placeholder="请按「结论 + 法律依据 + 案情分析」三段论规范作答，系统将实时自动保存（断网自动入本地队列）..."
-                                        prop:value={
-                                            let sk_val = stack_key.clone();
-                                            move || {
-                                                subj_stacks
-                                                    .get()
-                                                    .get(&sk_val)
-                                                    .map(UndoStack::current)
-                                                    .unwrap_or_default()
-                                            }
+                                        placeholder="请按「结论 + 法律依据 + 案情分析」三段论规范作答，系统将防抖自动保存（断网自动入本地队列）..."
+                                        readonly=move || report.get().is_some()
+                                        prop:value=move || {
+                                            let key = (q_id_sv.get_value(), active_sub_id());
+                                            subj_stacks
+                                                .get()
+                                                .get(&key)
+                                                .map(UndoStack::current)
+                                                .unwrap_or_default()
                                         }
                                         on:input=on_text_input
                                     ></textarea>
@@ -1079,7 +1233,8 @@ pub fn CbtExercisePage() -> impl IntoView {
 
                                     // AI Subjective Grading Report Card
                                     {move || {
-                                        ai_scores.get().get(&sk_ai_read).cloned().map(|res| {
+                                        let key = (q_id_sv.get_value(), active_sub_id());
+                                        ai_scores.get().get(&key).cloned().map(|res| {
                                             view! {
                                                 <div class="qingmei-card qingmei-stack" style="background:var(--bg-subtle);">
                                                     <div class="qingmei-row-between">
@@ -1114,20 +1269,25 @@ pub fn CbtExercisePage() -> impl IntoView {
 
                                     // Reference answer shown in review mode
                                     <Show when=move || review_mode.get()>
-                                        {if let Some(ref_html) = active_sq
-                                            .as_ref()
-                                            .and_then(|s| s.reference_answer_html.clone())
-                                            .or_else(|| q.analysis_html.clone())
-                                        {
-                                            let sig = Signal::derive(move || ref_html.clone());
-                                            view! {
-                                                <div class="qingmei-alert qingmei-alert--info qingmei-stack">
-                                                    <strong>"参考答案与采分点解析"</strong>
-                                                    <RichText html=sig />
-                                                </div>
-                                            }.into_any()
-                                        } else {
-                                            ().into_any()
+                                        {move || {
+                                            let sidx = current_sub_idx.get();
+                                            let ref_html = sub_questions_sv
+                                                .with_value(|list| {
+                                                    list.get(sidx)
+                                                        .and_then(|s| s.reference_answer_html.clone())
+                                                })
+                                                .or_else(|| q_analysis_sv.get_value());
+                                            if let Some(html) = ref_html {
+                                                let sig = Signal::derive(move || html.clone());
+                                                view! {
+                                                    <div class="qingmei-alert qingmei-alert--info qingmei-stack">
+                                                        <strong>"参考答案与采分点解析"</strong>
+                                                        <RichText html=sig />
+                                                    </div>
+                                                }.into_any()
+                                            } else {
+                                                ().into_any()
+                                            }
                                         }}
                                     </Show>
                                 </div>
@@ -1375,21 +1535,27 @@ pub fn CbtExercisePage() -> impl IntoView {
                                                         <button
                                                             type="button"
                                                             class="qingmei-btn qingmei-btn--sm qingmei-btn--soft"
+                                                            disabled=move || report.get().is_some()
                                                             on:click=move |_| {
+                                                                if report.get_untracked().is_some() {
+                                                                    return;
+                                                                }
                                                                 if let Some(q) = current_question.get_untracked() {
                                                                     let sub_id = q
                                                                         .sub_questions
                                                                         .get(current_sub_idx.get_untracked())
                                                                         .map(|s| s.id.clone())
                                                                         .unwrap_or_default();
-                                                                    let key = (q.id.clone(), sub_id);
+                                                                    let key = (q.id.clone(), sub_id.clone());
+                                                                    let mut next_val = String::new();
                                                                     subj_stacks.update(|map| {
                                                                         let st = map
                                                                             .entry(key)
                                                                             .or_insert_with(|| UndoStack::new(String::new()));
-                                                                        let next = format!("{}根据{}，", st.current(), citation);
-                                                                        st.push(next);
+                                                                        next_val = format!("{}根据{}，", st.current(), citation);
+                                                                        st.push(next_val.clone());
                                                                     });
+                                                                    schedule_subj_save.run((q.id, sub_id, next_val));
                                                                     ctx.notify("已插入法条引用至作答区");
                                                                 }
                                                             }
@@ -1412,7 +1578,11 @@ pub fn CbtExercisePage() -> impl IntoView {
             // Teacher Video Explanation Modal
             <Modal open=video_modal_open title="名师视频解析" wide=true>
                 {move || {
-                    if let Some(info) = video_play_info.get() {
+                    if video_loading.get() {
+                        view! { <div class="qingmei-empty">"正在加载名师视频解析..."</div> }.into_any()
+                    } else if let Some(err) = video_error.get() {
+                        view! { <div class="qingmei-alert qingmei-alert--danger">{err}</div> }.into_any()
+                    } else if let Some(info) = video_play_info.get() {
                         let on_prog = Callback::new(move |_secs: f64| {});
                         view! {
                             <TcPlayerView
@@ -1422,7 +1592,7 @@ pub fn CbtExercisePage() -> impl IntoView {
                             />
                         }.into_any()
                     } else {
-                        view! { <div class="qingmei-empty">"正在加载名师视频解析..."</div> }.into_any()
+                        view! { <div class="qingmei-empty">"暂无名师视频解析"</div> }.into_any()
                     }
                 }}
             </Modal>

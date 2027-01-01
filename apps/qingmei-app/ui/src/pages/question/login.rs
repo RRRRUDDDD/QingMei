@@ -38,11 +38,13 @@ pub fn LoginPage() -> impl IntoView {
 
     // QR login state
     let qr_content = RwSignal::new(String::new());
+    let qr_key_sig = RwSignal::new(Option::<String>::None);
     let qr_status = RwSignal::new("正在获取登录二维码...".to_string());
     let qr_countdown = RwSignal::new(0u64);
     let qr_expired = RwSignal::new(false);
     let qr_loading = RwSignal::new(false);
     let qr_epoch = RwSignal::new(0u64);
+    let poll_epoch = RwSignal::new(0u64);
 
     // SMS login state
     let mobile = RwSignal::new(String::new());
@@ -55,16 +57,117 @@ pub fn LoginPage() -> impl IntoView {
     let sms_info = RwSignal::new(Option::<String>::None);
     let risk_prompt = RwSignal::new(Option::<RiskControlPrompt>::None);
 
-    let nav_qr = navigate.clone();
+    let nav_poll = navigate.clone();
+    let start_qr_poll = Callback::new(move |()| {
+        let Some(qr_key) = qr_key_sig.try_get_untracked().flatten() else {
+            return;
+        };
+        if qr_expired.try_get_untracked() != Some(false)
+            || active_tab.try_get_untracked() != Some(LoginTab::Qr)
+        {
+            return;
+        }
+        let expected_qr_epoch = qr_epoch.try_get_untracked().unwrap_or(0);
+        let my_poll_epoch = poll_epoch
+            .try_get_untracked()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        let _ = poll_epoch.try_set(my_poll_epoch);
+        let nav = nav_poll.clone();
+
+        spawn_local(async move {
+            while qr_epoch.try_get_untracked() == Some(expected_qr_epoch)
+                && poll_epoch.try_get_untracked() == Some(my_poll_epoch)
+                && qr_expired.try_get_untracked() == Some(false)
+                && active_tab.try_get_untracked() == Some(LoginTab::Qr)
+            {
+                TimeoutFuture::new(2000).await;
+                if qr_epoch.try_get_untracked() != Some(expected_qr_epoch)
+                    || poll_epoch.try_get_untracked() != Some(my_poll_epoch)
+                    || qr_expired.try_get_untracked() != Some(false)
+                    || active_tab.try_get_untracked() != Some(LoginTab::Qr)
+                {
+                    break;
+                }
+                match ipc::auth_poll_qr(qr_key.clone()).await {
+                    Ok(res) => {
+                        if qr_epoch.try_get_untracked() != Some(expected_qr_epoch)
+                            || poll_epoch.try_get_untracked() != Some(my_poll_epoch)
+                        {
+                            break;
+                        }
+                        match res.status {
+                            QrLoginPollStatus::Waiting => {
+                                let code_hint = res
+                                    .raw_code
+                                    .as_deref()
+                                    .map(|c| format!(" (状态码 {c})"))
+                                    .unwrap_or_default();
+                                let _ = qr_status
+                                    .try_set(format!("等待众合 App 扫码{code_hint}"));
+                            }
+                            QrLoginPollStatus::Scanned => {
+                                let _ = qr_status.try_set(
+                                    "已扫码，请在众合 App 中点击确认登录".to_string(),
+                                );
+                            }
+                            QrLoginPollStatus::Confirmed => {
+                                let _ = qr_status
+                                    .try_set("登录成功，正在进入工作台...".to_string());
+                                if let Some(session) = res.session {
+                                    let _ = ctx
+                                        .business_type
+                                        .try_set(session.business_type);
+                                    let _ = ctx.auth.try_set(Some(session));
+                                } else if let Ok(status) = ipc::auth_status().await {
+                                    let _ =
+                                        ctx.business_type.try_set(status.business_type);
+                                    let _ = ctx.auth.try_set(Some(status));
+                                }
+                                ctx.notify("众合 App 扫码登录成功");
+                                nav("/", Default::default());
+                                break;
+                            }
+                            QrLoginPollStatus::Expired => {
+                                let _ = qr_expired.try_set(true);
+                                let _ = qr_countdown.try_set(0);
+                                let _ = qr_status
+                                    .try_set("二维码已过期，请刷新重试".to_string());
+                                break;
+                            }
+                            QrLoginPollStatus::Cancelled => {
+                                let _ = qr_expired.try_set(true);
+                                let _ = qr_status.try_set(
+                                    "您已在手机端取消登录，请刷新重试".to_string(),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if qr_epoch.try_get_untracked() != Some(expected_qr_epoch)
+                            || poll_epoch.try_get_untracked() != Some(my_poll_epoch)
+                        {
+                            break;
+                        }
+                        let _ = qr_status
+                            .try_set(format!("轮询状态暂不可用：{}", err.message));
+                    }
+                }
+            }
+        });
+    });
+
     let start_qr_flow = Callback::new(move |()| {
         let next_epoch = qr_epoch.get_untracked().wrapping_add(1);
         qr_epoch.set(next_epoch);
+        let _ = poll_epoch.try_update(|e| *e = e.wrapping_add(1));
         qr_loading.set(true);
         qr_expired.set(false);
         qr_content.set(String::new());
+        qr_key_sig.set(None);
         qr_status.set("正在获取众合 App 扫码登录二维码...".to_string());
 
-        let nav = nav_qr.clone();
         spawn_local(async move {
             match ipc::auth_fetch_qr().await {
                 Ok(payload) => {
@@ -77,6 +180,7 @@ pub fn LoginPage() -> impl IntoView {
                         payload.expires_in_secs
                     };
                     let _ = qr_content.try_set(payload.qr_content);
+                    let _ = qr_key_sig.try_set(Some(payload.qr_key));
                     let _ = qr_countdown.try_set(ttl);
                     let _ =
                         qr_status.try_set("请使用「众合教育 / 竹马 App」扫一扫登录".to_string());
@@ -103,86 +207,13 @@ pub fn LoginPage() -> impl IntoView {
                         }
                     });
 
-                    // 2-second QR poll loop
-                    let qr_key = payload.qr_key;
-                    let poll_epoch = next_epoch;
-                    spawn_local(async move {
-                        while qr_epoch.try_get_untracked() == Some(poll_epoch)
-                            && qr_expired.try_get_untracked() == Some(false)
-                            && active_tab.try_get_untracked() == Some(LoginTab::Qr)
-                        {
-                            TimeoutFuture::new(2000).await;
-                            if qr_epoch.try_get_untracked() != Some(poll_epoch)
-                                || qr_expired.try_get_untracked() != Some(false)
-                                || active_tab.try_get_untracked() != Some(LoginTab::Qr)
-                            {
-                                break;
-                            }
-                            match ipc::auth_poll_qr(qr_key.clone()).await {
-                                Ok(res) => {
-                                    if qr_epoch.try_get_untracked() != Some(poll_epoch) {
-                                        break;
-                                    }
-                                    match res.status {
-                                        QrLoginPollStatus::Waiting => {
-                                            let code_hint = res
-                                                .raw_code
-                                                .as_deref()
-                                                .map(|c| format!(" (状态码 {c})"))
-                                                .unwrap_or_default();
-                                            let _ = qr_status
-                                                .try_set(format!("等待众合 App 扫码{code_hint}"));
-                                        }
-                                        QrLoginPollStatus::Scanned => {
-                                            let _ = qr_status.try_set(
-                                                "已扫码，请在众合 App 中点击确认登录".to_string(),
-                                            );
-                                        }
-                                        QrLoginPollStatus::Confirmed => {
-                                            let _ = qr_status
-                                                .try_set("登录成功，正在进入工作台...".to_string());
-                                            if let Some(session) = res.session {
-                                                let _ = ctx
-                                                    .business_type
-                                                    .try_set(session.business_type);
-                                                let _ = ctx.auth.try_set(Some(session));
-                                            } else if let Ok(status) = ipc::auth_status().await {
-                                                let _ =
-                                                    ctx.business_type.try_set(status.business_type);
-                                                let _ = ctx.auth.try_set(Some(status));
-                                            }
-                                            ctx.notify("众合 App 扫码登录成功");
-                                            nav("/", Default::default());
-                                            break;
-                                        }
-                                        QrLoginPollStatus::Expired => {
-                                            let _ = qr_expired.try_set(true);
-                                            let _ = qr_countdown.try_set(0);
-                                            let _ = qr_status
-                                                .try_set("二维码已过期，请刷新重试".to_string());
-                                            break;
-                                        }
-                                        QrLoginPollStatus::Cancelled => {
-                                            let _ = qr_expired.try_set(true);
-                                            let _ = qr_status.try_set(
-                                                "您已在手机端取消登录，请刷新重试".to_string(),
-                                            );
-                                            break;
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    if qr_epoch.try_get_untracked() != Some(poll_epoch) {
-                                        break;
-                                    }
-                                    let _ = qr_status
-                                        .try_set(format!("轮询状态暂不可用：{}", err.message));
-                                }
-                            }
-                        }
-                    });
+                    // Start 2-second QR poll loop
+                    start_qr_poll.run(());
                 }
                 Err(err) => {
+                    if qr_epoch.try_get_untracked() != Some(next_epoch) {
+                        return;
+                    }
                     let _ = qr_loading.try_set(false);
                     let _ = qr_expired.try_set(true);
                     let _ = qr_status.try_set(format!("获取二维码失败：{}", err.message));
@@ -202,6 +233,7 @@ pub fn LoginPage() -> impl IntoView {
 
     on_cleanup(move || {
         let _ = qr_epoch.try_update(|e| *e = e.wrapping_add(1));
+        let _ = poll_epoch.try_update(|e| *e = e.wrapping_add(1));
     });
 
     let on_send_sms = move |_| {
@@ -344,8 +376,13 @@ pub fn LoginPage() -> impl IntoView {
                         class=move || if active_tab.get() == LoginTab::Qr { "qingmei-tab qingmei-tab--active" } else { "qingmei-tab" }
                         on:click=move |_| {
                             active_tab.set(LoginTab::Qr);
-                            if qr_expired.get_untracked() || qr_content.get_untracked().is_empty() {
+                            if qr_expired.get_untracked()
+                                || qr_content.get_untracked().is_empty()
+                                || qr_key_sig.get_untracked().is_none()
+                            {
                                 start_qr_flow.run(());
+                            } else {
+                                start_qr_poll.run(());
                             }
                         }
                     >
@@ -446,7 +483,7 @@ pub fn LoginPage() -> impl IntoView {
                                             {p.prefix.map(|x| view! { <div>"接入前缀 (Prefix)：" {x}</div> })}
                                             {p.app_id.map(|a| view! { <div>"应用 ID：" {a}</div> })}
                                         </div>
-                                        {p.captcha_url.map(|url| {
+                                        {p.captcha_url.filter(|u| crate::utils::is_safe_https_url(u)).map(|url| {
                                             view! {
                                                 <a
                                                     href=url.clone()

@@ -53,17 +53,28 @@ pub fn SettingsPage() -> impl IntoView {
     let clearing_cache = RwSignal::new(false);
     let saving_prefs = RwSignal::new(false);
     let logging_out = RwSignal::new(false);
+    let local_req_seq = RwSignal::new(0u64);
 
     let reload_local_data = move || {
+        let seq = crate::utils::next_req_seq(local_req_seq);
         spawn_local(async move {
-            if let Ok(summary) = ipc::sync_get_summary().await {
-                ctx.sync_summary.set(summary);
+            let (summary_res, drafts_res, stats_res) = crate::utils::join3(
+                ipc::sync_get_summary(),
+                ipc::sync_list_pending(),
+                ipc::cache_get_stats(),
+            )
+            .await;
+            if !crate::utils::is_current_req(local_req_seq, seq) {
+                return;
             }
-            if let Ok(drafts) = ipc::sync_list_pending().await {
-                pending_drafts.set(drafts);
+            if let Ok(summary) = summary_res {
+                let _ = ctx.sync_summary.try_set(summary);
             }
-            if let Ok(stats) = ipc::cache_get_stats().await {
-                cache_stats.set(stats);
+            if let Ok(drafts) = drafts_res {
+                let _ = pending_drafts.try_set(drafts);
+            }
+            if let Ok(stats) = stats_res {
+                let _ = cache_stats.try_set(stats);
             }
         });
     };
@@ -74,13 +85,22 @@ pub fn SettingsPage() -> impl IntoView {
 
     let save_current_prefs = move || {
         let prefs = ctx.prefs.get_untracked();
+        let target_biz = prefs.default_business_type;
         saving_prefs.set(true);
         spawn_local(async move {
-            match ipc::prefs_save(prefs).await {
-                Ok(()) => ctx.notify("本地偏好设置已保存"),
-                Err(err) => ctx.notify(format!("保存偏好失败：{}", err.message)),
+            let (save_res, biz_res) = crate::utils::join2(
+                ipc::prefs_save(prefs),
+                ipc::session_switch_business_type(target_biz),
+            )
+            .await;
+            match (save_res, biz_res) {
+                (Ok(()), Ok(())) => ctx.notify("本地偏好设置已保存"),
+                (Ok(()), Err(err)) => {
+                    ctx.notify(format!("偏好已保存，但同步后端考种失败：{}", err.message))
+                }
+                (Err(err), _) => ctx.notify(format!("保存偏好失败：{}", err.message)),
             }
-            saving_prefs.set(false);
+            let _ = saving_prefs.try_set(false);
         });
     };
 
@@ -89,15 +109,15 @@ pub fn SettingsPage() -> impl IntoView {
         spawn_local(async move {
             match ipc::sync_flush_now().await {
                 Ok(summary) => {
-                    ctx.sync_summary.set(summary);
+                    let _ = ctx.sync_summary.try_set(summary);
                     ctx.notify("已执行离线草稿同步");
                 }
                 Err(err) => ctx.notify(format!("同步失败：{}", err.message)),
             }
             if let Ok(drafts) = ipc::sync_list_pending().await {
-                pending_drafts.set(drafts);
+                let _ = pending_drafts.try_set(drafts);
             }
-            flushing.set(false);
+            let _ = flushing.try_set(false);
         });
     };
 
@@ -106,12 +126,12 @@ pub fn SettingsPage() -> impl IntoView {
         spawn_local(async move {
             match ipc::cache_clear().await {
                 Ok(stats) => {
-                    cache_stats.set(stats);
+                    let _ = cache_stats.try_set(stats);
                     ctx.notify("本地离线缓存已清理（离线草稿队列与登录凭据已保留）");
                 }
                 Err(err) => ctx.notify(format!("清理缓存失败：{}", err.message)),
             }
-            clearing_cache.set(false);
+            let _ = clearing_cache.try_set(false);
         });
     };
 
@@ -122,13 +142,13 @@ pub fn SettingsPage() -> impl IntoView {
         spawn_local(async move {
             match ipc::auth_logout().await {
                 Ok(()) => {
-                    ctx.auth.set(None);
+                    let _ = ctx.auth.try_set(None);
                     ctx.notify("已安全退出登录并清除本地会话凭证");
                     nav("/login", Default::default());
                 }
                 Err(err) => ctx.notify(format!("退出登录失败：{}", err.message)),
             }
-            logging_out.set(false);
+            let _ = logging_out.try_set(false);
         });
     });
 
@@ -156,8 +176,11 @@ pub fn SettingsPage() -> impl IntoView {
                                     <div style="font-size:14px;color:var(--text-secondary);">
                                         <strong>{name}</strong>
                                         <span>" · " {phone}</span>
-                                        {info.device_id.map(|d| view! {
-                                            <span class="qingmei-badge" style="margin-left:8px;">{format!("设备标识 {}", &d[..d.len().min(8)])}</span>
+                                        {info.device_id.map(|d| {
+                                            let prefix: String = d.chars().take(8).collect();
+                                            view! {
+                                                <span class="qingmei-badge" style="margin-left:8px;">{format!("设备标识 {prefix}")}</span>
+                                            }
                                         })}
                                     </div>
                                 }.into_any()
@@ -373,7 +396,12 @@ pub fn SettingsPage() -> impl IntoView {
                             <tbody>
                                 <For
                                     each=move || pending_drafts.get()
-                                    key=|d| d.id
+                                    key=|d| (
+                                        d.id,
+                                        sync_state_badge(d.sync_state).0,
+                                        d.retry_count,
+                                        d.last_error.clone(),
+                                    )
                                     children=move |draft| {
                                         let (lbl, cls) = sync_state_badge(draft.sync_state);
                                         view! {

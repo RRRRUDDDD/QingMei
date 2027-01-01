@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 use leptos_router::components::A;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_navigate, use_params_map};
 use qingmei_shared::{
     AiVideoSummary, CourseChapterNode, CourseDurationRankBoard, CourseLessonNode, CourseNoteItem,
     LessonPlayInfo, LessonWareItem, RankPeriod, SaveCourseNoteRequest,
@@ -41,6 +41,7 @@ fn flatten_lessons(chapters: &[CourseChapterNode]) -> Vec<CourseLessonNode> {
 #[component]
 pub fn LessonPlayerPage() -> impl IntoView {
     let ctx = use_context::<AppContext>().unwrap_or_default();
+    let navigate = use_navigate();
     let params = use_params_map();
     let course_id = Memo::new(move |_| {
         let map = params.read();
@@ -74,97 +75,137 @@ pub fn LessonPlayerPage() -> impl IntoView {
     let wares = RwSignal::new(Vec::<LessonWareItem>::new());
     let caching_ware_id = RwSignal::new(Option::<String>::None);
 
-    // Tab 5: Play Duration Rank
+    // Tab 5: Play Duration Rank (lazy-loaded on tab activation)
     let rank_period = RwSignal::new(RankPeriod::Daily);
     let rank_board = RwSignal::new(Option::<CourseDurationRankBoard>::None);
     let loading_rank = RwSignal::new(false);
 
-    // Load lesson play info, catalog, note, wares, and AI summary whenever route params change
+    // Request generation counters
+    let lesson_seq = RwSignal::new(0u64);
+    let rank_seq = RwSignal::new(0u64);
+
+    // Load lesson play info, catalog, note, and wares concurrently whenever route params change
     Effect::new(move |_| {
         let cid = course_id.get();
         let lid = lesson_id.get();
         if lid.is_empty() {
             return;
         }
+        let seq = crate::utils::next_req_seq(lesson_seq);
         loading_play.set(true);
         play_error.set(None);
         ai_summary.set(None);
         note_status.set(None);
 
         leptos::task::spawn_local(async move {
-            let play_res = ipc::course_lesson_play_info(
+            let play_fut = ipc::course_lesson_play_info(
                 lid.clone(),
                 (!cid.is_empty()).then_some(cid.clone()),
                 None,
                 false,
-            )
-            .await;
+            );
+            let catalog_fut = {
+                let cid_c = cid.clone();
+                async move {
+                    if cid_c.is_empty() {
+                        return None;
+                    }
+                    if let Ok(main_list) = ipc::course_main_videos(cid_c.clone(), None).await {
+                        if !main_list.is_empty() {
+                            return Some(main_list);
+                        }
+                        if let Ok(pkg) = ipc::course_package_detail(cid_c).await {
+                            return Some(pkg.chapters);
+                        }
+                    }
+                    None
+                }
+            };
+            let note_fut = ipc::course_get_note(cid.clone(), lid.clone(), None);
+            let wares_fut = ipc::course_lesson_wares(lid.clone());
 
+            let (play_res, catalog_opt, note_res, wares_res) =
+                crate::utils::join4(play_fut, catalog_fut, note_fut, wares_fut).await;
+
+            if !crate::utils::is_current_req(lesson_seq, seq) {
+                return;
+            }
+
+            if let Some(chs) = catalog_opt {
+                let _ = catalog.try_set(chs);
+            }
+            if let Ok(note_opt) = note_res {
+                if let Some(n) = note_opt {
+                    let _ = note_draft.try_set(n.content.clone());
+                    let _ = existing_note.try_set(Some(n));
+                } else {
+                    let _ = note_draft.try_set(String::new());
+                    let _ = existing_note.try_set(None);
+                }
+            }
+            if let Ok(ware_list) = wares_res {
+                let _ = wares.try_set(ware_list);
+            }
+
+            let mut file_id_for_ai = None;
             match play_res {
                 Ok(info) => {
-                    current_pos.set(info.last_play_position as f64);
+                    let _ = current_pos.try_set(info.last_play_position as f64);
                     let fid = info.file_id.clone().unwrap_or_default();
-                    play_info.set(Some(info));
+                    let _ = play_info.try_set(Some(info));
                     if !fid.is_empty() {
-                        loading_ai.set(true);
-                        if let Ok(summary) = ipc::course_ai_summary(fid).await {
-                            ai_summary.set(Some(summary));
-                        }
-                        loading_ai.set(false);
+                        file_id_for_ai = Some(fid);
                     }
                 }
                 Err(e) => {
-                    play_info.set(None);
-                    play_error.set(Some(e.to_string()));
+                    let _ = play_info.try_set(None);
+                    let _ = play_error.try_set(Some(e.to_string()));
                 }
             }
-            loading_play.set(false);
+            let _ = loading_play.try_set(false);
 
-            if !cid.is_empty() {
-                if let Ok(main_list) = ipc::course_main_videos(cid.clone(), None).await {
-                    if !main_list.is_empty() {
-                        catalog.set(main_list);
-                    } else if let Ok(pkg) = ipc::course_package_detail(cid.clone()).await {
-                        catalog.set(pkg.chapters);
+            if let Some(fid) = file_id_for_ai {
+                let _ = loading_ai.try_set(true);
+                if let Ok(summary) = ipc::course_ai_summary(fid).await {
+                    if crate::utils::is_current_req(lesson_seq, seq) {
+                        let _ = ai_summary.try_set(Some(summary));
                     }
                 }
-            }
-
-            if let Ok(note_opt) = ipc::course_get_note(cid.clone(), lid.clone(), None).await {
-                if let Some(n) = note_opt {
-                    note_draft.set(n.content.clone());
-                    existing_note.set(Some(n));
-                } else {
-                    note_draft.set(String::new());
-                    existing_note.set(None);
+                if crate::utils::is_current_req(lesson_seq, seq) {
+                    let _ = loading_ai.try_set(false);
                 }
-            }
-
-            if let Ok(ware_list) = ipc::course_lesson_wares(lid).await {
-                wares.set(ware_list);
             }
         });
     });
 
-    // Load play duration leaderboard when course_id or rank_period changes
+    // Lazy-load play duration leaderboard only when Rank tab is active
     Effect::new(move |_| {
         let cid = course_id.get();
         let period = rank_period.get();
-        if cid.is_empty() {
+        if cid.is_empty() || active_tab.get() != SideTab::Rank {
             return;
         }
+        let seq = crate::utils::next_req_seq(rank_seq);
         loading_rank.set(true);
         leptos::task::spawn_local(async move {
-            match ipc::course_play_rank(cid, None, period).await {
-                Ok(board) => rank_board.set(Some(board)),
-                Err(_) => rank_board.set(None),
+            let res = ipc::course_play_rank(cid, None, period).await;
+            if !crate::utils::is_current_req(rank_seq, seq) {
+                return;
             }
-            loading_rank.set(false);
+            match res {
+                Ok(board) => {
+                    let _ = rank_board.try_set(Some(board));
+                }
+                Err(_) => {
+                    let _ = rank_board.try_set(None);
+                }
+            }
+            let _ = loading_rank.try_set(false);
         });
     });
 
     let on_progress = Callback::new(move |secs: f64| {
-        current_pos.set(secs);
+        let _ = current_pos.try_set(secs);
     });
 
     let flat_lessons = Memo::new(move |_| flatten_lessons(&catalog.get()));
@@ -181,6 +222,14 @@ pub fn LessonPlayerPage() -> impl IntoView {
             .and_then(|i| list.get(i + 1))
             .map(|l| format!("/courses/{cid}/lesson/{}", l.lesson_id));
         (prev, next)
+    });
+
+    let nav_next = navigate.clone();
+    let on_lesson_ended = Callback::new(move |()| {
+        if let Some((_, Some(next_href))) = prev_next_links.try_get_untracked() {
+            ctx.notify("当前课时已播完，自动连播下一节");
+            nav_next(&next_href, Default::default());
+        }
     });
 
     let handle_save_note = move |_| {
@@ -291,6 +340,7 @@ pub fn LessonPlayerPage() -> impl IntoView {
                                     play_info=info
                                     audio_only=audio_only
                                     on_progress=on_progress
+                                    on_ended=on_lesson_ended
                                 />
                             }
                                 .into_any()

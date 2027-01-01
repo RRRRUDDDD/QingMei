@@ -9,6 +9,7 @@ use qingmei_shared::{
     ScheduleDayCard, ScheduleStatus, ScheduleViewMode, TaskCalendarDay, TodayTaskItem,
 };
 
+use crate::components::common::Modal;
 use crate::ipc;
 use crate::pages::course::helpers::{format_duration, schedule_status_meta, SimpleDate};
 use crate::state::AppContext;
@@ -34,52 +35,88 @@ pub fn SchedulePage() -> impl IntoView {
     let show_today_drawer = RwSignal::new(false);
     let today_tasks = RwSignal::new(Vec::<TodayTaskItem>::new());
     let loading_tasks = RwSignal::new(false);
+    let tasks_loaded_once = RwSignal::new(false);
 
-    // Fetch week/month schedule & task calendar dots
+    // Request generation counters
+    let sched_seq = RwSignal::new(0u64);
+    let card_seq = RwSignal::new(0u64);
+    let tasks_seq = RwSignal::new(0u64);
+
+    // Fetch week/month schedule & task calendar dots concurrently
     Effect::new(move |_| {
         let mode = view_mode.get();
         let anchor = anchor_date.get();
         let anchor_str = anchor.format_ymd();
         let ym = anchor.format_ym();
 
+        let seq = crate::utils::next_req_seq(sched_seq);
         loading.set(true);
         error_msg.set(None);
         leptos::task::spawn_local(async move {
-            let res = match mode {
-                ScheduleViewMode::Week => ipc::study_schedule_week(anchor_str).await,
-                ScheduleViewMode::Month => ipc::study_schedule_month(anchor_str).await,
+            let sched_fut = async move {
+                match mode {
+                    ScheduleViewMode::Week => ipc::study_schedule_week(anchor_str).await,
+                    ScheduleViewMode::Month => ipc::study_schedule_month(anchor_str).await,
+                }
             };
+            let (res, cal_res) =
+                crate::utils::join2(sched_fut, ipc::study_task_calendar(ym)).await;
+            if !crate::utils::is_current_req(sched_seq, seq) {
+                return;
+            }
             match res {
-                Ok(cards) => day_cards.set(cards),
-                Err(e) => error_msg.set(Some(e.to_string())),
+                Ok(cards) => {
+                    let _ = day_cards.try_set(cards);
+                }
+                Err(e) => {
+                    let _ = error_msg.try_set(Some(e.to_string()));
+                }
             }
-            if let Ok(cal) = ipc::study_task_calendar(ym).await {
-                task_cal_days.set(cal);
+            if let Ok(cal) = cal_res {
+                let _ = task_cal_days.try_set(cal);
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
         });
     });
 
     // Fetch selected day's schedule card
     Effect::new(move |_| {
         let date_str = selected_date.get();
+        let seq = crate::utils::next_req_seq(card_seq);
         leptos::task::spawn_local(async move {
-            match ipc::study_schedule_cards(date_str).await {
-                Ok(card) => selected_card.set(Some(card)),
-                Err(_) => selected_card.set(None),
+            let res = ipc::study_schedule_cards(date_str).await;
+            if !crate::utils::is_current_req(card_seq, seq) {
+                return;
+            }
+            match res {
+                Ok(card) => {
+                    let _ = selected_card.try_set(Some(card));
+                }
+                Err(_) => {
+                    let _ = selected_card.try_set(None);
+                }
             }
         });
     });
 
-    // Fetch today tasks on mount / when drawer opens
+    // Fetch today tasks on mount and only when drawer opens (not when closing)
     Effect::new(move |_| {
-        let _open = show_today_drawer.get();
+        let open = show_today_drawer.get();
+        if !open && tasks_loaded_once.get_untracked() {
+            return;
+        }
+        tasks_loaded_once.set(true);
+        let seq = crate::utils::next_req_seq(tasks_seq);
         loading_tasks.set(true);
         leptos::task::spawn_local(async move {
             if let Ok(tasks) = ipc::study_today_tasks(None).await {
-                today_tasks.set(tasks);
+                if crate::utils::is_current_req(tasks_seq, seq) {
+                    let _ = today_tasks.try_set(tasks);
+                }
             }
-            loading_tasks.set(false);
+            if crate::utils::is_current_req(tasks_seq, seq) {
+                let _ = loading_tasks.try_set(false);
+            }
         });
     });
 
@@ -382,76 +419,54 @@ pub fn SchedulePage() -> impl IntoView {
                 </aside>
             </div>
 
-            // Today Tasks Drawer modal
-            {move || {
-                show_today_drawer.get().then(|| view! {
-                    <div
-                        class="qingmei-modal-backdrop"
-                        on:click=move |_| show_today_drawer.set(false)
-                    >
-                        <div
-                            class="qingmei-modal-card"
-                            on:click=move |ev| ev.stop_propagation()
-                        >
-                            <div class="qingmei-c-between" style="margin-bottom: 14px;">
-                                <h3 style="margin: 0; font-size: 18px;">"今日学习任务"</h3>
-                                <button
-                                    type="button"
-                                    class="qingmei-c-btn-ghost"
-                                    on:click=move |_| show_today_drawer.set(false)
-                                >
-                                    "关闭"
-                                </button>
-                            </div>
-                            {move || {
-                                if loading_tasks.get() {
-                                    view! { <div class="qingmei-c-loading">"正在加载今日任务..."</div> }.into_any()
-                                } else {
-                                    let list = today_tasks.get();
-                                    if list.is_empty() {
-                                        view! { <div class="qingmei-c-empty">"今日暂无学习任务。"</div> }.into_any()
-                                    } else {
-                                        view! {
-                                            <div class="qingmei-c-stack">
-                                                {list
-                                                    .into_iter()
-                                                    .map(|t| {
-                                                        let (label, dot_cls, badge_cls) = schedule_status_meta(t.status);
-                                                        let href = match (t.course_id, t.lesson_id) {
-                                                            (Some(c), Some(l)) => Some(format!("/courses/{c}/lesson/{l}")),
-                                                            (Some(c), None) => Some(format!("/courses/{c}")),
-                                                            _ => None,
-                                                        };
-                                                        view! {
-                                                            <div class="qingmei-c-card" style="padding:12px;">
-                                                                <div class="qingmei-c-between">
-                                                                    <span class="qingmei-c-row">
-                                                                        <span class=format!("qingmei-dot {dot_cls}")></span>
-                                                                        <strong>{t.title}</strong>
-                                                                    </span>
-                                                                    <span class=format!("qingmei-c-badge {badge_cls}")>{label}</span>
-                                                                </div>
-                                                                <div class="qingmei-course-meta" style="margin: 6px 0;">
-                                                                    {t.course_title.unwrap_or_default()}
-                                                                    {t.scheduled_time.map(|tm| format!(" · {tm}")).unwrap_or_default()}
-                                                                    {t.duration_secs.map(|d| format!(" · {}", format_duration(d))).unwrap_or_default()}
-                                                                </div>
-                                                                {href.map(|url| view! {
-                                                                    <A href=url attr:class="qingmei-c-btn-primary">"立即学习"</A>
-                                                                })}
-                                                            </div>
-                                                        }
-                                                    })
-                                                    .collect_view()}
-                                            </div>
-                                        }.into_any()
-                                    }
-                                }
-                            }}
-                        </div>
-                    </div>
-                })
-            }}
+            // Today Tasks Drawer modal (reusing accessible Modal component)
+            <Modal open=show_today_drawer title="今日学习任务">
+                {move || {
+                    if loading_tasks.get() {
+                        view! { <div class="qingmei-c-loading">"正在加载今日任务..."</div> }.into_any()
+                    } else {
+                        let list = today_tasks.get();
+                        if list.is_empty() {
+                            view! { <div class="qingmei-c-empty">"今日暂无学习任务。"</div> }.into_any()
+                        } else {
+                            view! {
+                                <div class="qingmei-c-stack">
+                                    {list
+                                        .into_iter()
+                                        .map(|t| {
+                                            let (label, dot_cls, badge_cls) = schedule_status_meta(t.status);
+                                            let href = match (t.course_id, t.lesson_id) {
+                                                (Some(c), Some(l)) => Some(format!("/courses/{c}/lesson/{l}")),
+                                                (Some(c), None) => Some(format!("/courses/{c}")),
+                                                _ => None,
+                                            };
+                                            view! {
+                                                <div class="qingmei-c-card" style="padding:12px;">
+                                                    <div class="qingmei-c-between">
+                                                        <span class="qingmei-c-row">
+                                                            <span class=format!("qingmei-dot {dot_cls}")></span>
+                                                            <strong>{t.title}</strong>
+                                                        </span>
+                                                        <span class=format!("qingmei-c-badge {badge_cls}")>{label}</span>
+                                                    </div>
+                                                    <div class="qingmei-course-meta" style="margin: 6px 0;">
+                                                        {t.course_title.unwrap_or_default()}
+                                                        {t.scheduled_time.map(|tm| format!(" · {tm}")).unwrap_or_default()}
+                                                        {t.duration_secs.map(|d| format!(" · {}", format_duration(d))).unwrap_or_default()}
+                                                    </div>
+                                                    {href.map(|url| view! {
+                                                        <A href=url attr:class="qingmei-c-btn-primary">"立即学习"</A>
+                                                    })}
+                                                </div>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </div>
+                            }.into_any()
+                        }
+                    }
+                }}
+            </Modal>
         </section>
     }
 }

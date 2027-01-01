@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 use qingmei_shared::{PageResult, QuizCategory, QuizFilterParams, QuizItem, QuizSkuOption};
 
+use crate::components::common::Modal;
 use crate::ipc;
 use crate::pages::course::helpers::PaginationBar;
 use crate::state::AppContext;
@@ -63,21 +64,34 @@ pub fn QuizzesPage() -> impl IntoView {
     let data = RwSignal::new(PageResult::<QuizItem>::default());
 
     // Check-in export preview modal
-    let export_preview = RwSignal::new(Option::<String>::None);
+    let export_modal_open = RwSignal::new(false);
+    let export_preview = RwSignal::new(String::new());
+    let known_subjects = RwSignal::new(BTreeSet::<String>::new());
+
+    let sku_seq = RwSignal::new(0u64);
+    let list_seq = RwSignal::new(0u64);
+    let last_list_biz = RwSignal::new(ctx.business_type.get_untracked());
 
     // Load SKU options when business_type changes
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
-        sku_id.set(String::new());
-        subject_id.set(String::new());
+        let seq = crate::utils::next_req_seq(sku_seq);
         leptos::task::spawn_local(async move {
             if let Ok(skus) = ipc::quiz_sku_list(biz).await {
-                sku_options.set(skus);
+                if crate::utils::is_current_req(sku_seq, seq) {
+                    let _ = sku_options.try_set(skus);
+                }
             }
         });
     });
 
-    // Load quiz list
+    // Reset accumulated subject chips when category changes
+    Effect::new(move |_| {
+        let _cat = category.get();
+        known_subjects.set(BTreeSet::new());
+    });
+
+    // Load quiz list (generation-guarded, without double fetch on business_type switch)
     Effect::new(move |_| {
         let biz = ctx.business_type.get();
         let cat = category.get();
@@ -87,6 +101,18 @@ pub fn QuizzesPage() -> impl IntoView {
         let st = status_filter.get();
         let comp = completion_filter.get();
 
+        if last_list_biz.get_untracked() != biz {
+            last_list_biz.set(biz);
+            known_subjects.set(BTreeSet::new());
+            if !sku.is_empty() || !subj.is_empty() || p != 1 {
+                sku_id.set(String::new());
+                subject_id.set(String::new());
+                page.set(1);
+                return;
+            }
+        }
+
+        let seq = crate::utils::next_req_seq(list_seq);
         loading.set(true);
         error_msg.set(None);
         let params = QuizFilterParams {
@@ -100,22 +126,33 @@ pub fn QuizzesPage() -> impl IntoView {
             page_size: 12,
         };
         leptos::task::spawn_local(async move {
-            match ipc::quiz_list(params).await {
-                Ok(res) => data.set(res),
-                Err(e) => error_msg.set(Some(e.to_string())),
+            let res = ipc::quiz_list(params).await;
+            if !crate::utils::is_current_req(list_seq, seq) {
+                return;
             }
-            loading.set(false);
+            match res {
+                Ok(page_res) => {
+                    let _ = known_subjects.try_update(|set| {
+                        for item in &page_res.records {
+                            if let Some(s) =
+                                item.subject_name.as_deref().filter(|v| !v.trim().is_empty())
+                            {
+                                set.insert(s.to_string());
+                            }
+                        }
+                    });
+                    let _ = data.try_set(page_res);
+                }
+                Err(e) => {
+                    let _ = error_msg.try_set(Some(e.to_string()));
+                }
+            }
+            let _ = loading.try_set(false);
         });
     });
 
     let subject_options = Memo::new(move |_| {
-        let mut set = BTreeSet::new();
-        for item in data.get().records {
-            if let Some(s) = item.subject_name.filter(|v| !v.trim().is_empty()) {
-                set.insert(s);
-            }
-        }
-        set.into_iter().collect::<Vec<_>>()
+        known_subjects.get().into_iter().collect::<Vec<_>>()
     });
 
     let has_exportable = Memo::new(move |_| {
@@ -127,7 +164,8 @@ pub fn QuizzesPage() -> impl IntoView {
         let biz_name = ctx.business_type.get_untracked().display_name();
         let items = data.get_untracked().records;
         let md = build_checkin_summary_markdown(biz_name, &items);
-        export_preview.set(Some(md));
+        export_preview.set(md);
+        export_modal_open.set(true);
         ctx.notify("已生成打卡汇总 Markdown，可复制保存");
     };
 
@@ -344,7 +382,8 @@ pub fn QuizzesPage() -> impl IntoView {
                                                                     biz,
                                                                     std::slice::from_ref(&item_for_export),
                                                                 );
-                                                                export_preview.set(Some(md));
+                                                                export_preview.set(md);
+                                                                export_modal_open.set(true);
                                                             }
                                                         >
                                                             "单条打卡导出"
@@ -364,39 +403,20 @@ pub fn QuizzesPage() -> impl IntoView {
 
             <PaginationBar page=page has_more=has_more total=total />
 
-            // Check-in export preview modal
-            {move || {
-                export_preview.get().map(|md| {
-                    view! {
-                        <div
-                            class="qingmei-modal-backdrop"
-                            on:click=move |_| export_preview.set(None)
-                        >
-                            <div class="qingmei-modal-card" on:click=move |ev| ev.stop_propagation()>
-                                <div class="qingmei-c-between" style="margin-bottom: 12px;">
-                                    <h3 style="margin: 0; font-size: 17px;">"每日打卡汇总（Markdown）"</h3>
-                                    <button
-                                        type="button"
-                                        class="qingmei-c-btn-ghost"
-                                        on:click=move |_| export_preview.set(None)
-                                    >
-                                        "关闭"
-                                    </button>
-                                </div>
-                                <textarea
-                                    class="qingmei-c-textarea"
-                                    rows="12"
-                                    readonly=true
-                                    prop:value=md
-                                ></textarea>
-                                <div class="qingmei-course-meta" style="margin-top: 8px;">
-                                    "可直接全选复制上方 Markdown 文本存档或打印复习。"
-                                </div>
-                            </div>
-                        </div>
-                    }
-                })
-            }}
+            // Check-in export preview modal (reusing accessible Modal component)
+            <Modal open=export_modal_open title="每日打卡汇总（Markdown）">
+                <div class="qingmei-c-stack">
+                    <textarea
+                        class="qingmei-c-textarea"
+                        rows="12"
+                        readonly=true
+                        prop:value=move || export_preview.get()
+                    ></textarea>
+                    <div class="qingmei-course-meta">
+                        "可直接全选复制上方 Markdown 文本存档或打印复习。"
+                    </div>
+                </div>
+            </Modal>
         </section>
     }
 }
