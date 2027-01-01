@@ -6,7 +6,7 @@ use qingmei_shared::{
     SaveQuestionNoteRequest, TeacherVideoSignInfo, TeacherVideoSignRequest, WrongRemovalRule,
 };
 
-use crate::api::exercise::parse_question_item;
+use crate::api::exercise::{build_answer_v2_question_item, parse_question_item};
 use crate::api::question_bank::QuestionBankApi;
 use crate::api::{
     current_business_type, current_user_id, json_id_value, post_main_opt, post_main_unit,
@@ -14,6 +14,7 @@ use crate::api::{
 };
 use crate::client::QingMeiClient;
 use crate::error::{QingMeiError, QingMeiResult};
+use crate::html_sanitize::sanitize_html;
 use crate::video_cipher::DEFAULT_LICENSE_URL;
 
 /// Personal question bank: wrong book, favorites, question notes (<=1000 chars), history, teacher video sign.
@@ -153,6 +154,7 @@ impl<'a> PersonalBankApi<'a> {
                 .into_iter()
                 .map(|t| (Some(t.id), t.subject_id))
                 .collect(),
+            Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
             _ => vec![(None, None)],
         };
 
@@ -179,10 +181,10 @@ impl<'a> PersonalBankApi<'a> {
             if !use_v2 {
                 body["pageFlag"] = json!(true);
             }
-            if let Some(ref cid) = cat_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(cid) = cat_id.as_deref().filter(|s| !s.is_empty()) {
                 body["catId"] = json_id_value(cid);
             }
-            if let Some(ref qtid) = qt_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(qtid) = qt_id.as_deref().filter(|s| !s.is_empty()) {
                 body["questionTypeId"] = json_id_value(qtid);
             }
 
@@ -202,6 +204,9 @@ impl<'a> PersonalBankApi<'a> {
                             nodes.push(parsed);
                         }
                     }
+                }
+                Err(err @ QingMeiError::SessionExpired(_)) => {
+                    return Err(err);
                 }
                 Err(e) => {
                     last_err = Some(e);
@@ -442,36 +447,7 @@ impl<'a> PersonalBankApi<'a> {
         answer_type: Option<&str>,
         unique_answer_terminal: Option<&str>,
     ) -> QingMeiResult<Value> {
-        let elapsed_secs = (item.elapsed_ms.max(0) + 999) / 1000;
-        let q_obj = if let Some(ref sub_id) = item.sub_question_id {
-            json!({
-                "id": item.question_id,
-                "questionId": item.question_id,
-                "kind": "05",
-                "elapsedTime": elapsed_secs,
-                "subList": [{
-                    "id": sub_id,
-                    "subId": sub_id,
-                    "userAnswer": item.answer,
-                    "elapsedTime": elapsed_secs,
-                }]
-            })
-        } else {
-            let letters: Vec<String> = item
-                .answer
-                .trim()
-                .chars()
-                .filter(|c| c.is_ascii_alphabetic())
-                .map(|c| c.to_ascii_uppercase().to_string())
-                .collect();
-            json!({
-                "id": item.question_id,
-                "questionId": item.question_id,
-                "kind": if letters.len() > 1 { "02" } else { "01" },
-                "userOptions": letters,
-                "elapsedTime": elapsed_secs,
-            })
-        };
+        let q_obj = build_answer_v2_question_item(item);
 
         let mut body = json!({
             "id": error_answer_id,
@@ -574,6 +550,7 @@ impl<'a> PersonalBankApi<'a> {
         };
         let qt = question_type_id.map(str::trim).unwrap_or("");
         let mut body = json!({
+            "businessTypeId": business_type.id(),
             "questionId": question_id,
             "questionType": if qt.is_empty() { Value::String(String::new()) } else { json_id_value(qt) },
         });
@@ -1097,36 +1074,42 @@ h1 {{ font-size: 22px; border-bottom: 2px solid #2563eb; padding-bottom: 8px; }}
         html.push_str("</div>\n");
 
         if let Some(ref mat) = q.material_html {
-            html.push_str(&format!("<div class=\"material\">{mat}</div>\n"));
+            let clean_mat = sanitize_html(mat);
+            html.push_str(&format!("<div class=\"material\">{clean_mat}</div>\n"));
         }
-        html.push_str(&format!("<div class=\"stem\">{}</div>\n", q.stem_html));
+        let clean_stem = sanitize_html(&q.stem_html);
+        html.push_str(&format!("<div class=\"stem\">{clean_stem}</div>\n"));
 
         if !q.options.is_empty() {
             html.push_str("<ul class=\"options\">\n");
             for opt in &q.options {
+                let clean_opt = sanitize_html(&opt.content_html);
                 html.push_str(&format!(
                     "<li><strong>{}.</strong> {}</li>\n",
                     escape_html_text(&opt.key),
-                    opt.content_html
+                    clean_opt
                 ));
             }
             html.push_str("</ul>\n");
         }
 
         for sub in &q.sub_questions {
+            let clean_prompt = sanitize_html(&sub.prompt_html);
             html.push_str(&format!(
                 "<div class=\"sub-question\"><strong>小问 {}：</strong>{}</div>\n",
-                sub.index, sub.prompt_html
+                sub.index, clean_prompt
             ));
             if request.include_analysis {
                 if let Some(ref ans) = sub.reference_answer_html {
+                    let clean_ans = sanitize_html(ans);
                     html.push_str(&format!(
-                        "<div class=\"answer-box\"><strong>参考答案：</strong>{ans}</div>\n"
+                        "<div class=\"answer-box\"><strong>参考答案：</strong>{clean_ans}</div>\n"
                     ));
                 }
                 if let Some(ref ana) = sub.analysis_html {
+                    let clean_ana = sanitize_html(ana);
                     html.push_str(&format!(
-                        "<div class=\"analysis-box\"><strong>解析：</strong>{ana}</div>\n"
+                        "<div class=\"analysis-box\"><strong>解析：</strong>{clean_ana}</div>\n"
                     ));
                 }
             }
@@ -1151,8 +1134,9 @@ h1 {{ font-size: 22px; border-bottom: 2px solid #2563eb; padding-bottom: 8px; }}
 
         if request.include_analysis {
             if let Some(ref analysis) = q.analysis_html {
+                let clean_analysis = sanitize_html(analysis);
                 html.push_str(&format!(
-                    "<div class=\"analysis-box\"><strong>解析：</strong>{analysis}</div>\n"
+                    "<div class=\"analysis-box\"><strong>解析：</strong>{clean_analysis}</div>\n"
                 ));
             }
         }

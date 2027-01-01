@@ -19,9 +19,9 @@ use crate::error::QingMeiResult;
 struct RawExperienceCategory {
     #[serde(deserialize_with = "qingmei_shared::flex::de_flex_string")]
     id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_string")]
     category_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_i32")]
     front_end_sort: i32,
 }
 
@@ -30,14 +30,14 @@ struct RawExperienceCategory {
 struct RawNewsCategory {
     #[serde(deserialize_with = "qingmei_shared::flex::de_flex_string")]
     category_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_string")]
     title: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawNewsListPage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_u64")]
     total: u64,
     #[serde(default)]
     list: Vec<RawNewsSummaryItem>,
@@ -48,9 +48,11 @@ struct RawNewsListPage {
 struct RawNewsSummaryItem {
     #[serde(deserialize_with = "qingmei_shared::flex::de_flex_string")]
     id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_string")]
     title: String,
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_string")]
     summary: Option<String>,
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_string")]
     poster: Option<String>,
     #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_u64")]
     view_count: u64,
@@ -63,8 +65,9 @@ struct RawNewsSummaryItem {
 struct RawHotTag {
     #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_string")]
     id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_string")]
     title: String,
+    #[serde(default, deserialize_with = "qingmei_shared::flex::de_flex_opt_u64")]
     news_count: Option<u64>,
 }
 
@@ -722,6 +725,7 @@ impl<'a> QuizNewsApi<'a> {
                 .post_main(
                     "/api/pcNews/getTagsNewsList",
                     &json!({
+                        "businessTypeId": business_type.id(),
                         "tagId": json_id_value(t),
                         "pageNum": page_num,
                         "pageSize": page_size,

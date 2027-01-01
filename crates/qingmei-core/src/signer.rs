@@ -33,7 +33,7 @@ pub fn should_sign_path(api_path: &str) -> bool {
 }
 
 /// Dynamic signing session issued by `POST /java-api/api/x/sgn/issue`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SigningSession {
     pub s_id: String,
@@ -49,6 +49,21 @@ pub struct SigningSession {
     pub clock_offset_ms: i64,
     #[serde(skip)]
     pub local_renew_at_ms: i64,
+}
+
+impl std::fmt::Debug for SigningSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningSession")
+            .field("s_id", &self.s_id)
+            .field("s_key", &"[REDACTED]")
+            .field("a_id", &self.a_id)
+            .field("expire_at", &self.expire_at)
+            .field("expire_seconds", &self.expire_seconds)
+            .field("date_time", &self.date_time)
+            .field("clock_offset_ms", &self.clock_offset_ms)
+            .field("local_renew_at_ms", &self.local_renew_at_ms)
+            .finish()
+    }
 }
 
 impl SigningSession {
@@ -102,14 +117,23 @@ pub fn generate_nonce() -> String {
 }
 
 /// Generates a 21-character URL-safe NanoID (`[0-9a-zA-Z_-]`) for QR scan login.
+///
+/// Filters out RFC 4122 UUIDv4 fixed version/variant bytes (indices 6 and 8) so
+/// every mapped character receives 6 unbiased random bits.
 pub fn generate_qr_nanoid() -> String {
     const ALPHABET: &[u8; 64] = b"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict";
     let mut out = String::with_capacity(21);
-    let mut pool = Vec::with_capacity(32);
-    pool.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
-    pool.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
-    for byte in pool.into_iter().take(21) {
-        out.push(ALPHABET[(byte & 63) as usize] as char);
+    while out.len() < 21 {
+        let uuid = uuid::Uuid::new_v4();
+        for (idx, &byte) in uuid.as_bytes().iter().enumerate() {
+            if idx == 6 || idx == 8 {
+                continue;
+            }
+            out.push(ALPHABET[(byte & 63) as usize] as char);
+            if out.len() == 21 {
+                break;
+            }
+        }
     }
     out
 }
@@ -171,6 +195,25 @@ pub fn encode_component_qingmei(input: &str) -> String {
                 out.push(b as char);
             }
             b' ' => out.push('+'),
+            other => {
+                out.push('%');
+                out.push(HEX[(other >> 4) as usize] as char);
+                out.push(HEX[(other & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+/// Encodes a URL path segment using RFC 3986 percent-encoding (`%20` for spaces, never `+`).
+pub fn encode_path_segment(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len() * 2);
+    for &b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
             other => {
                 out.push('%');
                 out.push(HEX[(other >> 4) as usize] as char);
@@ -256,8 +299,34 @@ pub fn sign_request_deterministic(
     x_ts: &str,
     x_sn: &str,
 ) -> QingMeiResult<RequestMeta> {
-    let method_upper = method.to_ascii_uppercase();
     let canonical_query = canonicalize_query(raw_query);
+    sign_request_deterministic_with_canonical_query(
+        a_id,
+        s_id,
+        s_key_base64,
+        method,
+        api_path,
+        canonical_query,
+        body_bytes,
+        x_ts,
+        x_sn,
+    )
+}
+
+/// Computes `accept-s` and signing headers when the caller has already canonicalized the query string.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sign_request_deterministic_with_canonical_query(
+    a_id: &str,
+    s_id: &str,
+    s_key_base64: &str,
+    method: &str,
+    api_path: &str,
+    canonical_query: String,
+    body_bytes: &[u8],
+    x_ts: &str,
+    x_sn: &str,
+) -> QingMeiResult<RequestMeta> {
+    let method_upper = method.to_ascii_uppercase();
     let body_sha256_hex = if matches!(method_upper.as_str(), "GET" | "HEAD") {
         sha256_hex(&[])
     } else {
@@ -279,6 +348,9 @@ pub fn sign_request_deterministic(
     let key_bytes = BASE64_STANDARD
         .decode(s_key_base64.trim())
         .map_err(|e| QingMeiError::Sign(format!("invalid base64 sKey: {e}")))?;
+    if key_bytes.is_empty() {
+        return Err(QingMeiError::Sign("empty signing sKey".into()));
+    }
 
     let mut mac = HmacSha256::new_from_slice(&key_bytes)
         .map_err(|e| QingMeiError::Sign(format!("hmac key error: {e}")))?;
@@ -315,6 +387,30 @@ pub fn sign_request(
         method,
         api_path,
         raw_query,
+        body_bytes,
+        &x_ts,
+        &x_sn,
+    )
+}
+
+/// Computes live signing headers for an already-canonicalized query string (avoids double canonicalization).
+pub fn sign_request_with_canonical_query(
+    session: &SigningSession,
+    method: &str,
+    api_path: &str,
+    canonical_query: &str,
+    body_bytes: &[u8],
+    now_ms: i64,
+) -> QingMeiResult<RequestMeta> {
+    let x_ts = session.adjusted_timestamp_ms(now_ms).to_string();
+    let x_sn = generate_nonce();
+    sign_request_deterministic_with_canonical_query(
+        &session.a_id,
+        &session.s_id,
+        &session.s_key,
+        method,
+        api_path,
+        canonical_query.to_owned(),
         body_bytes,
         &x_ts,
         &x_sn,
@@ -421,5 +517,39 @@ mod tests {
         assert!(qr
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+    }
+
+    #[test]
+    fn signing_session_debug_redacts_s_key_and_rejects_empty_hmac_key() {
+        let sess = SigningSession {
+            s_id: "sid-123".into(),
+            s_key: "SUPER_SECRET_BASE64_KEY".into(),
+            a_id: "aid-1".into(),
+            expire_at: 0,
+            expire_seconds: 3600,
+            date_time: 0,
+            clock_offset_ms: 0,
+            local_renew_at_ms: 0,
+        };
+        let dbg = format!("{sess:?}");
+        assert!(dbg.contains("sid-123"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("SUPER_SECRET_BASE64_KEY"));
+
+        let err = sign_request_deterministic(
+            "aid",
+            "sid",
+            "",
+            "GET",
+            "/api/test",
+            "",
+            &[],
+            "1700000000000",
+            "nonce",
+        )
+        .unwrap_err();
+        assert!(matches!(err, QingMeiError::Sign(_)));
+
+        assert_eq!(encode_path_segment("张 三/a+b"), "%E5%BC%A0%20%E4%B8%89%2Fa%2Bb");
     }
 }

@@ -1137,7 +1137,7 @@ impl<'a> StudyCenterApi<'a> {
                     content_html,
                     created_at: val_str(m, &["receiveTime", "createdAt", "pushTime", "sendTime"])
                         .unwrap_or_default(),
-                    is_read: val_bool(m, &["isRead", "readStatus"]).unwrap_or(false),
+                    is_read: val_bool(m, &["isRead", "readStatus", "readFlag"]).unwrap_or(false),
                 }
             })
             .collect();
@@ -1146,7 +1146,7 @@ impl<'a> StudyCenterApi<'a> {
         let (total, has_more) = match explicit_total {
             Some(t) => (t, (u64::from(page_num) * u64::from(page_size)) < t),
             None => {
-                // Upstream `course/history/page` omits `total`; pagination continues while a full page is returned.
+                // Upstream `crmUserPushMessage/client/list` may omit `total`; paginate while a full page is returned.
                 let full_page = !records.is_empty() && (records.len() as u32) >= page_size;
                 let estimated_total = if full_page {
                     u64::from(page_num) * u64::from(page_size) + 1
@@ -1422,12 +1422,12 @@ fn parse_watch_history_item(c: &Value, fallback_day: &str) -> WatchHistoryItem {
         }
         _ => base_course,
     };
-    let raw_pos = val_u64(c, &["lastPlayPosition", "playPosition", "playTime"]).unwrap_or(0);
-    // Upstream `lastPlayPosition` is milliseconds; preserve small direct-seconds values from legacy fixtures.
-    let last_play_position = if raw_pos >= 1000 && c.get("lastPlayPosition").is_some() {
-        raw_pos / 1000
+    // Upstream `lastPlayPosition` is milliseconds (consistent with `courses.rs`);
+    // fall back to seconds-valued `playPosition`/`playTime` when `lastPlayPosition` is absent.
+    let last_play_position = if let Some(ms) = val_u64(c, &["lastPlayPosition"]) {
+        ms / 1000
     } else {
-        raw_pos
+        val_u64(c, &["playPosition", "playTime"]).unwrap_or(0)
     };
     WatchHistoryItem {
         id: val_str(c, &["id", "lessonId"]).unwrap_or_default(),

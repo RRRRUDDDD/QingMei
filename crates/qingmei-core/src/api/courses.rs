@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -14,12 +17,193 @@ use qingmei_shared::{
 
 use crate::api::{
     current_user_id, get_cdn_opt, get_main_opt, json_id_value, post_main_opt, post_main_unit,
-    val_bool, val_f32, val_str, val_u64,
+    run_bounded, val_bool, val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
 use crate::error::{QingMeiError, QingMeiResult};
 use crate::storage::QingMeiDatabase;
 use crate::video_cipher::{unpack_lesson_value, DEFAULT_LICENSE_URL};
+
+/// Maximum permitted size for a single downloaded handout/PDF ware (100 MiB).
+pub const MAX_WARE_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Default trusted CDN / OSS / COS domain suffixes allowed for ware downloads and redirects.
+pub const TRUSTED_WARE_HOST_SUFFIXES: &[&str] = &[
+    "zhumavip.com",
+    "zhuma.com",
+    "zhonghe.com",
+    "qingmei.com",
+    "aliyuncs.com",
+    "alicdn.com",
+    "myqcloud.com",
+    "qcloud.com",
+    "qcloudcdn.com",
+    "cdn-go.cn",
+    "qiniucdn.com",
+    "qnssl.com",
+    "clouddn.com",
+];
+
+/// Security and resource policy governing handout/PDF ware downloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WareDownloadPolicy {
+    pub max_bytes: u64,
+    /// Explicit host suffixes; when empty, [`TRUSTED_WARE_HOST_SUFFIXES`] is enforced.
+    pub allowed_host_suffixes: Vec<String>,
+    /// Allows `http://` targeting loopback hosts (`127.0.0.1` / `localhost` / `[::1]`) for local tests.
+    pub allow_loopback_http: bool,
+}
+
+impl Default for WareDownloadPolicy {
+    fn default() -> Self {
+        Self {
+            max_bytes: MAX_WARE_DOWNLOAD_BYTES,
+            allowed_host_suffixes: Vec::new(),
+            allow_loopback_http: false,
+        }
+    }
+}
+
+/// Validates and normalizes `ware.file_type` to `[a-z0-9]{1,8}`, falling back to `"pdf"`.
+///
+/// Prevents any path traversal (`../`, `/`, `\`) or null-byte injection via remote metadata.
+pub fn sanitize_ware_extension(file_type: Option<&str>) -> String {
+    if let Some(raw) = file_type {
+        let lower = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+        if !lower.is_empty()
+            && lower.len() <= 8
+            && lower
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            return lower;
+        }
+    }
+    "pdf".to_owned()
+}
+
+/// Sanitizes `ware.id` into a safe filename token containing only `[a-zA-Z0-9_-]`.
+pub fn sanitize_ware_id(ware_id: &str) -> String {
+    let cleaned: String = ware_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "ware".to_owned()
+    } else {
+        trimmed.chars().take(96).collect()
+    }
+}
+
+/// Computes the deterministic, traversal-safe local cache path for a lesson ware inside `cache_dir`.
+pub fn ware_cache_file_path(cache_dir: &Path, ware: &LessonWareItem) -> PathBuf {
+    let safe_id = sanitize_ware_id(&ware.id);
+    let ext = sanitize_ware_extension(ware.file_type.as_deref());
+    cache_dir.join(format!("ware_{safe_id}.{ext}"))
+}
+
+/// Validates a ware download (or redirect target) URL against scheme, SSRF, and host allowlist rules.
+pub fn validate_ware_download_url(
+    raw_url: &str,
+    policy: &WareDownloadPolicy,
+) -> QingMeiResult<reqwest::Url> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(QingMeiError::InvalidInput("讲义链接无效".into()));
+    }
+    let url = reqwest::Url::parse(trimmed)
+        .map_err(|_| QingMeiError::InvalidInput("讲义链接格式无效".into()))?;
+
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(QingMeiError::InvalidInput(
+            "讲义链接不允许包含认证信息".into(),
+        ));
+    }
+
+    let scheme = url.scheme();
+    let Some(raw_host) = url.host_str() else {
+        return Err(QingMeiError::InvalidInput("讲义链接缺少有效主机名".into()));
+    };
+
+    let host_unbracketed = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host);
+
+    if let Ok(ip) = host_unbracketed.parse::<std::net::IpAddr>() {
+        if policy.allow_loopback_http && ip.is_loopback() && matches!(scheme, "http" | "https") {
+            return Ok(url);
+        }
+        return Err(QingMeiError::InvalidInput(
+            "讲义链接禁止访问 IP 地址或内网地址".into(),
+        ));
+    }
+
+    let domain = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() {
+        return Err(QingMeiError::InvalidInput("讲义链接域名无效".into()));
+    }
+    if domain == "localhost" || domain.ends_with(".localhost") {
+        if policy.allow_loopback_http && matches!(scheme, "http" | "https") {
+            return Ok(url);
+        }
+        return Err(QingMeiError::InvalidInput(
+            "讲义链接禁止访问本地回环地址".into(),
+        ));
+    }
+    if scheme != "https" {
+        return Err(QingMeiError::InvalidInput(
+            "讲义下载仅允许 HTTPS 安全协议".into(),
+        ));
+    }
+    let allowed = if policy.allowed_host_suffixes.is_empty() {
+        TRUSTED_WARE_HOST_SUFFIXES
+            .iter()
+            .any(|suffix| domain == *suffix || domain.ends_with(&format!(".{suffix}")))
+    } else {
+        policy.allowed_host_suffixes.iter().any(|raw_suffix| {
+            let suffix = raw_suffix.trim().trim_start_matches('.').to_ascii_lowercase();
+            !suffix.is_empty() && (domain == suffix || domain.ends_with(&format!(".{suffix}")))
+        })
+    };
+    if !allowed {
+        return Err(QingMeiError::InvalidInput(format!(
+            "讲义域名不在可信白名单中: {domain}"
+        )));
+    }
+    Ok(url)
+}
+
+/// Builds a hardened `reqwest::Client` for ware downloads with connect/total timeouts and a
+/// custom redirect policy that rejects HTTP downgrades, private IPs, and untrusted hosts.
+pub fn build_ware_download_client(policy: &WareDownloadPolicy) -> QingMeiResult<reqwest::Client> {
+    let redirect_policy = policy.clone();
+    let redirect = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("讲义下载重定向次数过多");
+        }
+        match validate_ware_download_url(attempt.url().as_str(), &redirect_policy) {
+            Ok(_) => attempt.follow(),
+            Err(err) => attempt.error(err.user_message()),
+        }
+    });
+
+    let client = reqwest::Client::builder()
+        .gzip(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .redirect(redirect)
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) QingMeiClient/0.1")
+        .build()?;
+    Ok(client)
+}
 
 /// My courses, open courses, lesson playback (`getLessonsInfoV3`), wares, AI summary, notes, rank.
 pub struct CoursesApi<'a> {
@@ -401,18 +585,22 @@ impl<'a> CoursesApi<'a> {
             .cloned()
             .unwrap_or_default();
 
-        let mut chapters: Vec<CourseChapterNode> = Vec::with_capacity(raw_chapters_arr.len());
-        for c in &raw_chapters_arr {
-            let mut node = parse_chapter_node(c, None);
-            // Zhuma's `coursePackage` returns top-level packages/catalogs lazily without lessons.
-            // Expand leaf catalogs (`catFlag == true`) via `queryMainVideo`, or intermediate
-            // packages via `queryCatalogLayer` -> `queryMainVideo`, so lessons are immediately playable.
-            if node.lessons.is_empty() && node.children.is_empty() && !sku_str.is_empty() {
-                self.expand_course_node(package_id, sku_str, &uid, c, &mut node, 0)
-                    .await;
-            }
-            chapters.push(node);
-        }
+        let uid_ref = uid.as_str();
+        let chapter_futs: Vec<_> = raw_chapters_arr
+            .into_iter()
+            .map(|c| {
+                let node = parse_chapter_node(&c, None);
+                async move {
+                    if node.lessons.is_empty() && node.children.is_empty() && !sku_str.is_empty() {
+                        self.expand_course_node_owned(package_id, sku_str, uid_ref, c, node, 0)
+                            .await
+                    } else {
+                        node
+                    }
+                }
+            })
+            .collect();
+        let chapters: Vec<CourseChapterNode> = run_bounded(chapter_futs, 6).await;
 
         let total_lessons = val_u64(prod, &["totalLessons", "lessonCount"])
             .or_else(|| val_u64(&raw, &["totalLessons"]))
@@ -447,108 +635,123 @@ impl<'a> CoursesApi<'a> {
         })
     }
 
-    async fn expand_course_node(
-        &self,
-        product_id: &str,
-        sku_id: &str,
-        uid: &str,
-        raw_node: &Value,
-        node: &mut CourseChapterNode,
+    fn expand_course_node_owned<'b>(
+        &'b self,
+        product_id: &'b str,
+        sku_id: &'b str,
+        uid: &'b str,
+        raw_node: Value,
+        mut node: CourseChapterNode,
         depth: u8,
-    ) {
-        if depth >= 4 {
-            return;
-        }
-        let cat_flag = val_bool(raw_node, &["catFlag"]).unwrap_or(false);
-        let cata_id = raw_node
-            .get("cataId")
-            .or_else(|| raw_node.get("catId"))
-            .or_else(|| raw_node.get("id"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let pkg_id = raw_node
-            .get("packageId")
-            .cloned()
-            .unwrap_or_else(|| json_id_value(product_id));
-        let mut req_body = json!({
-            "packageId": pkg_id,
-            "cataId": cata_id,
-            "productId": val_str(raw_node, &["productId"]).unwrap_or_else(|| product_id.to_owned()),
-            "skuId": sku_id,
-            "userId": uid,
-            "catFlag": cat_flag,
-            "hasBuy": val_bool(raw_node, &["hasBuy"]).unwrap_or(true),
-            "sortFlag": val_u64(raw_node, &["sortFlag"]).unwrap_or(0),
-            "level": val_u64(raw_node, &["level"]).unwrap_or(u64::from(depth)),
-        });
-        for extra in [
-            "productValid",
-            "transferFlag",
-            "refundLockStatus",
-            "coursePackageOrCatalog",
-        ] {
-            if let Some(v) = raw_node.get(extra) {
-                req_body[extra] = v.clone();
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CourseChapterNode> + Send + 'b>> {
+        Box::pin(async move {
+            if depth >= 4 {
+                return node;
             }
-        }
+            let cat_flag = val_bool(&raw_node, &["catFlag"]).unwrap_or(false);
+            let cata_id = raw_node
+                .get("cataId")
+                .or_else(|| raw_node.get("catId"))
+                .or_else(|| raw_node.get("id"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let pkg_id = raw_node
+                .get("packageId")
+                .cloned()
+                .unwrap_or_else(|| json_id_value(product_id));
+            let mut req_body = json!({
+                "packageId": pkg_id,
+                "cataId": cata_id,
+                "productId": val_str(&raw_node, &["productId"]).unwrap_or_else(|| product_id.to_owned()),
+                "skuId": sku_id,
+                "userId": uid,
+                "catFlag": cat_flag,
+                "hasBuy": val_bool(&raw_node, &["hasBuy"]).unwrap_or(true),
+                "sortFlag": val_u64(&raw_node, &["sortFlag"]).unwrap_or(0),
+                "level": val_u64(&raw_node, &["level"]).unwrap_or(u64::from(depth)),
+            });
+            for extra in [
+                "productValid",
+                "transferFlag",
+                "refundLockStatus",
+                "coursePackageOrCatalog",
+            ] {
+                if let Some(v) = raw_node.get(extra) {
+                    req_body[extra] = v.clone();
+                }
+            }
 
-        if cat_flag {
-            req_body["knowledgeLevel"] = json!(["A", "B", "C", "D", "E"]);
-            if let Ok(Some(v)) =
-                post_main_opt::<Value>(self.client, "/api/app/emall/product/queryMainVideo", &req_body)
-                    .await
+            if cat_flag {
+                req_body["knowledgeLevel"] = json!(["A", "B", "C", "D", "E"]);
+                if let Ok(Some(v)) = post_main_opt::<Value>(
+                    self.client,
+                    "/api/app/emall/product/queryMainVideo",
+                    &req_body,
+                )
+                .await
+                {
+                    let arr = v
+                        .as_array()
+                        .or_else(|| v.get("list").and_then(Value::as_array))
+                        .cloned()
+                        .unwrap_or_default();
+                    node.lessons = arr
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| parse_lesson_node(l, i as i32))
+                        .collect();
+                    if node.lesson_count == 0 {
+                        node.lesson_count = node.lessons.len() as u32;
+                    }
+                    if node.learned_count == 0 {
+                        node.learned_count =
+                            node.lessons.iter().filter(|l| l.is_learned).count() as u32;
+                    }
+                }
+            } else if let Ok(Some(v)) = post_main_opt::<Value>(
+                self.client,
+                "/api/app/emall/product/queryCatalogLayer",
+                &req_body,
+            )
+            .await
             {
                 let arr = v
                     .as_array()
                     .or_else(|| v.get("list").and_then(Value::as_array))
                     .cloned()
                     .unwrap_or_default();
-                node.lessons = arr
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| parse_lesson_node(l, i as i32))
+                let parent_id = node.id.clone();
+                let child_futs: Vec<_> = arr
+                    .into_iter()
+                    .map(|child_raw| {
+                        let child_node = parse_chapter_node(&child_raw, Some(parent_id.clone()));
+                        async move {
+                            if child_node.lessons.is_empty() && child_node.children.is_empty() {
+                                self.expand_course_node_owned(
+                                    product_id,
+                                    sku_id,
+                                    uid,
+                                    child_raw,
+                                    child_node,
+                                    depth + 1,
+                                )
+                                .await
+                            } else {
+                                child_node
+                            }
+                        }
+                    })
                     .collect();
+                node.children = run_bounded(child_futs, 6).await;
                 if node.lesson_count == 0 {
-                    node.lesson_count = node.lessons.len() as u32;
+                    node.lesson_count = node.children.iter().map(count_chapter_lessons).sum();
                 }
                 if node.learned_count == 0 {
-                    node.learned_count = node.lessons.iter().filter(|l| l.is_learned).count() as u32;
+                    node.learned_count = node.children.iter().map(count_chapter_learned).sum();
                 }
             }
-        } else if let Ok(Some(v)) = post_main_opt::<Value>(
-            self.client,
-            "/api/app/emall/product/queryCatalogLayer",
-            &req_body,
-        )
-        .await
-        {
-            let arr = v
-                .as_array()
-                .or_else(|| v.get("list").and_then(Value::as_array))
-                .cloned()
-                .unwrap_or_default();
-            for child_raw in arr.iter() {
-                let mut child_node = parse_chapter_node(child_raw, Some(node.id.clone()));
-                if child_node.lessons.is_empty() && child_node.children.is_empty() {
-                    Box::pin(self.expand_course_node(
-                        product_id,
-                        sku_id,
-                        uid,
-                        child_raw,
-                        &mut child_node,
-                        depth + 1,
-                    ))
-                    .await;
-                }
-                node.children.push(child_node);
-            }
-            if node.lesson_count == 0 {
-                node.lesson_count = node.children.iter().map(count_chapter_lessons).sum();
-            }
-            if node.learned_count == 0 {
-                node.learned_count = node.children.iter().map(count_chapter_learned).sum();
-            }
-        }
+            node
+        })
     }
 
     /// Fetches main video tree nodes (`POST /api/app/emall/product/queryMainVideo`).
@@ -867,13 +1070,20 @@ impl<'a> CoursesApi<'a> {
         let userpassword = val_str(&raw, &["userpassword"]).unwrap_or_default();
         let extradata = val_str(&raw, &["extradata"]).unwrap_or_default();
 
-        let encoded_user = crate::signer::encode_component_qingmei(&username);
+        let encoded_user = crate::signer::encode_path_segment(&username);
         let entry_url = if let Some(ref d) = domain {
+            let enc_domain = crate::signer::encode_path_segment(d);
+            let enc_serial = crate::signer::encode_path_segment(serial);
+            let enc_uid = crate::signer::encode_path_segment(&uid);
+            let enc_ts = crate::signer::encode_path_segment(&ts);
+            let enc_auth = crate::signer::encode_path_segment(&auth);
+            let enc_pwd = crate::signer::encode_path_segment(&userpassword);
             let mut url = format!(
-                "https://global.talk-cloud.net/WebAPI/entry/domain/{d}/serial/{serial}/username/{encoded_user}/usertype/2/pid/{uid}/ts/{ts}/auth/{auth}/userpassword/{userpassword}"
+                "https://global.talk-cloud.net/WebAPI/entry/domain/{enc_domain}/serial/{enc_serial}/username/{encoded_user}/usertype/2/pid/{enc_uid}/ts/{enc_ts}/auth/{enc_auth}/userpassword/{enc_pwd}"
             );
             if !extradata.is_empty() {
-                url.push_str(&format!("/extradata/{extradata}"));
+                let enc_extra = crate::signer::encode_path_segment(&extradata);
+                url.push_str(&format!("/extradata/{enc_extra}"));
             }
             url
         } else {
@@ -1003,47 +1213,163 @@ impl<'a> CoursesApi<'a> {
         Ok(raw_url.to_owned())
     }
 
-    /// Downloads a PDF ware into `cache_dir` (if not already cached) and records it in SQLite `cached_wares`.
+    /// Streams a validated ware URL to `dest_path` using a unique temporary file (`create_new(true)`
+    /// + Drop cleanup + size limit + atomic rename).
+    pub async fn download_ware_to_path(
+        &self,
+        url: &str,
+        dest_path: &Path,
+        policy: &WareDownloadPolicy,
+    ) -> QingMeiResult<u64> {
+        static WARE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        let validated = validate_ware_download_url(url, policy)?;
+        let parent = dest_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| QingMeiError::InvalidInput("讲义缓存目标路径无效".into()))?;
+        std::fs::create_dir_all(parent)?;
+
+        let custom_client;
+        let http = if policy == &WareDownloadPolicy::default() {
+            self.client.download_http()
+        } else {
+            custom_client = build_ware_download_client(policy)?;
+            &custom_client
+        };
+
+        let mut resp = http.get(validated).send().await?;
+        if !resp.status().is_success() {
+            return Err(QingMeiError::Api {
+                status: i32::from(resp.status().as_u16()),
+                code: Some(resp.status().as_u16().to_string()),
+                message: format!("讲义下载失败（HTTP {}）", resp.status().as_u16()),
+                trace_id: None,
+            });
+        }
+        if let Some(content_len) = resp.content_length() {
+            if content_len > policy.max_bytes {
+                return Err(QingMeiError::InvalidInput(format!(
+                    "讲义文件超过大小上限（{} MB）",
+                    policy.max_bytes / (1024 * 1024)
+                )));
+            }
+        }
+
+        let file_name = dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("ware.pdf");
+        let pid = std::process::id();
+        let seq = WARE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
+
+        struct TempFileGuard<'a> {
+            path: &'a Path,
+            disarmed: bool,
+        }
+        impl Drop for TempFileGuard<'_> {
+            fn drop(&mut self) {
+                if !self.disarmed {
+                    let _ = std::fs::remove_file(self.path);
+                }
+            }
+        }
+
+        let mut guard = TempFileGuard {
+            path: &tmp_path,
+            disarmed: false,
+        };
+
+        let total_bytes = {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            let mut writer = BufWriter::new(file);
+            let mut written: u64 = 0;
+
+            while let Some(chunk) = resp.chunk().await? {
+                written = written.saturating_add(chunk.len() as u64);
+                if written > policy.max_bytes {
+                    return Err(QingMeiError::InvalidInput(format!(
+                        "讲义文件超过大小上限（{} MB）",
+                        policy.max_bytes / (1024 * 1024)
+                    )));
+                }
+                writer.write_all(&chunk)?;
+            }
+            writer.flush()?;
+            writer
+                .into_inner()
+                .map_err(|e| QingMeiError::Storage(e.to_string()))?
+                .sync_all()?;
+            written
+        };
+
+        std::fs::rename(&tmp_path, dest_path)?;
+        guard.disarmed = true;
+        Ok(total_bytes)
+    }
+
+    /// Downloads a PDF ware into `cache_dir` (checking local DB and disk cache first for offline
+    /// support) and records it in SQLite `cached_wares`.
     pub async fn cache_ware_pdf(
         &self,
         db: &QingMeiDatabase,
         cache_dir: &Path,
         ware: &LessonWareItem,
     ) -> QingMeiResult<LessonWareItem> {
+        self.cache_ware_pdf_with_policy(db, cache_dir, ware, &WareDownloadPolicy::default())
+            .await
+    }
+
+    /// Same as [`Self::cache_ware_pdf`] with an explicit [`WareDownloadPolicy`] (e.g. custom host
+    /// allowlist, size cap, or local loopback mock server in integration tests).
+    pub async fn cache_ware_pdf_with_policy(
+        &self,
+        db: &QingMeiDatabase,
+        cache_dir: &Path,
+        ware: &LessonWareItem,
+        policy: &WareDownloadPolicy,
+    ) -> QingMeiResult<LessonWareItem> {
+        // 1. Offline-first check via SQLite `cached_wares`.
         if let Some(existing_path) = db.get_cached_ware_path(&ware.id)? {
             let mut updated = ware.clone();
+            if let Ok(meta) = std::fs::metadata(&existing_path) {
+                updated.file_size_bytes = Some(meta.len());
+            }
             updated.local_cached_path = Some(existing_path);
             return Ok(updated);
         }
 
-        let download_url = self.resolve_ware_download_url(ware).await?;
-        if download_url.trim().is_empty() {
-            return Err(QingMeiError::InvalidInput("讲义链接无效".into()));
+        // 2. Offline-first check via deterministic sanitized disk cache path.
+        let dest_path = ware_cache_file_path(cache_dir, ware);
+        if !dest_path.starts_with(cache_dir) {
+            return Err(QingMeiError::InvalidInput("讲义缓存路径越界".into()));
+        }
+        if dest_path.exists() {
+            let path_str = dest_path.to_string_lossy().into_owned();
+            let _ = db.upsert_cached_ware(
+                &ware.id,
+                &ware.lesson_id,
+                &ware.title,
+                &ware.file_url,
+                &path_str,
+            );
+            let mut updated = ware.clone();
+            if let Ok(meta) = std::fs::metadata(&dest_path) {
+                updated.file_size_bytes = Some(meta.len());
+            }
+            updated.local_cached_path = Some(path_str);
+            return Ok(updated);
         }
 
-        std::fs::create_dir_all(cache_dir)?;
-        let ext = ware
-            .file_type
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("pdf");
-        let safe_id: String = ware
-            .id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let dest_path = cache_dir.join(format!("ware_{safe_id}.{ext}"));
-
-        let downloader = reqwest::Client::builder().gzip(true).build()?;
-        let resp = downloader.get(&download_url).send().await?;
-        let bytes = resp.error_for_status()?.bytes().await?;
-        std::fs::write(&dest_path, &bytes)?;
+        // 3. Cache miss: resolve watermarked download URL, validate, stream-download, and record.
+        let download_url = self.resolve_ware_download_url(ware).await?;
+        let total_bytes = self
+            .download_ware_to_path(&download_url, &dest_path, policy)
+            .await?;
 
         let path_str = dest_path.to_string_lossy().into_owned();
         db.upsert_cached_ware(
@@ -1056,7 +1382,7 @@ impl<'a> CoursesApi<'a> {
 
         let mut updated = ware.clone();
         updated.file_url = download_url;
-        updated.file_size_bytes = Some(bytes.len() as u64);
+        updated.file_size_bytes = Some(total_bytes);
         updated.local_cached_path = Some(path_str);
         Ok(updated)
     }
@@ -1065,16 +1391,18 @@ impl<'a> CoursesApi<'a> {
     /// (`GET /api/video/summery/node/{fileId}` + `POST /api/crmKnowledgeVideo/queryVideoKnowledgeList`).
     pub async fn ai_video_summary(&self, file_id: &str) -> QingMeiResult<AiVideoSummary> {
         let path = format!("/api/video/summery/node/{file_id}");
-        let summery_res = get_main_opt::<Value>(self.client, &path, &[]).await;
+        let knowledge_body = json!({ "videoId": file_id });
+        let (summery_res, knowledge_res) = tokio::join!(
+            get_main_opt::<Value>(self.client, &path, &[]),
+            post_main_opt::<Value>(
+                self.client,
+                "/api/crmKnowledgeVideo/queryVideoKnowledgeList",
+                &knowledge_body,
+            ),
+        );
         if let Err(QingMeiError::SessionExpired(msg)) = summery_res {
             return Err(QingMeiError::SessionExpired(msg));
         }
-        let knowledge_res = post_main_opt::<Value>(
-            self.client,
-            "/api/crmKnowledgeVideo/queryVideoKnowledgeList",
-            &json!({ "videoId": file_id }),
-        )
-        .await;
         if let Err(QingMeiError::SessionExpired(msg)) = knowledge_res {
             return Err(QingMeiError::SessionExpired(msg));
         }
@@ -1421,7 +1749,7 @@ impl<'a> CoursesApi<'a> {
 
         // `/api/mynote/my/note/list/productspec` returns course-spec summary rows
         // (`productId`, `productSpecId`, `noteNum`) without `noteContent`. When listing all
-        // notes, hydrate individual notes via `/api/mynote/my/note/list/page` for each spec.
+        // notes, hydrate individual notes concurrently via `/api/mynote/my/note/list/page`.
         if course_id.is_none()
             && !arr.is_empty()
             && arr.iter().all(|v| {
@@ -1429,51 +1757,78 @@ impl<'a> CoursesApi<'a> {
                     && val_str(v, &["productId"]).is_some()
             })
         {
-            let mut expanded = Vec::new();
-            for group in arr.iter().take(10) {
-                let Some(pid) = val_str(group, &["productId"]) else {
-                    continue;
-                };
-                let spec_id = val_str(group, &["productSpecId", "skuId"]).unwrap_or_default();
-                let course_title = val_str(group, &["productName", "title", "courseTitle"]);
-                if let Ok(Some(page_raw)) = post_main_opt::<Value>(
-                    self.client,
-                    "/api/mynote/my/note/list/page",
-                    &json!({
+            let outer_total = val_u64(&raw, &["total"]).unwrap_or(arr.len() as u64);
+            let spec_targets: Vec<(String, String, Option<String>)> = arr
+                .iter()
+                .take(10)
+                .filter_map(|group| {
+                    let pid = val_str(group, &["productId"])?;
+                    let spec_id = val_str(group, &["productSpecId", "skuId"]).unwrap_or_default();
+                    let course_title = val_str(group, &["productName", "title", "courseTitle"]);
+                    Some((pid, spec_id, course_title))
+                })
+                .collect();
+
+            let note_futs: Vec<_> = spec_targets
+                .into_iter()
+                .map(|(pid, spec_id, course_title)| async move {
+                    let body = json!({
                         "productId": pid,
                         "productSpecId": spec_id,
                         "pageSize": page_size,
                         "pageNum": 1,
-                    }),
-                )
-                .await
-                {
-                    let page_arr = page_raw
-                        .get("records")
-                        .and_then(Value::as_array)
-                        .or_else(|| page_raw.get("list").and_then(Value::as_array))
-                        .or_else(|| page_raw.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    for item in &page_arr {
-                        let mut note = parse_course_note(item, Some(&pid), None);
-                        if note.course_title.is_none() {
-                            note.course_title = course_title.clone();
+                    });
+                    let res = post_main_opt::<Value>(
+                        self.client,
+                        "/api/mynote/my/note/list/page",
+                        &body,
+                    )
+                    .await;
+                    match res {
+                        Err(QingMeiError::SessionExpired(msg)) => {
+                            Err(QingMeiError::SessionExpired(msg))
                         }
-                        if note.spec_id.is_none() && !spec_id.is_empty() {
-                            note.spec_id = Some(spec_id.clone());
+                        Ok(Some(page_raw)) => {
+                            let page_arr = page_raw
+                                .get("records")
+                                .and_then(Value::as_array)
+                                .or_else(|| page_raw.get("list").and_then(Value::as_array))
+                                .or_else(|| page_raw.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            let notes: Vec<CourseNoteItem> = page_arr
+                                .iter()
+                                .map(|item| {
+                                    let mut note = parse_course_note(item, Some(&pid), None);
+                                    if note.course_title.is_none() {
+                                        note.course_title = course_title.clone();
+                                    }
+                                    if note.spec_id.is_none() && !spec_id.is_empty() {
+                                        note.spec_id = Some(spec_id.clone());
+                                    }
+                                    note
+                                })
+                                .collect();
+                            Ok(notes)
                         }
-                        expanded.push(note);
+                        _ => Ok(Vec::new()),
                     }
-                }
+                })
+                .collect();
+            let batches = run_bounded(note_futs, 6).await;
+
+            let mut expanded = Vec::new();
+            for batch in batches {
+                expanded.extend(batch?);
             }
             let total = expanded.len() as u64;
+            let has_more = (u64::from(page_num) * u64::from(page_size)) < outer_total;
             return Ok(PageResult {
                 records: expanded,
                 total,
                 page_num,
                 page_size,
-                has_more: false,
+                has_more,
             });
         }
 
@@ -1659,18 +2014,43 @@ impl<'a> CoursesApi<'a> {
             sku_id.unwrap_or("").trim().to_owned()
         };
 
-        let header = post_main_opt::<Value>(
-            self.client,
-            "/api/office/emall/product/selectTitleThumbSkuNameByProductIdAndSkuId",
-            &json!({
-                "skuId": resolved_sku,
-                "productId": product_id,
-            }),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| {
+        let header_body = json!({
+            "skuId": resolved_sku,
+            "productId": product_id,
+        });
+        let today_body = json!({ "skuId": resolved_sku });
+        let past_body = json!({
+            "skuId": resolved_sku,
+            "pageSize": page_size,
+            "pageNum": page_num,
+        });
+        let (header_res, today_res, past_res) = tokio::join!(
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/emall/product/selectTitleThumbSkuNameByProductIdAndSkuId",
+                &header_body,
+            ),
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/everydayOneQuestion/todayQuestion",
+                &today_body,
+            ),
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/everydayOneQuestion/getPastQuestions",
+                &past_body,
+            ),
+        );
+
+        if let Err(QingMeiError::SessionExpired(msg)) = header_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = today_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        let past_raw = past_res?.unwrap_or(Value::Null);
+
+        let header = header_res.ok().flatten().and_then(|v| {
             let pname = val_str(&v, &["productName", "title"])?;
             Some(DailyQuestionCourseHeader {
                 product_id: product_id.to_owned(),
@@ -1681,27 +2061,10 @@ impl<'a> CoursesApi<'a> {
             })
         });
 
-        let today = post_main_opt::<Value>(
-            self.client,
-            "/api/office/everydayOneQuestion/todayQuestion",
-            &json!({ "skuId": resolved_sku }),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| parse_daily_question_item(&v));
-
-        let past_raw: Value = post_main_opt(
-            self.client,
-            "/api/office/everydayOneQuestion/getPastQuestions",
-            &json!({
-                "skuId": resolved_sku,
-                "pageSize": page_size,
-                "pageNum": page_num,
-            }),
-        )
-        .await?
-        .unwrap_or(Value::Null);
+        let today = today_res
+            .ok()
+            .flatten()
+            .and_then(|v| parse_daily_question_item(&v));
 
         let arr = past_raw
             .get("records")
@@ -1738,55 +2101,71 @@ impl<'a> CoursesApi<'a> {
         question_id: &str,
         product_id: Option<&str>,
     ) -> QingMeiResult<DailyQuestionDetail> {
-        let q_raw: Value = self
-            .client
-            .post_main(
+        let ban_fut = async {
+            if let Some(pid) = product_id.filter(|s| !s.is_empty()) {
+                post_main_opt::<Value>(
+                    self.client,
+                    "/api/user/banned/check/result",
+                    &json!({
+                        "bannedSource": "2",
+                        "productId": pid,
+                        "bannedMode": "1",
+                    }),
+                )
+                .await
+            } else {
+                Ok(None)
+            }
+        };
+
+        let q_body = json!({ "id": json_id_value(question_id) });
+        let ans_body = json!({ "questionId": json_id_value(question_id) });
+        let (q_res, ban_res, my_res, other_res) = tokio::join!(
+            self.client.post_main::<Value>(
                 "/api/office/everydayOneQuestion/getTodayQuestion",
-                &json!({ "id": json_id_value(question_id) }),
-            )
-            .await?;
+                &q_body,
+            ),
+            ban_fut,
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/everydayOneQuestion/myAnswer",
+                &ans_body,
+            ),
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/everydayOneQuestion/otherAnswer",
+                &ans_body,
+            ),
+        );
+
+        let q_raw = q_res?;
+        if let Err(QingMeiError::SessionExpired(msg)) = ban_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = my_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = other_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
 
         let question = parse_daily_question_item(&q_raw).unwrap_or_else(|| DailyQuestionItem {
             id: question_id.to_owned(),
             ..DailyQuestionItem::default()
         });
 
-        let (is_banned, banned_message) = if let Some(pid) = product_id.filter(|s| !s.is_empty()) {
-            match post_main_opt::<Value>(
-                self.client,
-                "/api/user/banned/check/result",
-                &json!({
-                    "bannedSource": "2",
-                    "productId": pid,
-                    "bannedMode": "1",
-                }),
-            )
-            .await
-            .ok()
-            .flatten()
-            {
-                Some(v) => {
-                    let banned = val_bool(&v, &["banned", "isBanned", "banFlag"])
-                        .or_else(|| v.as_bool())
-                        .unwrap_or(false);
-                    let msg = val_str(&v, &["msg", "message", "reason"]);
-                    (banned, msg)
-                }
-                None => (false, None),
+        let (is_banned, banned_message) = match ban_res.ok().flatten() {
+            Some(v) => {
+                let banned = val_bool(&v, &["banned", "isBanned", "banFlag"])
+                    .or_else(|| v.as_bool())
+                    .unwrap_or(false);
+                let msg = val_str(&v, &["msg", "message", "reason"]);
+                (banned, msg)
             }
-        } else {
-            (false, None)
+            None => (false, None),
         };
 
-        let my_answer = post_main_opt::<Value>(
-            self.client,
-            "/api/office/everydayOneQuestion/myAnswer",
-            &json!({ "questionId": json_id_value(question_id) }),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| {
+        let my_answer = my_res.ok().flatten().and_then(|v| {
             let item = v
                 .get("records")
                 .and_then(Value::as_array)
@@ -1795,27 +2174,22 @@ impl<'a> CoursesApi<'a> {
             parse_daily_question_peer_answer(item, true)
         });
 
-        let other_answers = post_main_opt::<Value>(
-            self.client,
-            "/api/office/everydayOneQuestion/otherAnswer",
-            &json!({ "questionId": json_id_value(question_id) }),
-        )
-        .await
-        .ok()
-        .flatten()
-        .map(|v| {
-            let arr = v
-                .get("records")
-                .and_then(Value::as_array)
-                .or_else(|| v.get("list").and_then(Value::as_array))
-                .or_else(|| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            arr.iter()
-                .filter_map(|x| parse_daily_question_peer_answer(x, false))
-                .collect()
-        })
-        .unwrap_or_default();
+        let other_answers = other_res
+            .ok()
+            .flatten()
+            .map(|v| {
+                let arr = v
+                    .get("records")
+                    .and_then(Value::as_array)
+                    .or_else(|| v.get("list").and_then(Value::as_array))
+                    .or_else(|| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                arr.iter()
+                    .filter_map(|x| parse_daily_question_peer_answer(x, false))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         Ok(DailyQuestionDetail {
             question,

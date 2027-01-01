@@ -1,8 +1,8 @@
-//! Shared pure-Rust DTOs for the Zhuma multi-platform client.
+//! Shared pure-Rust DTOs for the Zhuma / QingMei multi-platform client.
 //!
 //! This crate intentionally contains **zero** native-only dependencies so it
-//! compiles cleanly for `x86_64-pc-windows-msvc`, `aarch64-linux-android`, and
-//! `wasm32-unknown-unknown` (Leptos CSR frontend + Tauri v2 IPC boundary).
+//! compiles cleanly for Windows, Android (`aarch64-linux-android`), macOS/Linux,
+//! and `wasm32-unknown-unknown` (Flutter FFI, Tauri v2 / Leptos UI, and CLI).
 
 pub mod common;
 pub mod course;

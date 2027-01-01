@@ -836,9 +836,19 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
     wares[0].file_url = format!("{base_url}/mock/ware-1.pdf");
     let db = QingMeiDatabase::open_in_memory().unwrap();
     let cache_dir = std::env::temp_dir().join(format!("qingmei_ware_test_{}", uuid::Uuid::new_v4()));
-    let cached_ware = client
+    // Default strict policy rejects loopback HTTP URLs (SSRF / plaintext downgrade protection).
+    assert!(client
         .courses()
         .cache_ware_pdf(&db, &cache_dir, &wares[0])
+        .await
+        .is_err());
+    let local_policy = qingmei_core::api::courses::WareDownloadPolicy {
+        allow_loopback_http: true,
+        ..Default::default()
+    };
+    let cached_ware = client
+        .courses()
+        .cache_ware_pdf_with_policy(&db, &cache_dir, &wares[0], &local_policy)
         .await
         .unwrap();
     let local_pdf = PathBuf::from(cached_ware.local_cached_path.as_ref().unwrap());
@@ -3527,7 +3537,7 @@ async fn module5_suji_practice_system_and_course_daily_question() {
         "/api/office/question/list/questionType" => ok_json(json!([
             { "id": "301", "catalogId": "3000", "name": "法考速记", "subStatus": true }
         ])),
-        "/api/question/list/selectCatalogByParentIdUserV2"
+        "/api/office/question/list/selectCatalogByParentIdUserV2"
         | "/api/office/question/list/selectCatalogByParentIdV2" => {
             if req.body.contains("3000") {
                 ok_json(json!([

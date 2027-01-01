@@ -18,7 +18,7 @@ use crate::api::{
     val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
-use crate::error::QingMeiResult;
+use crate::error::{QingMeiError, QingMeiResult};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -430,13 +430,12 @@ impl<'a> QuestionBankApi<'a> {
             }
         }
 
-        // Sort years descending (newest first).
-        let mut groups: Vec<PastExamYearGroup> = grouped
+        // BTreeMap keys are ascending; `.rev()` already yields years descending (newest first).
+        let groups: Vec<PastExamYearGroup> = grouped
             .into_iter()
             .rev()
             .map(|(year, papers)| PastExamYearGroup { year, papers })
             .collect();
-        groups.sort_by(|a, b| b.year.cmp(&a.year));
         Ok(groups)
     }
 
@@ -1000,6 +999,21 @@ impl<'a> QuestionBankApi<'a> {
         );
 
         let user_raw = user_res?.unwrap_or(Value::Null);
+        if let Err(QingMeiError::SessionExpired(msg)) = answer_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = dwm_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = ranking_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = top3_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = tabs_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
         let answer_raw = answer_res.ok().flatten().unwrap_or(Value::Null);
         let dwm_raw = dwm_res.ok().flatten().unwrap_or(Value::Null);
         let ranking_raw = ranking_res.ok().flatten().unwrap_or(Value::Null);

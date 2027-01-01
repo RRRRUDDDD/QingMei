@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -47,6 +48,8 @@ impl QingMeiDatabase {
             }
         }
         let conn = Connection::open(path_ref)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;")?;
         run_migrations(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -57,6 +60,8 @@ impl QingMeiDatabase {
     /// Opens an ephemeral in-memory SQLite database (useful for unit tests).
     pub fn open_in_memory() -> QingMeiResult<Self> {
         let conn = Connection::open_in_memory()?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;")?;
         run_migrations(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -194,13 +199,30 @@ impl QingMeiDatabase {
         self.get_cached_entity(NS_QUESTION, question_id)
     }
 
-    /// Caches an exercise paper and indexes each of its questions for offline lookup.
+    /// Caches an exercise paper and indexes each of its questions atomically in a single transaction.
     pub fn cache_paper(&self, paper: &ExercisePaper) -> QingMeiResult<()> {
-        self.put_cached_entity(NS_PAPER, &paper.paper_id, paper)?;
+        let paper_payload = serde_json::to_string(paper)?;
+        let mut question_payloads: Vec<(&str, String)> =
+            Vec::with_capacity(paper.questions.len());
         for q in &paper.questions {
-            self.cache_question(q)?;
+            question_payloads.push((q.id.as_str(), serde_json::to_string(q)?));
         }
-        Ok(())
+        let now = Utc::now().timestamp_millis();
+
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO cached_entities (namespace, entity_key, json_payload, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                stmt.execute(params![NS_PAPER, paper.paper_id, paper_payload, now])?;
+                for (qid, payload) in &question_payloads {
+                    stmt.execute(params![NS_QUESTION, qid, payload, now])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Retrieves a cached exercise paper.
@@ -255,12 +277,13 @@ impl QingMeiDatabase {
                     r#"
                     SELECT id, law_id, law_title, chapter_title, article_no, title, content, content_html, sort_order
                     FROM statutes
-                    WHERE law_id = ?1 AND (chapter_title = ?2 OR chapter_title LIKE ?3)
+                    WHERE law_id = ?1 AND (chapter_title = ?2 OR chapter_title LIKE ?3 ESCAPE '\')
                     ORDER BY sort_order ASC, id ASC
                     LIMIT ?4 OFFSET ?5
                     "#,
                 )?;
-                let like = format!("%{ch}%");
+                let escaped_ch = escape_like_pattern(ch);
+                let like = format!("%{escaped_ch}%");
                 let rows = stmt.query_map(params![law_id, ch, like, limit, offset], |row| {
                     Ok(LawArticle {
                         id: row.get(0)?,
@@ -472,7 +495,21 @@ impl QingMeiDatabase {
     }
 
     /// Replaces the local statute catalog and rebuilds the CJK-friendly SQLite FTS5 index atomically.
+    ///
+    /// Deduplicates articles by `id` (last entry wins) before insertion so `statutes_fts`
+    /// never accumulates duplicate rows for the same `article_id`.
     pub fn replace_statutes(&self, version: &str, articles: &[LawArticle]) -> QingMeiResult<usize> {
+        let mut last_index_by_id = std::collections::HashMap::<&str, usize>::with_capacity(articles.len());
+        for (idx, art) in articles.iter().enumerate() {
+            last_index_by_id.insert(art.id.as_str(), idx);
+        }
+        let deduped: Vec<&LawArticle> = articles
+            .iter()
+            .enumerate()
+            .filter(|(idx, art)| last_index_by_id.get(art.id.as_str()) == Some(idx))
+            .map(|(_, art)| art)
+            .collect();
+
         let now = Utc::now().timestamp_millis().to_string();
         self.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
@@ -495,7 +532,7 @@ impl QingMeiDatabase {
                     "#,
                 )?;
 
-                for art in articles {
+                for art in &deduped {
                     insert_statute.execute(params![
                         art.id,
                         art.law_id,
@@ -536,7 +573,7 @@ impl QingMeiDatabase {
                 params![now],
             )?;
             tx.commit()?;
-            Ok(articles.len())
+            Ok(deduped.len())
         })
     }
 
@@ -779,6 +816,17 @@ impl QingMeiDatabase {
         })
     }
 
+    /// Resets any stale `'syncing'` offline drafts back to `'pending'` (crash / future-cancellation recovery).
+    pub fn reset_stale_syncing_drafts(&self) -> QingMeiResult<usize> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE offline_answer_drafts SET sync_state = 'pending' WHERE sync_state = 'syncing'",
+                [],
+            )?;
+            Ok(changed)
+        })
+    }
+
     /// Marks all drafts belonging to a paper as `Synced` (used after an immediate final submit succeeds).
     pub fn mark_paper_drafts_synced(&self, paper_id: &str) -> QingMeiResult<()> {
         self.with_conn(|conn| {
@@ -849,8 +897,16 @@ impl QingMeiDatabase {
         let db_size_bytes = self
             .db_path
             .as_deref()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len())
+            .map(|p| {
+                let main = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                let wal = std::fs::metadata(format!("{p}-wal"))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let shm = std::fs::metadata(format!("{p}-shm"))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                main.saturating_add(wal).saturating_add(shm)
+            })
             .unwrap_or(0);
 
         self.with_conn(|conn| {
@@ -981,9 +1037,29 @@ fn build_fts_match_expression(terms: &[String]) -> Option<String> {
     }
 }
 
+fn escape_like_pattern(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn contains_ci(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
+    }
+    if haystack.is_ascii() && needle.is_ascii() {
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()));
     }
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }
@@ -1011,29 +1087,27 @@ fn build_highlighted_snippet(content: &str, terms: &[String]) -> String {
         return String::new();
     }
 
-    let lower_content = content.to_lowercase();
-    let mut first_byte_match: Option<usize> = None;
-    for term in terms {
-        let lower_term = term.to_lowercase();
-        if let Some(pos) = lower_content.find(&lower_term) {
-            first_byte_match = Some(match first_byte_match {
-                Some(prev) => prev.min(pos),
-                None => pos,
-            });
+    let lower_chars: Vec<char> = chars.iter().flat_map(|c| c.to_lowercase()).collect();
+    let mut first_char_match: Option<usize> = None;
+    if lower_chars.len() == chars.len() {
+        for term in terms {
+            let needle: Vec<char> = term.chars().flat_map(|c| c.to_lowercase()).collect();
+            if needle.is_empty() || needle.len() > lower_chars.len() {
+                continue;
+            }
+            if let Some(pos) = lower_chars
+                .windows(needle.len())
+                .position(|w| w == needle.as_slice())
+            {
+                first_char_match = Some(match first_char_match {
+                    Some(prev) => prev.min(pos),
+                    None => pos,
+                });
+            }
         }
     }
 
-    let match_char_idx = first_byte_match
-        .map(|byte_idx| {
-            let safe_idx = byte_idx.min(content.len());
-            // Find the nearest valid UTF-8 boundary if lowercasing shifted bytes
-            let mut b = safe_idx;
-            while b > 0 && !content.is_char_boundary(b) {
-                b -= 1;
-            }
-            content[..b].chars().count()
-        })
-        .unwrap_or(0);
+    let match_char_idx = first_char_match.unwrap_or(0);
 
     let start = match_char_idx.saturating_sub(40);
     let end = (start + WINDOW_CHARS).min(chars.len());

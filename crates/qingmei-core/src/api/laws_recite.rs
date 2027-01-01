@@ -11,7 +11,7 @@ use qingmei_shared::{
 use crate::api::question_bank::QuestionBankApi;
 use crate::api::{
     current_business_type, current_user_id, is_authenticated, json_id_value, post_main_opt,
-    post_main_unit, val_bool, val_f32, val_str, val_u64,
+    post_main_unit, run_bounded, val_bool, val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
 use crate::error::{QingMeiError, QingMeiResult};
@@ -103,21 +103,26 @@ impl<'a> LawsReciteApi<'a> {
                 .filter(|p| !p.is_empty() && *p != "0")
                 .unwrap_or(node_id)
                 .to_owned();
+            let base_sort = chapter
+                .position
+                .saturating_mul(10_000)
+                .saturating_add(sort_counter);
             let chapter_articles = split_chapter_into_articles(
                 &chapter.id,
                 &resolved_law_id,
                 law_title,
                 &chapter.title,
                 &chapter.content,
-                chapter.position * 1000 + sort_counter,
+                base_sort,
             );
-            sort_counter += chapter_articles.len() as i32;
+            sort_counter = sort_counter.saturating_add(chapter_articles.len() as i32);
             articles.extend(chapter_articles);
         }
         Ok(articles)
     }
 
-    /// Fetches the electronic statutes catalog tree (`laws/listV2`) and full articles (`laws/infoV2`).
+    /// Fetches the electronic statutes catalog tree (`laws/listV2`) and full articles (`laws/infoV2`)
+    /// using bounded concurrency (up to 6 parallel law downloads) while preserving deterministic order.
     pub async fn fetch_laws_bundle(&self) -> QingMeiResult<(Vec<LawTreeNode>, Vec<LawArticle>)> {
         let raw_tree: Vec<RawLawTreeNode> = self.client.get_cdn("/api/laws/listV2", &[]).await?;
         let tree: Vec<LawTreeNode> = raw_tree
@@ -129,10 +134,17 @@ impl<'a> LawsReciteApi<'a> {
         let mut targets: Vec<(String, bool, String)> = Vec::new();
         collect_law_fetch_targets(&raw_tree, false, &mut targets);
 
+        let futs: Vec<_> = targets
+            .into_iter()
+            .map(|(node_id, is_leaf, law_title)| async move {
+                self.fetch_law_detail(&node_id, is_leaf, &law_title).await
+            })
+            .collect();
+        let batches = run_bounded(futs, 6).await;
+
         let mut all_articles = Vec::new();
-        for (node_id, is_leaf, law_title) in targets {
-            let arts = self.fetch_law_detail(&node_id, is_leaf, &law_title).await?;
-            all_articles.extend(arts);
+        for batch in batches {
+            all_articles.extend(batch?);
         }
 
         Ok((tree, all_articles))
@@ -140,39 +152,36 @@ impl<'a> LawsReciteApi<'a> {
 
     /// Fetches 985 recite card grasp statistics (`selectIndexGraspStatistics` + `emphasisGraspStatistics`).
     pub async fn recite_stats(&self) -> QingMeiResult<ReciteGraspStats> {
-        let active_biz = current_business_type(self.client);
-        let stats_biz = if active_biz == BusinessType::Fashuo {
-            BusinessType::Fashuo
-        } else {
-            BusinessType::Fashuo
-        };
-        let main_raw: Value = post_main_opt(
-            self.client,
-            "/api/student/grasp/selectIndexGraspStatistics",
-            &json!({ "businessTypeId": stats_biz.id() }),
-        )
-        .await?
-        .unwrap_or(Value::Null);
+        let stats_biz = BusinessType::Fashuo;
+        let main_body = json!({ "businessTypeId": stats_biz.id() });
+        let emphasis_body = json!({ "businessTypeId": stats_biz.id(), "kindId": 4 });
+        let (main_res, emphasis_res, week_res) = tokio::join!(
+            post_main_opt::<Value>(
+                self.client,
+                "/api/student/grasp/selectIndexGraspStatistics",
+                &main_body,
+            ),
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/student/grasp/emphasisGraspStatistics",
+                &emphasis_body,
+            ),
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/student/grasp/weekGraspStatistics",
+                &main_body,
+            ),
+        );
 
-        let emphasis_raw = post_main_opt::<Value>(
-            self.client,
-            "/api/office/student/grasp/emphasisGraspStatistics",
-            &json!({ "businessTypeId": stats_biz.id(), "kindId": 4 }),
-        )
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
-
-        let week_raw = post_main_opt::<Value>(
-            self.client,
-            "/api/office/student/grasp/weekGraspStatistics",
-            &json!({ "businessTypeId": stats_biz.id() }),
-        )
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
+        let main_raw = main_res?.unwrap_or(Value::Null);
+        if let Err(QingMeiError::SessionExpired(msg)) = emphasis_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        if let Err(QingMeiError::SessionExpired(msg)) = week_res {
+            return Err(QingMeiError::SessionExpired(msg));
+        }
+        let emphasis_raw = emphasis_res.ok().flatten().unwrap_or(Value::Null);
+        let week_raw = week_res.ok().flatten().unwrap_or(Value::Null);
 
         let week_trend: Vec<u32> = week_raw
             .as_array()
@@ -240,7 +249,7 @@ impl<'a> LawsReciteApi<'a> {
         } else {
             3
         };
-        let raw: Vec<Value> = self
+        let raw: Vec<Value> = match self
             .client
             .get_main(
                 "/api/p3/question/list/questionTypeV2",
@@ -251,11 +260,15 @@ impl<'a> LawsReciteApi<'a> {
                 ],
             )
             .await
-            .unwrap_or_default();
+        {
+            Ok(v) => v,
+            Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
+            Err(_) => Vec::new(),
+        };
 
         // If Fakao has no kindId=3 entries or Fashuo fallback is needed, try Fashuo kindId=4.
         let (effective_biz, effective_kind, roots) = if raw.is_empty() && kind_id == 3 {
-            let fallback: Vec<Value> = self
+            let fallback: Vec<Value> = match self
                 .client
                 .get_main(
                     "/api/p3/question/list/questionTypeV2",
@@ -266,7 +279,11 @@ impl<'a> LawsReciteApi<'a> {
                     ],
                 )
                 .await
-                .unwrap_or_default();
+            {
+                Ok(v) => v,
+                Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
+                Err(_) => Vec::new(),
+            };
             (BusinessType::Fashuo, 4, fallback)
         } else {
             (business_type, kind_id, raw)
@@ -334,6 +351,7 @@ impl<'a> LawsReciteApi<'a> {
             match self.load_fashuo_recite_cards(requested_id).await {
                 Ok(cards) if !cards.is_empty() => return Ok(cards),
                 Ok(_) => {}
+                Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
                 Err(QingMeiError::Api { message, .. })
                     if message.contains("目录树不存在") || message.contains("暂无") => {}
                 Err(err) => {
@@ -547,22 +565,26 @@ impl<'a> LawsReciteApi<'a> {
                 "businessTypeId": BusinessType::Fakao.id(),
                 "kindId": 3,
             });
-            if let Ok(raw) = self
+            match self
                 .client
                 .post_main::<Value>("/api/question/bank/shorthandQuestionList", &body)
                 .await
             {
-                let mut batch = parse_recite_cards_response(
-                    &raw,
-                    &cat_id,
-                    &subject_name,
-                    BusinessType::Fakao,
-                );
-                let base_idx = all_cards.len() as u32;
-                for (i, c) in batch.iter_mut().enumerate() {
-                    c.order_index = base_idx + (i as u32) + 1;
+                Ok(raw) => {
+                    let mut batch = parse_recite_cards_response(
+                        &raw,
+                        &cat_id,
+                        &subject_name,
+                        BusinessType::Fakao,
+                    );
+                    let base_idx = all_cards.len() as u32;
+                    for (i, c) in batch.iter_mut().enumerate() {
+                        c.order_index = base_idx + (i as u32) + 1;
+                    }
+                    all_cards.extend(batch);
                 }
-                all_cards.extend(batch);
+                Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
+                Err(_) => {}
             }
         }
         Ok(all_cards)
@@ -935,7 +957,7 @@ impl<'a> LawsReciteApi<'a> {
             "catalogId": json_id_value(&req.catalog_id),
             "kindId": 3,
         });
-        if let Some(ref qt) = req.question_type_id.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(qt) = req.question_type_id.as_deref().filter(|s| !s.is_empty()) {
             stats_body["questionTypeId"] = json_id_value(qt);
         }
 

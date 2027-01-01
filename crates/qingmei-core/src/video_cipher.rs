@@ -5,6 +5,8 @@
 //! returned by `getLessonsInfoV3` / `getSubLessonsInfoV2` so they can be passed unmodified to
 //! the official Tencent Cloud TCPlayer SDK (`v_cube.license`). No DRM bypass is performed.
 
+use std::sync::OnceLock;
+
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde::Deserialize;
@@ -119,8 +121,8 @@ impl RsaPublicKey {
                 )));
             }
             let m = mod_pow(&c, &self.exponent, &self.modulus);
-            let m_bytes = m.to_be_bytes();
-            let unpadded = unpad_pkcs1_v15_type1(&m_bytes).map_err(|reason| {
+            let m_bytes = m.to_be_bytes_padded(self.block_size);
+            let unpadded = unpad_pkcs1_v15_type1(&m_bytes, self.block_size).map_err(|reason| {
                 QingMeiError::Sign(format!("video cipher block {block_idx} {reason}"))
             })?;
             output.extend_from_slice(unpadded);
@@ -131,10 +133,20 @@ impl RsaPublicKey {
     }
 }
 
+/// Returns the cached parsed built-in Zhuma RSA-2048 public key.
+fn official_public_key() -> QingMeiResult<&'static RsaPublicKey> {
+    static KEY: OnceLock<Result<RsaPublicKey, String>> = OnceLock::new();
+    match KEY.get_or_init(|| {
+        RsaPublicKey::from_spki_pem(QINGMEI_VIDEO_PUBLIC_KEY_PEM).map_err(|e| e.to_string())
+    }) {
+        Ok(key) => Ok(key),
+        Err(msg) => Err(QingMeiError::Sign(msg.clone())),
+    }
+}
+
 /// Unpacks a Zhuma `vidCipher` / `vsCipher` / `pgCipher` Base64 string using the official public key.
 pub fn unpack_cipher(b64_cipher: &str) -> QingMeiResult<String> {
-    let key = RsaPublicKey::from_spki_pem(QINGMEI_VIDEO_PUBLIC_KEY_PEM)?;
-    key.unpack_cipher(b64_cipher)
+    official_public_key()?.unpack_cipher(b64_cipher)
 }
 
 /// Unpacks a Base64 cipher string using a custom SPKI PEM public key.
@@ -168,8 +180,8 @@ pub fn unpack_psign(pg_cipher: &str) -> QingMeiResult<(Option<String>, Option<St
 /// Unpacks `vidCipher` -> `videoId`, `vsCipher` -> `videoSign`, `pgCipher` -> `psign`,
 /// and recursively unpacks `nextNode.vidCipher`.
 pub fn unpack_lesson_value(raw: &mut Value) -> QingMeiResult<()> {
-    let key = RsaPublicKey::from_spki_pem(QINGMEI_VIDEO_PUBLIC_KEY_PEM)?;
-    unpack_lesson_value_with_key(raw, &key)
+    let key = official_public_key()?;
+    unpack_lesson_value_with_key(raw, key)
 }
 
 /// Same as [`unpack_lesson_value`] with a caller-provided [`RsaPublicKey`].
@@ -219,22 +231,22 @@ pub fn unpack_lesson_value_with_key(raw: &mut Value, key: &RsaPublicKey) -> Qing
     Ok(())
 }
 
-fn unpad_pkcs1_v15_type1(bytes: &[u8]) -> Result<&[u8], &'static str> {
-    let slice = match bytes.first() {
-        Some(0x00) => &bytes[1..],
-        _ => bytes,
-    };
-    if slice.first() != Some(&0x01) {
-        return Err("missing PKCS#1 v1.5 Type 1 header byte (0x01)");
+fn unpad_pkcs1_v15_type1(bytes: &[u8], expected_block_size: usize) -> Result<&[u8], &'static str> {
+    if bytes.len() != expected_block_size || expected_block_size < 11 {
+        return Err("invalid PKCS#1 v1.5 Type 1 block length");
     }
-    let mut i = 1;
-    while i < slice.len() && slice[i] == 0xff {
+    if bytes[0] != 0x00 || bytes[1] != 0x01 {
+        return Err("missing PKCS#1 v1.5 Type 1 header bytes (0x00 0x01)");
+    }
+    let mut i = 2;
+    while i < bytes.len() && bytes[i] == 0xff {
         i += 1;
     }
-    if i == 1 || i >= slice.len() || slice[i] != 0x00 {
-        return Err("invalid PKCS#1 v1.5 Type 1 0xFF/0x00 padding separator");
+    let ps_len = i - 2;
+    if ps_len < 8 || i >= bytes.len() || bytes[i] != 0x00 {
+        return Err("invalid PKCS#1 v1.5 Type 1 0xFF (>=8)/0x00 padding separator");
     }
-    Ok(&slice[i + 1..])
+    Ok(&bytes[i + 1..])
 }
 
 fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
@@ -265,10 +277,13 @@ fn read_der_tlv(input: &[u8], expected_tag: u8) -> QingMeiResult<(&[u8], &[u8])>
         }
         (len, 2 + count)
     };
-    if input.len() < hdr_len + len {
+    let end = hdr_len
+        .checked_add(len)
+        .ok_or_else(|| QingMeiError::Sign("ASN.1 DER length overflow".into()))?;
+    if input.len() < end {
         return Err(QingMeiError::Sign("ASN.1 DER value exceeds buffer".into()));
     }
-    Ok((&input[hdr_len..hdr_len + len], &input[hdr_len + len..]))
+    Ok((&input[hdr_len..end], &input[end..]))
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +443,9 @@ impl BigUint {
     }
 
     fn rem(&self, modulus: &Self) -> Self {
-        assert!(!modulus.is_zero(), "division by zero");
+        if modulus.is_zero() {
+            return Self::zero();
+        }
         if self < modulus {
             return self.clone();
         }
@@ -471,7 +488,9 @@ pub fn mod_pow(base: &BigUint, exp: &BigUint, modulus: &BigUint) -> BigUint {
         if exp.bit(i) {
             result = result.mul(&b).rem(modulus);
         }
-        b = b.mul(&b).rem(modulus);
+        if i + 1 < bits {
+            b = b.mul(&b).rem(modulus);
+        }
     }
     result
 }
@@ -691,5 +710,38 @@ mod tests {
         assert!(key
             .unpack_cipher(&BASE64_STANDARD.encode([0u8; 256]))
             .is_err());
+    }
+
+    #[test]
+    fn enforces_strict_pkcs1_padding_and_checked_der_length() {
+        // DER TLV with max 4-byte length must error cleanly, never panic/wrap.
+        let bad_der = [0x30u8, 0x84, 0xff, 0xff, 0xff, 0xff, 0x00];
+        assert!(read_der_tlv(&bad_der, 0x30).is_err());
+
+        // Block with only 7 0xFF padding bytes (RFC 8017 requires >= 8) must be rejected.
+        let mut short_ps = vec![0x00u8, 0x01];
+        short_ps.extend(std::iter::repeat_n(0xffu8, 7));
+        short_ps.push(0x00);
+        short_ps.extend_from_slice(b"abc");
+        assert!(unpad_pkcs1_v15_type1(&short_ps, short_ps.len()).is_err());
+
+        // Missing leading 0x00 (nonzero first byte) must be rejected.
+        let mut bad_hdr = vec![0x01u8];
+        bad_hdr.extend(std::iter::repeat_n(0xffu8, 10));
+        bad_hdr.push(0x00);
+        bad_hdr.extend_from_slice(b"abc");
+        assert!(unpad_pkcs1_v15_type1(&bad_hdr, bad_hdr.len()).is_err());
+
+        // Valid block with 8 0xFF bytes succeeds.
+        let mut valid = vec![0x00u8, 0x01];
+        valid.extend(std::iter::repeat_n(0xffu8, 8));
+        valid.push(0x00);
+        valid.extend_from_slice(b"ok");
+        assert_eq!(unpad_pkcs1_v15_type1(&valid, valid.len()).unwrap(), b"ok");
+
+        // Cached official key returns identical pointer across calls.
+        let k1 = official_public_key().unwrap() as *const RsaPublicKey;
+        let k2 = official_public_key().unwrap() as *const RsaPublicKey;
+        assert_eq!(k1, k2);
     }
 }

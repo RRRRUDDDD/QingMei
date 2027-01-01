@@ -13,6 +13,9 @@ use crate::storage::repository::QingMeiDatabase;
 
 const PAPER_SUBMIT_SENTINEL: &str = "__PAPER_SUBMIT__";
 const MAX_BACKOFF_MS: i64 = 60_000;
+/// Far-future backoff (1 year) for permanently malformed/dead-letter JSON drafts
+/// so automatic flush loops do not spin on unparseable rows while keeping them inspectable.
+const DEAD_LETTER_BACKOFF_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 
 /// Computes exponential retry backoff in milliseconds: `min(1000 * 2^retry_count, 60_000)`.
 pub fn compute_backoff_ms(retry_count: u32) -> i64 {
@@ -41,6 +44,8 @@ pub struct SyncEngine {
 
 impl SyncEngine {
     pub fn new(db: QingMeiDatabase, client: Arc<QingMeiClient>) -> Self {
+        // Recover any drafts left stuck in `'syncing'` from a prior crash or cancelled future.
+        let _ = db.reset_stale_syncing_drafts();
         Self {
             db,
             client,
@@ -215,6 +220,9 @@ impl SyncEngine {
             flag: self.is_syncing.clone(),
         };
 
+        // Reset any stale `'syncing'` drafts left behind by a cancelled future or crash before replaying.
+        self.db.reset_stale_syncing_drafts()?;
+
         let now = Utc::now().timestamp_millis();
         let drafts = if ignore_backoff {
             self.db.list_pending_drafts()?
@@ -227,22 +235,54 @@ impl SyncEngine {
                 .mark_draft_state(draft.id, SyncState::Syncing, draft.last_error.as_deref())?;
 
             let replay_res: QingMeiResult<()> = if draft.is_final_submit {
-                let req: SubmitPracticeRequest = serde_json::from_str(&draft.answer_payload)?;
-                self.client
-                    .exercise()
-                    .submit_practice(&req)
-                    .await
-                    .map(|_| ())
+                match serde_json::from_str::<SubmitPracticeRequest>(&draft.answer_payload) {
+                    Ok(req) => self
+                        .client
+                        .exercise()
+                        .submit_practice(&req)
+                        .await
+                        .map(|_| ()),
+                    Err(parse_err) => {
+                        let msg = format!("离线交卷草稿数据损坏，无法解析: {parse_err}");
+                        let dead_letter_at =
+                            Utc::now().timestamp_millis().saturating_add(DEAD_LETTER_BACKOFF_MS);
+                        self.db.mark_draft_state_with_backoff(
+                            draft.id,
+                            SyncState::Failed,
+                            Some(&msg),
+                            dead_letter_at,
+                        )?;
+                        continue;
+                    }
+                }
             } else {
-                let req: SaveAnswerRequest = serde_json::from_str(&draft.answer_payload)?;
-                self.client.exercise().save_answer(&req).await
+                match serde_json::from_str::<SaveAnswerRequest>(&draft.answer_payload) {
+                    Ok(req) => self.client.exercise().save_answer(&req).await,
+                    Err(parse_err) => {
+                        let msg = format!("离线答题草稿数据损坏，无法解析: {parse_err}");
+                        let dead_letter_at =
+                            Utc::now().timestamp_millis().saturating_add(DEAD_LETTER_BACKOFF_MS);
+                        self.db.mark_draft_state_with_backoff(
+                            draft.id,
+                            SyncState::Failed,
+                            Some(&msg),
+                            dead_letter_at,
+                        )?;
+                        continue;
+                    }
+                }
             };
 
             match replay_res {
                 Ok(()) => {
                     let synced_at = Utc::now().timestamp_millis();
-                    self.db
-                        .mark_draft_state(draft.id, SyncState::Synced, None)?;
+                    if draft.is_final_submit {
+                        // A successful final submission supersedes all earlier drafts for the same paper.
+                        self.db.mark_paper_drafts_synced(&draft.paper_id)?;
+                    } else {
+                        self.db
+                            .mark_draft_state(draft.id, SyncState::Synced, None)?;
+                    }
                     self.db.set_last_synced_at(synced_at)?;
                 }
                 Err(QingMeiError::SessionExpired(msg)) => {

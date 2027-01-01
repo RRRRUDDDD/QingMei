@@ -36,7 +36,7 @@ impl BusinessType {
     }
 }
 
-/// Generic paginated response shared between core, Tauri IPC, and Leptos UI.
+/// Generic paginated response shared across core, service, FFI, and UI clients.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PageResult<T> {
@@ -287,7 +287,7 @@ pub struct NavbarExpressInfo {
     pub shortcuts: Vec<NavbarShortcutItem>,
 }
 
-/// Structured error returned across the Tauri v2 IPC boundary (`Result<T, ApiErrorDto>`).
+/// Structured error returned across the service / FFI / IPC boundary (`Result<T, ApiErrorDto>`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ApiErrorDto {

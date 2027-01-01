@@ -537,6 +537,7 @@ pub struct ExperiencePostSummary {
     pub title: String,
     #[serde(alias = "articleContentNoHtml")]
     pub summary: Option<String>,
+    #[serde(default, deserialize_with = "crate::flex::de_flex_opt_string")]
     pub category_id: Option<String>,
     pub category_name: Option<String>,
     #[serde(alias = "categoryNameList")]
@@ -545,7 +546,9 @@ pub struct ExperiencePostSummary {
     pub author_name: Option<String>,
     #[serde(alias = "userAvatarUrl")]
     pub author_avatar: Option<String>,
+    #[serde(default, deserialize_with = "crate::flex::de_flex_opt_string")]
     pub objective_score: Option<String>,
+    #[serde(default, deserialize_with = "crate::flex::de_flex_opt_string")]
     pub subjective_score: Option<String>,
     pub score_badge: Option<String>,
     pub exam_year: Option<String>,
@@ -555,7 +558,11 @@ pub struct ExperiencePostSummary {
     pub like_count: u64,
     pub views_display: Option<String>,
     pub likes_display: Option<String>,
-    #[serde(alias = "clickLike")]
+    #[serde(
+        alias = "clickLike",
+        default,
+        deserialize_with = "crate::flex::de_flex_bool"
+    )]
     pub is_liked: bool,
     pub cover_url: Option<String>,
     #[serde(

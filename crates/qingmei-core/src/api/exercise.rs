@@ -10,11 +10,11 @@ use qingmei_shared::{
 
 use crate::api::question_bank::{parse_question_kind, QuestionBankApi};
 use crate::api::{
-    current_user_id, json_id_value, post_main_opt, post_main_unit, val_bool, val_f32, val_str,
-    val_u64,
+    current_user_id, json_id_value, post_main_opt, post_main_unit, run_bounded, val_bool, val_f32,
+    val_str, val_u64,
 };
 use crate::client::QingMeiClient;
-use crate::error::QingMeiResult;
+use crate::error::{QingMeiError, QingMeiResult};
 
 /// Objective & subjective CBT exercise paper loading, saving, submitting, and AI grading.
 pub struct ExerciseApi<'a> {
@@ -58,17 +58,22 @@ impl<'a> ExerciseApi<'a> {
                 None
             };
             let qb = QuestionBankApi::new(self.client);
-            let mut candidates = qb
-                .question_types(business_type, kind_id, lqt)
-                .await
-                .unwrap_or_default();
+            let mut candidates = match qb.question_types(business_type, kind_id, lqt).await {
+                Ok(list) => list,
+                Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
+                Err(_) => Vec::new(),
+            };
             if business_type == BusinessType::Fakao && kind_id == 1 {
-                if let Ok(subj_types) = qb.question_types(business_type, kind_id, Some(1)).await {
-                    for st in subj_types {
-                        if !candidates.iter().any(|c| c.id == st.id) {
-                            candidates.push(st);
+                match qb.question_types(business_type, kind_id, Some(1)).await {
+                    Ok(subj_types) => {
+                        for st in subj_types {
+                            if !candidates.iter().any(|c| c.id == st.id) {
+                                candidates.push(st);
+                            }
                         }
                     }
+                    Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
+                    Err(_) => {}
                 }
             }
             if !candidates.is_empty() {
@@ -122,8 +127,18 @@ impl<'a> ExerciseApi<'a> {
                 };
                 let needed = target_cap.saturating_sub(paper.questions.len());
                 let to_fetch: Vec<String> = missing_ids.drain(..needed.min(missing_ids.len())).collect();
-                for chunk in to_fetch.chunks(10) {
-                    match self.get_question_list(&answer_id, chunk).await {
+                let chunks: Vec<Vec<String>> = to_fetch.chunks(10).map(|c| c.to_vec()).collect();
+                let answer_id_ref = answer_id.as_str();
+                let batch_futs: Vec<_> = chunks
+                    .into_iter()
+                    .map(|chunk| async move {
+                        let res = self.get_question_list(answer_id_ref, &chunk).await;
+                        (chunk, res)
+                    })
+                    .collect();
+                let fetched_batches = run_bounded(batch_futs, 4).await;
+                for (chunk, res) in fetched_batches {
+                    match res {
                         Ok(mut batch) => {
                             for q in batch.drain(..) {
                                 if !paper.questions.iter().any(|existing| existing.id == q.id) {
@@ -131,6 +146,7 @@ impl<'a> ExerciseApi<'a> {
                                 }
                             }
                         }
+                        Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
                         Err(_) => {
                             // Keep un-fetched IDs in pending_question_ids for on-demand retry.
                             paper.pending_question_ids.extend(chunk.iter().cloned());
@@ -649,6 +665,9 @@ impl<'a> ExerciseApi<'a> {
             }
 
             let status_code = val_u64(&raw, &["status"]);
+            let poll_interval_ms = val_u64(&raw, &["pollInterval", "pollIntervalMs"])
+                .unwrap_or(1200)
+                .clamp(200, 10_000);
             last_status_raw = raw;
             final_status_code = status_code;
 
@@ -656,13 +675,17 @@ impl<'a> ExerciseApi<'a> {
                 Some(2) => break, // COMPLETED
                 Some(1) => {
                     if attempt < 9 {
-                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                        tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
                     }
                 }
                 Some(3) if !retried_once => {
                     retried_once = true;
-                    let _ = self.ai_score_retry(&answer_id).await;
-                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    if let Err(err @ QingMeiError::SessionExpired(_)) =
+                        self.ai_score_retry(&answer_id).await
+                    {
+                        return Err(err);
+                    }
+                    tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
                 }
                 _ => break,
             }
@@ -782,6 +805,9 @@ pub(crate) fn parse_exercise_paper(
                 .filter_map(|v| match v {
                     Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
                     Value::Number(n) => Some(n.to_string()),
+                    Value::Object(_) => val_str(v, &["id", "questionId"])
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
                     _ => None,
                 })
                 .collect()
@@ -1051,8 +1077,8 @@ fn is_pure_option_letters(answer: &str) -> bool {
             .all(|b| matches!(b.to_ascii_uppercase(), b'A'..=b'H'))
 }
 
-fn build_answer_v2_question_item(a: &qingmei_shared::AnswerItemPayload) -> Value {
-    let elapsed_secs = (a.elapsed_ms.max(0) + 999) / 1000;
+pub(crate) fn build_answer_v2_question_item(a: &qingmei_shared::AnswerItemPayload) -> Value {
+    let elapsed_secs = a.elapsed_ms.max(0).saturating_add(999) / 1000;
     if let Some(ref sub_id) = a.sub_question_id {
         json!({
             "id": a.question_id,
@@ -1111,9 +1137,9 @@ fn build_answer_v2_questions(answers: &[qingmei_shared::AnswerItemPayload]) -> V
         .into_iter()
         .filter_map(|qid| {
             let group = grouped.remove(&qid)?;
-            let first = *group.first()?;
+            let last = *group.last()?;
             if group.iter().any(|a| a.sub_question_id.is_some()) {
-                let elapsed_secs = (first.elapsed_ms.max(0) + 999) / 1000;
+                let elapsed_secs = last.elapsed_ms.max(0).saturating_add(999) / 1000;
                 let sub_list: Vec<Value> = group
                     .iter()
                     .map(|a| {
@@ -1122,7 +1148,7 @@ fn build_answer_v2_questions(answers: &[qingmei_shared::AnswerItemPayload]) -> V
                             "id": sid,
                             "subId": sid,
                             "userAnswer": a.answer,
-                            "elapsedTime": (a.elapsed_ms.max(0) + 999) / 1000,
+                            "elapsedTime": a.elapsed_ms.max(0).saturating_add(999) / 1000,
                         })
                     })
                     .collect();
@@ -1131,12 +1157,12 @@ fn build_answer_v2_questions(answers: &[qingmei_shared::AnswerItemPayload]) -> V
                     "questionId": qid,
                     "kind": "05",
                     "elapsedTime": elapsed_secs,
-                    "isMarked": first.is_marked,
-                    "tab": i32::from(first.is_marked),
+                    "isMarked": last.is_marked,
+                    "tab": i32::from(last.is_marked),
                     "subList": sub_list,
                 }))
             } else {
-                Some(build_answer_v2_question_item(first))
+                Some(build_answer_v2_question_item(last))
             }
         })
         .collect()

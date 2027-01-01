@@ -284,7 +284,7 @@ impl QingMeiClient {
             .collect();
         if code.len() < 4 || code.len() > 8 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err(QingMeiError::InvalidInput(
-                "请输入 4~6 位数字验证码".into(),
+                "请输入 4~8 位数字验证码".into(),
             ));
         }
 
@@ -357,6 +357,7 @@ impl QingMeiClient {
         creds.nickname = user.nickname.or(creds.nickname);
         creds.avatar_url = user.headimgurl.or(creds.avatar_url);
         creds.masked_phone = user.mobile.or(creds.masked_phone);
+        self.set_cached_business_type(creds.business_type);
         self.session_store().save(&creds)?;
         Ok(creds.to_public_info())
     }
@@ -374,6 +375,7 @@ impl QingMeiClient {
             .and_then(|item| BusinessType::from_id(item.business_type_id))
             .unwrap_or(BusinessType::Fakao);
 
+        self.set_cached_business_type(active);
         if let Some(mut creds) = self.session_store().load()? {
             creds.business_type = active;
             self.session_store().save(&creds)?;
@@ -395,6 +397,7 @@ impl QingMeiClient {
         )
         .await?;
 
+        self.set_cached_business_type(business_type);
         if let Some(mut creds) = self.session_store().load()? {
             creds.business_type = business_type;
             self.session_store().save(&creds)?;
@@ -403,10 +406,14 @@ impl QingMeiClient {
     }
 
     /// Revokes the signing session, calls server logout, and clears local session credentials.
+    ///
+    /// Tolerates corrupted local session files so users are never locked out of logging out.
     pub async fn logout(&self) -> QingMeiResult<()> {
         let user_id = self
             .session_store()
-            .load()?
+            .load()
+            .ok()
+            .flatten()
             .and_then(|c| c.user_id)
             .unwrap_or_default();
 
@@ -425,15 +432,18 @@ impl QingMeiClient {
             .await;
 
         self.session_store().clear()?;
+        self.set_cached_business_type(BusinessType::Fakao);
         Ok(())
     }
 
     async fn persist_token_and_hydrate(&self, token: String) -> QingMeiResult<AuthSessionInfo> {
         let prev_biz = self
             .session_store()
-            .load()?
+            .load()
+            .ok()
+            .flatten()
             .map(|c| c.business_type)
-            .unwrap_or(BusinessType::Fakao);
+            .unwrap_or_else(|| self.current_business_type());
 
         let initial = SessionCredentials {
             mtoken: token.clone(),
@@ -446,12 +456,15 @@ impl QingMeiClient {
             masked_phone: None,
         };
         self.session_store().save(&initial)?;
+        self.set_cached_business_type(prev_biz);
         self.clear_signing_session().await;
 
         match self.check_session().await {
             Ok(mut info) => {
-                if let Ok(biz) = self.fetch_business_type().await {
-                    info.business_type = biz;
+                match self.fetch_business_type().await {
+                    Ok(biz) => info.business_type = biz,
+                    Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
+                    Err(_) => {}
                 }
                 Ok(info)
             }

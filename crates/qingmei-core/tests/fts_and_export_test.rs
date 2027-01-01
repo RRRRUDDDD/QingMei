@@ -363,3 +363,109 @@ fn pure_rust_markdown_and_printable_html_exporter() {
     assert!(!minimal_res.content.contains("### 解析"));
     assert!(!minimal_res.content.contains("### 我的笔记"));
 }
+
+#[test]
+fn printable_html_export_sanitizes_xss_in_all_rich_text_fields() {
+    let malicious = vec![QuestionItem {
+        id: "xss-1".into(),
+        kind: QuestionKind::CaseAnalysis,
+        material_html: Some(
+            r#"<p>案情</p><script>alert('mat')</script><svg onload="alert(1)"><a href="javascript:alert(2)">x</a></svg>"#.into(),
+        ),
+        stem_html: r#"<p onclick="alert('stem')">题干<scr<script>ipt>alert(3)</script></p>"#.into(),
+        options: vec![QuestionOption {
+            key: "A".into(),
+            content_html: r#"<img src="data:text/html,<script>alert(4)</script>" onerror="alert(5)" /><span>安全选项</span>"#.into(),
+        }],
+        sub_questions: vec![SubQuestionItem {
+            id: "sub-1".into(),
+            index: 1,
+            prompt_html: r#"<iframe src="https://evil.test"></iframe><p>小问题干</p>"#.into(),
+            reference_answer_html: Some(r#"<form action="/x"><input /></form><strong>参考答案</strong>"#.into()),
+            analysis_html: Some(r#"<a href="vbscript:evil()">链接</a><em>解析</em>"#.into()),
+            ..SubQuestionItem::default()
+        }],
+        analysis_html: Some(r#"<style>body{display:none}</style><p>总解析</p>"#.into()),
+        ..QuestionItem::default()
+    }];
+
+    let req = ExportQuestionsRequest {
+        title: "XSS 防护导出".into(),
+        question_ids: vec!["xss-1".into()],
+        include_analysis: true,
+        include_notes: false,
+        format: ExportFormat::Html,
+    };
+    let out = render_questions_export(&req, &malicious).content;
+    let body = out.split("<body>").nth(1).unwrap_or(&out);
+    let lower = body.to_ascii_lowercase();
+
+    for forbidden in [
+        "<script",
+        "<iframe",
+        "<svg",
+        "<form",
+        "<input",
+        "<style",
+        "onclick=",
+        "onerror=",
+        "onload=",
+        "javascript:",
+        "vbscript:",
+        "data:text/html",
+    ] {
+        assert!(
+            !lower.contains(forbidden),
+            "HTML export body must not contain `{forbidden}`: {body}"
+        );
+    }
+    assert!(body.contains("案情"));
+    assert!(body.contains("题干"));
+    assert!(body.contains("安全选项"));
+    assert!(body.contains("小问题干"));
+    assert!(body.contains("<strong>参考答案</strong>"));
+    assert!(body.contains("<em>解析</em>"));
+    assert!(body.contains("总解析"));
+}
+
+#[test]
+fn replace_statutes_deduplicates_duplicate_article_ids_in_fts() {
+    let db = QingMeiDatabase::open_in_memory().unwrap();
+    let articles = vec![
+        LawArticle {
+            id: "dup-1".into(),
+            law_id: "100".into(),
+            law_title: "测试法".into(),
+            chapter_title: Some("第一章".into()),
+            article_no: "第一条".into(),
+            title: None,
+            content: "旧版本正当防卫内容".into(),
+            content_html: None,
+            sort_order: 1,
+        },
+        LawArticle {
+            id: "dup-1".into(),
+            law_id: "100".into(),
+            law_title: "测试法".into(),
+            chapter_title: Some("第一章".into()),
+            article_no: "第一条".into(),
+            title: None,
+            content: "新版本正当防卫内容".into(),
+            content_html: None,
+            sort_order: 1,
+        },
+    ];
+    let inserted = db.replace_statutes("v-dedup", &articles).unwrap();
+    assert_eq!(inserted, 1);
+
+    let hits = db
+        .search_statutes(&LawSearchQuery {
+            keywords: "正当防卫".into(),
+            law_id: None,
+            limit: 10,
+            offset: 0,
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].snippet_html.contains("新版本"));
+}
