@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -24,7 +25,7 @@ class PersonalBankPage extends ConsumerStatefulWidget {
 }
 
 class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
-  BusinessType? _loadedBiz;
+  final RequestGenerationGuard _requestGuard = RequestGenerationGuard();
   int _activeTab = 0; // 0: 错题本, 1: 收藏夹, 2: 题库笔记, 3: 做题历史
   bool _isSubjective = false;
   PersonalBankGroupMode _groupMode = PersonalBankGroupMode.byKnowledgePoint;
@@ -75,23 +76,27 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
   }
 
   Future<void> _loadInitial() async {
+    final token = _requestGuard.next();
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
     if (biz != BusinessType.fakao && _isSubjective) {
       _isSubjective = false;
     }
     await Future.wait([
-      _loadStats(biz),
-      if (_activeTab == 3) _loadHistory(biz) else _loadGroups(biz),
+      _loadStats(biz, token: token),
+      if (_activeTab == 3)
+        _loadHistory(biz, token: token)
+      else
+        _loadGroups(biz, token: token),
     ]);
   }
 
-  Future<void> _loadStats(BusinessType biz) async {
+  Future<void> _loadStats(BusinessType biz, {int? token}) async {
+    final gen = token ?? _requestGuard.current;
     try {
       final stats = await ref
           .read(qingMeiApiProvider)
           .pbStats(biz, isSubjective: _isSubjective);
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _stats = stats;
         _wrongRule = stats.wrongRemovalRule;
@@ -99,7 +104,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
     } catch (_) {}
   }
 
-  Future<void> _loadGroups(BusinessType biz) async {
+  Future<void> _loadGroups(BusinessType biz, {int? token}) async {
+    final gen = token ?? _requestGuard.next();
     if (mounted) {
       setState(() {
         _loadingGroups = true;
@@ -117,7 +123,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
             _groupMode,
             isSubjective: _isSubjective,
           );
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _groups = list;
         _loadingGroups = false;
@@ -224,7 +230,8 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
     }
   }
 
-  Future<void> _loadHistory(BusinessType biz) async {
+  Future<void> _loadHistory(BusinessType biz, {int? token}) async {
+    final gen = token ?? _requestGuard.next();
     if (mounted) {
       setState(() {
         _loadingHistory = true;
@@ -240,7 +247,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
             pageNum: 1,
             pageSize: 30,
           );
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _historyItems = page.records;
         _historyPage = 1;
@@ -248,7 +255,7 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
         _loadingHistory = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _historyError = e;
         _loadingHistory = false;
@@ -344,14 +351,15 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
 
   Future<void> _openTeacherVideoDialog(QuestionItem q) async {
     final videoId = q.videoId ?? q.id;
+    final videoSignFuture = ref.read(qingMeiApiProvider).pbTeacherVideoSign(
+          TeacherVideoSignRequest(questionId: q.id, videoId: videoId),
+        );
     await showAdaptiveDialogOrSheet<void>(
       context: context,
       title: '视频解析',
       builder: (ctx) {
         return FutureBuilder<TeacherVideoSignInfo>(
-          future: ref.read(qingMeiApiProvider).pbTeacherVideoSign(
-                TeacherVideoSignRequest(questionId: q.id, videoId: videoId),
-              ),
+          future: videoSignFuture,
           builder: (ctx, snap) {
             if (snap.connectionState == ConnectionState.waiting) {
               return const Padding(
@@ -486,115 +494,69 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
   }
 
   Future<void> _editNote(QuestionItem q) async {
-    final ctrl = TextEditingController(text: q.noteContent ?? '');
-    bool saving = false;
     await showAdaptiveDialogOrSheet<void>(
       context: context,
       title: '编辑笔记',
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: ctrl,
-                  minLines: 4,
-                  maxLines: 8,
-                  maxLength: 1000,
-                  decoration: const InputDecoration(
-                    hintText: '写下笔记...',
-                  ),
+      builder: (ctx) => _PbNoteEditorModalBody(
+        initialContent: q.noteContent ?? '',
+        onSave: (content) async {
+          final isUpdate =
+              q.noteContent != null && q.noteContent!.trim().isNotEmpty;
+          final saved = await ref.read(qingMeiApiProvider).pbSaveNote(
+                SaveQuestionNoteRequest(
+                  questionId: q.id,
+                  content: content,
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      onPressed: saving ? null : () => Navigator.of(ctx).pop(),
-                      child: const Text('取消'),
-                    ),
-                    const SizedBox(width: 10),
-                    FilledButton(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              setModalState(() => saving = true);
-                              try {
-                                final isUpdate = q.noteContent != null &&
-                                    q.noteContent!.trim().isNotEmpty;
-                                final saved = await ref
-                                    .read(qingMeiApiProvider)
-                                    .pbSaveNote(
-                                      SaveQuestionNoteRequest(
-                                        questionId: q.id,
-                                        content: ctrl.text.trim(),
-                                      ),
-                                      businessType:
-                                          ref.read(activeBusinessTypeProvider),
-                                      catalogId: _selectedGroup?.id,
-                                      isUpdate: isUpdate,
-                                    );
-                                if (mounted) {
-                                  setState(() {
-                                    _detailQuestions = [
-                                      for (final item in _detailQuestions)
-                                        if (item.id == q.id)
-                                          QuestionItem(
-                                            id: item.id,
-                                            questionNo: item.questionNo,
-                                            kind: item.kind,
-                                            stemHtml: item.stemHtml,
-                                            materialHtml: item.materialHtml,
-                                            options: item.options,
-                                            subQuestions: item.subQuestions,
-                                            correctAnswer: item.correctAnswer,
-                                            analysisHtml: item.analysisHtml,
-                                            knowledgePoints: item.knowledgePoints,
-                                            year: item.year,
-                                            sourceName: item.sourceName,
-                                            globalAccuracy: item.globalAccuracy,
-                                            mostWrongOption: item.mostWrongOption,
-                                            isFavorited: item.isFavorited,
-                                            noteContent: saved.content,
-                                            videoId: item.videoId,
-                                            hasVideoAnalysis: item.hasVideoAnalysis,
-                                            userAnswer: item.userAnswer,
-                                            isCorrect: item.isCorrect,
-                                            isMarked: item.isMarked,
-                                          )
-                                        else
-                                          item,
-                                    ];
-                                  });
-                                }
-                                if (ctx.mounted) Navigator.of(ctx).pop();
-                                if (mounted) {
-                                  showQingMeiSnackBar(context, '笔记已保存');
-                                }
-                              } catch (e) {
-                                setModalState(() => saving = false);
-                                if (mounted) {
-                                  showQingMeiSnackBar(
-                                    context,
-                                    e is ApiErrorDto ? e.message : '保存失败：$e',
-                                    isError: true,
-                                  );
-                                }
-                              }
-                            },
-                      child: const Text('保存'),
-                    ),
-                  ],
-                ),
-              ],
+                businessType: ref.read(activeBusinessTypeProvider),
+                catalogId: _selectedGroup?.id,
+                isUpdate: isUpdate,
+              );
+          if (mounted) {
+            setState(() {
+              _detailQuestions = [
+                for (final item in _detailQuestions)
+                  if (item.id == q.id)
+                    QuestionItem(
+                      id: item.id,
+                      questionNo: item.questionNo,
+                      kind: item.kind,
+                      stemHtml: item.stemHtml,
+                      materialHtml: item.materialHtml,
+                      options: item.options,
+                      subQuestions: item.subQuestions,
+                      correctAnswer: item.correctAnswer,
+                      analysisHtml: item.analysisHtml,
+                      knowledgePoints: item.knowledgePoints,
+                      year: item.year,
+                      sourceName: item.sourceName,
+                      globalAccuracy: item.globalAccuracy,
+                      mostWrongOption: item.mostWrongOption,
+                      isFavorited: item.isFavorited,
+                      noteContent: saved.content,
+                      videoId: item.videoId,
+                      hasVideoAnalysis: item.hasVideoAnalysis,
+                      userAnswer: item.userAnswer,
+                      isCorrect: item.isCorrect,
+                      isMarked: item.isMarked,
+                    )
+                  else
+                    item,
+              ];
+            });
+            showQingMeiSnackBar(context, '笔记已保存');
+          }
+        },
+        onError: (e) {
+          if (mounted) {
+            showQingMeiSnackBar(
+              context,
+              e is ApiErrorDto ? e.message : '保存失败：$e',
+              isError: true,
             );
-          },
-        );
-      },
+          }
+        },
+      ),
     );
-    ctrl.dispose();
   }
 
   Future<void> _exportCurrentGroup() async {
@@ -776,10 +738,12 @@ class _PersonalBankPageState extends ConsumerState<PersonalBankPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadInitial();
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz) {
-      Future.microtask(_loadInitial);
-    }
 
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
@@ -1566,6 +1530,93 @@ class _QuestionDetailCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+class _PbNoteEditorModalBody extends StatefulWidget {
+  const _PbNoteEditorModalBody({
+    required this.initialContent,
+    required this.onSave,
+    required this.onError,
+  });
+
+  final String initialContent;
+  final Future<void> Function(String content) onSave;
+  final void Function(Object error) onError;
+
+  @override
+  State<_PbNoteEditorModalBody> createState() => _PbNoteEditorModalBodyState();
+}
+
+class _PbNoteEditorModalBodyState extends State<_PbNoteEditorModalBody> {
+  late final TextEditingController _ctrl;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialContent);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() => _saving = true);
+    try {
+      await widget.onSave(_ctrl.text.trim());
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) setState(() => _saving = false);
+      widget.onError(e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextField(
+          controller: _ctrl,
+          minLines: 4,
+          maxLines: 8,
+          maxLength: 1000,
+          enabled: !_saving,
+          decoration: const InputDecoration(
+            hintText: '写下笔记...',
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: _saving ? null : () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: _saving ? null : _submit,
+              child: _saving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('保存'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -123,133 +123,30 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
   }
 
   Future<void> _openEditDialog(CourseNoteItem note) async {
-    final controller = TextEditingController(text: note.content);
-    bool saving = false;
-
     final updated = await showAdaptiveDialogOrSheet<CourseNoteItem>(
       context: context,
       title: '编辑笔记',
-      builder: (ctx) {
-        final cs = Theme.of(ctx).colorScheme;
-        final ext = ctx.qmColors;
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: ext.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: ext.borderSubtle),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (note.courseTitle != null &&
-                          note.courseTitle!.trim().isNotEmpty)
-                        Text(
-                          note.courseTitle!,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: cs.primary,
-                          ),
-                        ),
-                      const SizedBox(height: 2),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            note.lessonTitle?.trim().isNotEmpty == true
-                                ? note.lessonTitle!
-                                : '课时 ${note.lessonId}',
-                            style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                          if (note.videoPositionSecs != null)
-                            _TimestampPill(secs: note.videoPositionSecs!),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: controller,
-                  minLines: 5,
-                  maxLines: 10,
-                  autofocus: true,
-                  enabled: !saving,
-                  decoration: const InputDecoration(
-                    labelText: '笔记内容',
-                    hintText: '输入笔记内容',
-                    alignLabelWithHint: true,
-                  ),
-                ),
-              ],
-            );
-          },
-        );
-      },
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: saving ? null : () => Navigator.of(ctx).pop(),
-          child: const Text('取消'),
-        ),
-        StatefulBuilder(
-          builder: (ctx, setBtnState) => FilledButton.icon(
-            onPressed: saving
-                ? null
-                : () async {
-                    final text = controller.text.trim();
-                    if (text.isEmpty) {
-                      showQingMeiSnackBar(context, '请输入笔记内容', isError: true);
-                      return;
-                    }
-                    setBtnState(() => saving = true);
-                    try {
-                      final saved =
-                          await ref.read(qingMeiApiProvider).courseSaveNote(
-                                SaveCourseNoteRequest(
-                                  noteId: note.id,
-                                  courseId: note.courseId,
-                                  specId: note.specId,
-                                  lessonId: note.lessonId,
-                                  videoPositionSecs: note.videoPositionSecs,
-                                  content: text,
-                                ),
-                              );
-                      if (ctx.mounted) {
-                        Navigator.of(ctx).pop(saved);
-                      }
-                    } catch (e) {
-                      setBtnState(() => saving = false);
-                      if (mounted) {
-                        showQingMeiSnackBar(context, '保存失败：$e',
-                            isError: true);
-                      }
-                    }
-                  },
-            icon: saving
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.save_rounded, size: 18),
-            label: Text(saving ? '保存中...' : '保存'),
-          ),
-        ),
-      ],
+      builder: (ctx) => _CourseNoteEditModalBody(
+        note: note,
+        onSave: (content) => ref.read(qingMeiApiProvider).courseSaveNote(
+              SaveCourseNoteRequest(
+                noteId: note.id,
+                courseId: note.courseId,
+                specId: note.specId,
+                lessonId: note.lessonId,
+                videoPositionSecs: note.videoPositionSecs,
+                content: content,
+              ),
+            ),
+        onValidationError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
+        },
+        onError: (e) {
+          if (mounted) showQingMeiSnackBar(context, '保存失败：$e', isError: true);
+        },
+      ),
     );
 
-    controller.dispose();
     if (updated != null && mounted) {
       setState(() {
         final idx = _notes.indexWhere((e) => e.id == note.id);
@@ -312,7 +209,7 @@ class _CourseNotesPageState extends ConsumerState<CourseNotesPage> {
     final params = <String, String>{
       'courseId': note.courseId,
       if (note.specId != null && note.specId!.isNotEmpty)
-        'skuId': note.specId!,
+        'specId': note.specId!,
       if (note.lessonTitle != null && note.lessonTitle!.isNotEmpty)
         'title': note.lessonTitle!,
       if (note.videoPositionSecs != null && note.videoPositionSecs! > 0)
@@ -670,6 +567,146 @@ class _TimestampPill extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CourseNoteEditModalBody extends StatefulWidget {
+  const _CourseNoteEditModalBody({
+    required this.note,
+    required this.onSave,
+    required this.onValidationError,
+    required this.onError,
+  });
+
+  final CourseNoteItem note;
+  final Future<CourseNoteItem> Function(String content) onSave;
+  final void Function(String message) onValidationError;
+  final void Function(Object error) onError;
+
+  @override
+  State<_CourseNoteEditModalBody> createState() =>
+      _CourseNoteEditModalBodyState();
+}
+
+class _CourseNoteEditModalBodyState extends State<_CourseNoteEditModalBody> {
+  late final TextEditingController _controller;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.note.content);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final text = _controller.text.trim();
+    if (text.isEmpty) {
+      widget.onValidationError('请输入笔记内容');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final saved = await widget.onSave(text);
+      if (mounted) Navigator.of(context).pop(saved);
+    } catch (e) {
+      if (mounted) setState(() => _saving = false);
+      widget.onError(e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final ext = context.qmColors;
+    final note = widget.note;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: ext.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: ext.borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (note.courseTitle != null &&
+                  note.courseTitle!.trim().isNotEmpty)
+                Text(
+                  note.courseTitle!,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.primary,
+                  ),
+                ),
+              const SizedBox(height: 2),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    note.lessonTitle?.trim().isNotEmpty == true
+                        ? note.lessonTitle!
+                        : '课时 ${note.lessonId}',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  if (note.videoPositionSecs != null)
+                    _TimestampPill(secs: note.videoPositionSecs!),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _controller,
+          minLines: 5,
+          maxLines: 10,
+          autofocus: true,
+          enabled: !_saving,
+          decoration: const InputDecoration(
+            labelText: '笔记内容',
+            hintText: '输入笔记内容',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: _saving ? null : () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.icon(
+              onPressed: _saving ? null : _submit,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_rounded, size: 18),
+              label: Text(_saving ? '保存中...' : '保存'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

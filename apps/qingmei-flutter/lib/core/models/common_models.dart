@@ -206,6 +206,26 @@ class SyncQueueSummary {
         lastSyncedAt: (json['lastSyncedAt'] as num?)?.toInt(),
         lastError: json['lastError'] as String?,
       );
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is SyncQueueSummary &&
+        other.pendingCount == pendingCount &&
+        other.failedCount == failedCount &&
+        other.isSyncing == isSyncing &&
+        other.lastSyncedAt == lastSyncedAt &&
+        other.lastError == lastError;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        pendingCount,
+        failedCount,
+        isSyncing,
+        lastSyncedAt,
+        lastError,
+      );
 }
 
 class OfflineDraftItem {
@@ -298,6 +318,30 @@ class AuthSessionInfo {
       deviceId: deviceId ?? this.deviceId,
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is AuthSessionInfo &&
+        other.isAuthenticated == isAuthenticated &&
+        other.userId == userId &&
+        other.nickname == nickname &&
+        other.avatarUrl == avatarUrl &&
+        other.maskedPhone == maskedPhone &&
+        other.businessType == businessType &&
+        other.deviceId == deviceId;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        isAuthenticated,
+        userId,
+        nickname,
+        avatarUrl,
+        maskedPhone,
+        businessType,
+        deviceId,
+      );
 }
 
 class QrCodePayload {
@@ -470,6 +514,36 @@ class ClientPreferences {
       autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ClientPreferences &&
+        other.uiThemeMode == uiThemeMode &&
+        other.uiDesignStyle == uiDesignStyle &&
+        other.sidebarCollapsed == sidebarCollapsed &&
+        other.cbtTheme == cbtTheme &&
+        other.fontScale == fontScale &&
+        other.defaultQuestionCount == defaultQuestionCount &&
+        other.wrongRemovalRule == wrongRemovalRule &&
+        other.defaultBusinessType == defaultBusinessType &&
+        other.lastRoute == lastRoute &&
+        other.autoSyncEnabled == autoSyncEnabled;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        uiThemeMode,
+        uiDesignStyle,
+        sidebarCollapsed,
+        cbtTheme,
+        fontScale,
+        defaultQuestionCount,
+        wrongRemovalRule,
+        defaultBusinessType,
+        lastRoute,
+        autoSyncEnabled,
+      );
 }
 
 class NavbarShortcutItem {

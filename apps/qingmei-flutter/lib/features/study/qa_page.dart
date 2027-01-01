@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -24,6 +25,7 @@ class QaPage extends ConsumerStatefulWidget {
 class _QaPageState extends ConsumerState<QaPage> {
   static const int _pageSize = 20;
 
+  final RequestGenerationGuard _listGuard = RequestGenerationGuard();
   QaTab _activeTab = QaTab.myQuestions;
   String? _selectedSubjectId;
   QaUnreadStatus _unread = const QaUnreadStatus();
@@ -64,14 +66,18 @@ class _QaPageState extends ConsumerState<QaPage> {
   }
 
   Future<void> _loadItems({required bool reset}) async {
+    final int token;
     if (reset) {
+      token = _listGuard.next();
       setState(() {
         _loading = true;
+        _loadingMore = false;
         _error = null;
         _pageNum = 1;
       });
     } else {
-      if (_loadingMore || !_hasMore) return;
+      if (_loading || _loadingMore || !_hasMore) return;
+      token = _listGuard.current;
       setState(() => _loadingMore = true);
     }
 
@@ -96,7 +102,7 @@ class _QaPageState extends ConsumerState<QaPage> {
           pageSize: _pageSize,
         );
       }
-      if (!mounted) return;
+      if (!mounted || !_listGuard.isCurrent(token)) return;
       setState(() {
         if (reset) {
           _items
@@ -112,7 +118,7 @@ class _QaPageState extends ConsumerState<QaPage> {
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_listGuard.isCurrent(token)) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
@@ -168,145 +174,29 @@ class _QaPageState extends ConsumerState<QaPage> {
 
   Future<void> _openAskModal(BusinessType biz) async {
     final subjects = _subjectsForBusiness(biz);
-    String selectedSubjectId = _selectedSubjectId ??
+    final initialSubjectId = _selectedSubjectId ??
         (subjects.isNotEmpty ? subjects.first.subjectId : '');
-    final subjectFallbackCtrl = TextEditingController(text: selectedSubjectId);
-    final titleCtrl = TextEditingController();
-    final contentCtrl = TextEditingController();
-    bool submitting = false;
 
     final created = await showAdaptiveDialogOrSheet<QaItem>(
       context: context,
       title: '提问 · ${biz.displayName}',
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (subjects.isNotEmpty) ...[
-                  DropdownButtonFormField<String>(
-                    initialValue: subjects.any((s) => s.subjectId == selectedSubjectId)
-                        ? selectedSubjectId
-                        : subjects.first.subjectId,
-                    decoration: const InputDecoration(
-                      labelText: '学科',
-                      prefixIcon: Icon(Icons.menu_book_rounded),
-                    ),
-                    items: [
-                      for (final s in subjects)
-                        DropdownMenuItem(
-                          value: s.subjectId,
-                          child: Text(s.subjectName),
-                        ),
-                    ],
-                    onChanged: submitting
-                        ? null
-                        : (v) {
-                            if (v != null) {
-                              setModalState(() => selectedSubjectId = v);
-                            }
-                          },
-                  ),
-                ] else ...[
-                  TextField(
-                    controller: subjectFallbackCtrl,
-                    enabled: !submitting,
-                    decoration: const InputDecoration(
-                      labelText: '学科（可选）',
-                      hintText: '如刑法、民法',
-                      prefixIcon: Icon(Icons.menu_book_rounded),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                TextField(
-                  controller: titleCtrl,
-                  enabled: !submitting,
-                  maxLength: 80,
-                  decoration: const InputDecoration(
-                    labelText: '标题',
-                    hintText: '简述问题',
+      builder: (ctx) => _QaAskModalBody(
+        subjects: subjects,
+        initialSubjectId: initialSubjectId,
+        onSubmit: (subjectId, title, content) =>
+            ref.read(qingMeiApiProvider).studyQaAsk(
+                  QaAskRequest(
+                    businessType: biz,
+                    subjectId: subjectId,
+                    title: title,
+                    content: content,
                   ),
                 ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: contentCtrl,
-                  enabled: !submitting,
-                  minLines: 4,
-                  maxLines: 8,
-                  decoration: const InputDecoration(
-                    labelText: '详情',
-                    hintText: '补充法条、题干或具体疑问',
-                    alignLabelWithHint: true,
-                  ),
-                ),
-              ],
-            );
-          },
-        );
-      },
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
-          child: const Text('取消'),
-        ),
-        StatefulBuilder(
-          builder: (ctx, setBtnState) => FilledButton.icon(
-            onPressed: submitting
-                ? null
-                : () async {
-                    final title = titleCtrl.text.trim();
-                    final content = contentCtrl.text.trim();
-                    final subj = subjects.isNotEmpty
-                        ? selectedSubjectId
-                        : subjectFallbackCtrl.text.trim();
-                    if (title.isEmpty) {
-                      showQingMeiSnackBar(context, '请填写问题标题', isError: true);
-                      return;
-                    }
-                    if (content.isEmpty) {
-                      showQingMeiSnackBar(context, '请填写问题详情', isError: true);
-                      return;
-                    }
-                    setBtnState(() => submitting = true);
-                    try {
-                      final item = await ref.read(qingMeiApiProvider).studyQaAsk(
-                            QaAskRequest(
-                              businessType: biz,
-                              subjectId: subj,
-                              title: title,
-                              content: content,
-                            ),
-                          );
-                      if (ctx.mounted) {
-                        Navigator.of(ctx).pop(item);
-                      }
-                    } catch (e) {
-                      setBtnState(() => submitting = false);
-                      if (mounted) {
-                        showQingMeiSnackBar(context, '提交失败：$e',
-                            isError: true);
-                      }
-                    }
-                  },
-            icon: submitting
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.send_rounded, size: 18),
-            label: Text(submitting ? '提交中...' : '提交'),
-          ),
-        ),
-      ],
+        onError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
+        },
+      ),
     );
-
-    subjectFallbackCtrl.dispose();
-    titleCtrl.dispose();
-    contentCtrl.dispose();
 
     if (created != null && mounted) {
       showQingMeiSnackBar(context, '提问已提交');
@@ -322,81 +212,24 @@ class _QaPageState extends ConsumerState<QaPage> {
     List<String> initialIcons = const [],
     bool isFollowUp = false,
   }) async {
-    final ctrl = TextEditingController(text: stripHtmlTags(initialText));
-    bool submitting = false;
     final saved = await showAdaptiveDialogOrSheet<bool>(
       context: context,
       title: isFollowUp ? '编辑待回复追问' : '编辑原问',
-      builder: (ctx) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '老师回复前可直接修改提问内容，修改后立即同步至教研端。',
-            style: TextStyle(
-              fontSize: 12.5,
-              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+      builder: (ctx) => _QaModifyModalBody(
+        initialText: stripHtmlTags(initialText),
+        onSubmit: (text) => ref.read(qingMeiApiProvider).studyQaModify(
+              QaModifyRequest(
+                qaId: qaId,
+                productId: productId,
+                content: text,
+                iconList: initialIcons,
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: ctrl,
-            minLines: 4,
-            maxLines: 8,
-            decoration: const InputDecoration(
-              labelText: '提问内容',
-              hintText: '修改您的具体法律问题或补充说明...',
-              alignLabelWithHint: true,
-            ),
-          ),
-        ],
+        onError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
+        },
       ),
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('取消'),
-        ),
-        StatefulBuilder(
-          builder: (ctx, setBtnState) => FilledButton.icon(
-            onPressed: submitting
-                ? null
-                : () async {
-                    final text = ctrl.text.trim();
-                    if (text.isEmpty) {
-                      showQingMeiSnackBar(context, '提问内容不能为空', isError: true);
-                      return;
-                    }
-                    setBtnState(() => submitting = true);
-                    try {
-                      await ref.read(qingMeiApiProvider).studyQaModify(
-                            QaModifyRequest(
-                              qaId: qaId,
-                              productId: productId,
-                              content: text,
-                              iconList: initialIcons,
-                            ),
-                          );
-                      if (ctx.mounted) Navigator.of(ctx).pop(true);
-                    } catch (e) {
-                      setBtnState(() => submitting = false);
-                      if (mounted) {
-                        showQingMeiSnackBar(context, '保存失败：$e', isError: true);
-                      }
-                    }
-                  },
-            icon: submitting
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.check_rounded, size: 17),
-            label: Text(submitting ? '保存中...' : '保存修改'),
-          ),
-        ),
-      ],
     );
-    ctrl.dispose();
     if (saved == true && mounted) {
       showQingMeiSnackBar(context, '提问内容已更新');
       return true;
@@ -432,82 +265,26 @@ class _QaPageState extends ConsumerState<QaPage> {
     }
 
     if (!mounted) return false;
-    final ctrl = TextEditingController();
-    bool submitting = false;
     final label = isFollowUpMode ? '追问' : '回复';
     final sent = await showAdaptiveDialogOrSheet<bool>(
       context: context,
       title: isFollowUpMode ? '继续追问' : '回复答疑',
-      builder: (ctx) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            parent.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(ctx)
-                .textTheme
-                .titleSmall
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: ctrl,
-            minLines: 4,
-            maxLines: 8,
-            decoration: InputDecoration(
-              labelText: '$label内容',
-              hintText: isFollowUpMode ? '请补充您的追问细节...' : '写下您的回复内容...',
-              alignLabelWithHint: true,
-            ),
-          ),
-        ],
+      builder: (ctx) => _QaFollowUpModalBody(
+        parentTitle: parent.title,
+        isFollowUpMode: isFollowUpMode,
+        onSubmit: (text) async {
+          final req = QaAnswerRequest(qaId: parent.id, content: text);
+          if (isFollowUpMode) {
+            await api.studyQaReplenishAsk(req, skuId: parent.skuId);
+          } else {
+            await api.studyQaAnswer(req, skuId: parent.skuId);
+          }
+        },
+        onError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
+        },
       ),
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('取消'),
-        ),
-        StatefulBuilder(
-          builder: (ctx, setBtnState) => FilledButton.icon(
-            onPressed: submitting
-                ? null
-                : () async {
-                    final text = ctrl.text.trim();
-                    if (text.isEmpty) {
-                      showQingMeiSnackBar(context, '请输入$label内容', isError: true);
-                      return;
-                    }
-                    setBtnState(() => submitting = true);
-                    try {
-                      final req = QaAnswerRequest(qaId: parent.id, content: text);
-                      if (isFollowUpMode) {
-                        await api.studyQaReplenishAsk(req, skuId: parent.skuId);
-                      } else {
-                        await api.studyQaAnswer(req, skuId: parent.skuId);
-                      }
-                      if (ctx.mounted) Navigator.of(ctx).pop(true);
-                    } catch (e) {
-                      setBtnState(() => submitting = false);
-                      if (mounted) {
-                        showQingMeiSnackBar(context, '发送失败：$e', isError: true);
-                      }
-                    }
-                  },
-            icon: submitting
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.send_rounded, size: 17),
-            label: Text(submitting ? '发送中...' : '发送$label'),
-          ),
-        ),
-      ],
     );
-    ctrl.dispose();
     if (sent == true && mounted) {
       showQingMeiSnackBar(context, '$label已发送');
       return true;
@@ -530,132 +307,33 @@ class _QaPageState extends ConsumerState<QaPage> {
     final dims = config.dimensions.isNotEmpty
         ? config.dimensions
         : const ['专业度', '响应速度', '解答清晰度'];
-    final scores = <String, int>{for (final d in dims) d: 5};
-    final descCtrl = TextEditingController();
-    bool submitting = false;
 
     final submitted = await showAdaptiveDialogOrSheet<bool>(
       context: context,
       title: '评价老师解答',
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (config.description != null && config.description!.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Text(
-                  config.description!,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            for (final dim in dims)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 96,
-                      child: Text(
-                        dim,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          for (int star = 1; star <= 5; star++)
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                  minWidth: 32, minHeight: 32),
-                              onPressed: () =>
-                                  setModalState(() => scores[dim] = star),
-                              icon: Icon(
-                                star <= (scores[dim] ?? 5)
-                                    ? Icons.star_rounded
-                                    : Icons.star_border_rounded,
-                                color: Colors.amber.shade700,
-                                size: 22,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: descCtrl,
-              minLines: 2,
-              maxLines: 5,
-              decoration: const InputDecoration(
-                labelText: '补充评价（可选）',
-                hintText: '对本次老师解答写下您的反馈...',
-                alignLabelWithHint: true,
-              ),
-            ),
-          ],
-        ),
-      ),
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('取消'),
-        ),
-        StatefulBuilder(
-          builder: (ctx, setBtnState) => FilledButton.icon(
-            onPressed: submitting
-                ? null
-                : () async {
-                    setBtnState(() => submitting = true);
-                    try {
-                      await api.studyQaSubmitReview(
-                        QaReviewSubmitRequest(
-                          answerId: answer.id,
-                          parentId: parent.id,
-                          configId: config.configId,
-                          teacherId: answer.teacherId,
-                          productId: parent.productId,
-                          businessType: ref.read(activeBusinessTypeProvider),
-                          desc: descCtrl.text.trim(),
-                          dimensions: [
-                            for (final d in dims)
-                              QaReviewDimensionScore(
-                                key: d,
-                                value: scores[d] ?? 5,
-                              ),
-                          ],
-                        ),
-                      );
-                      if (ctx.mounted) Navigator.of(ctx).pop(true);
-                    } catch (e) {
-                      setBtnState(() => submitting = false);
-                      if (mounted) {
-                        showQingMeiSnackBar(context, '提交评价失败：$e',
-                            isError: true);
-                      }
-                    }
-                  },
-            icon: submitting
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.rate_review_rounded, size: 17),
-            label: Text(submitting ? '提交中...' : '提交评价'),
+      builder: (ctx) => _QaReviewModalBody(
+        description: config.description,
+        dimensions: dims,
+        onSubmit: (desc, scores) => api.studyQaSubmitReview(
+          QaReviewSubmitRequest(
+            answerId: answer.id,
+            parentId: parent.id,
+            configId: config.configId,
+            teacherId: answer.teacherId,
+            productId: parent.productId,
+            businessType: ref.read(activeBusinessTypeProvider),
+            desc: desc,
+            dimensions: [
+              for (final d in dims)
+                QaReviewDimensionScore(key: d, value: scores[d] ?? 5),
+            ],
           ),
         ),
-      ],
+        onError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
+        },
+      ),
     );
-    descCtrl.dispose();
     if (submitted == true && mounted) {
       showQingMeiSnackBar(context, '感谢您的评价');
       return true;
@@ -670,102 +348,23 @@ class _QaPageState extends ConsumerState<QaPage> {
     final presets = presetMessages.isNotEmpty
         ? presetMessages
         : const ['感谢老师的细致解答！', '问题已经完全解决，谢谢老师！', '思路很清晰，非常受用！'];
-    final selected = <String>{presets.first};
-    final customCtrl = TextEditingController();
-    bool submitting = false;
 
     final closed = await showAdaptiveDialogOrSheet<bool>(
       context: context,
       title: '感谢并结束答疑',
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '结束答疑后将不再接收新的追问，可选择快捷感谢语送给老师：',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+      builder: (ctx) => _QaThankCloseModalBody(
+        presets: presets,
+        onSubmit: (texts) => ref.read(qingMeiApiProvider).studyQaThankClose(
+              QaThankCloseRequest(
+                qaId: parent.id,
+                thankTexts: texts,
               ),
             ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final msg in presets)
-                  FilterChip(
-                    label: Text(msg),
-                    selected: selected.contains(msg),
-                    onSelected: (on) {
-                      setModalState(() {
-                        if (on) {
-                          selected.add(msg);
-                        } else {
-                          selected.remove(msg);
-                        }
-                      });
-                    },
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: customCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: '自定义感谢语（可选）',
-                hintText: '补充想对老师说的话...',
-              ),
-            ),
-          ],
-        ),
+        onError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
+        },
       ),
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('取消'),
-        ),
-        StatefulBuilder(
-          builder: (ctx, setBtnState) => FilledButton.icon(
-            onPressed: submitting
-                ? null
-                : () async {
-                    final msgs = <String>[
-                      ...selected,
-                      if (customCtrl.text.trim().isNotEmpty)
-                        customCtrl.text.trim(),
-                    ];
-                    setBtnState(() => submitting = true);
-                    try {
-                      await ref.read(qingMeiApiProvider).studyQaThankClose(
-                            QaThankCloseRequest(
-                              qaId: parent.id,
-                              thankTexts: msgs.isEmpty ? [presets.first] : msgs,
-                            ),
-                          );
-                      if (ctx.mounted) Navigator.of(ctx).pop(true);
-                    } catch (e) {
-                      setBtnState(() => submitting = false);
-                      if (mounted) {
-                        showQingMeiSnackBar(context, '结束失败：$e', isError: true);
-                      }
-                    }
-                  },
-            icon: submitting
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.done_all_rounded, size: 17),
-            label: Text(submitting ? '提交中...' : '感谢并结束'),
-          ),
-        ),
-      ],
     );
-    customCtrl.dispose();
     if (closed == true && mounted) {
       showQingMeiSnackBar(context, '答疑已结束');
       return true;
@@ -777,272 +376,61 @@ class _QaPageState extends ConsumerState<QaPage> {
     final fontScale = ref.read(preferencesProvider).fontScale;
     final api = ref.read(qingMeiApiProvider);
 
-    QaThreadDetail? detail;
-    bool loading = true;
-    Object? loadErr;
-    bool collected = item.isCollected;
-
-    Future<void> fetchDetail(StateSetter setModalState) async {
-      setModalState(() {
-        loading = true;
-        loadErr = null;
-      });
-      try {
-        final d = await api.studyQaDetail(
+    await showAdaptiveDialogOrSheet<void>(
+      context: context,
+      title: '答疑详情',
+      maxDialogWidth: 680,
+      builder: (ctx) => _QaThreadDetailModalBody(
+        item: item,
+        fontScale: fontScale,
+        fetchDetail: () => api.studyQaDetail(
           item.id,
           productId: item.productId,
           skuId: item.skuId,
           pageNum: 1,
           pageSize: 50,
-        );
-        detail = d;
-        collected = d.parent.isCollected || collected;
-        loading = false;
-        if (item.isUnread) {
-          _updateItemLocally(item.id, (e) => e.copyWith(isUnread: false));
-          _loadMeta();
-        }
-        setModalState(() {});
-      } catch (e) {
-        loadErr = e;
-        loading = false;
-        setModalState(() {});
-      }
-    }
-
-    await showAdaptiveDialogOrSheet<void>(
-      context: context,
-      title: '答疑详情',
-      maxDialogWidth: 680,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          if (loading && detail == null && loadErr == null) {
-            Future.microtask(() => fetchDetail(setModalState));
+        ),
+        onMarkRead: () {
+          if (item.isUnread) {
+            _updateItemLocally(item.id, (e) => e.copyWith(isUnread: false));
+            _loadMeta();
           }
-          final cs = Theme.of(ctx).colorScheme;
-          final ext = ctx.qmColors;
-          final parent = detail?.parent.id.isNotEmpty == true
-              ? detail!.parent
-              : item;
-          final replies = detail?.replies.isNotEmpty == true
-              ? detail!.replies
-              : item.answers;
-          final isClosed = detail?.isClosed ?? item.isClosed;
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Action bar: collect / edit / thank & close
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      if (parent.subjectName?.isNotEmpty == true)
-                        Chip(
-                          label: Text(parent.subjectName!),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      Chip(
-                        label: Text(
-                          isClosed
-                              ? '已结束'
-                              : (parent.isResolved || replies.isNotEmpty
-                                  ? '已回复'
-                                  : '待解答'),
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      if (parent.isFeatured)
-                        Chip(
-                          label: const Text('精选'),
-                          avatar: const Icon(Icons.auto_awesome_rounded,
-                              size: 15),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 6,
-                    children: [
-                      IconButton.filledTonal(
-                        tooltip: collected ? '取消收藏' : '收藏答疑',
-                        onPressed: () async {
-                          final next = !collected;
-                          try {
-                            await api.studyQaToggleCollect(item.id, next);
-                            collected = next;
-                            _updateItemLocally(
-                              item.id,
-                              (e) => e.copyWith(isCollected: next),
-                            );
-                            setModalState(() {});
-                            if (mounted) {
-                              showQingMeiSnackBar(
-                                context,
-                                next ? '已收藏答疑' : '已取消收藏',
-                              );
-                            }
-                          } catch (e) {
-                            if (mounted) {
-                              showQingMeiSnackBar(
-                                context,
-                                '收藏操作失败：$e',
-                                isError: true,
-                              );
-                            }
-                          }
-                        },
-                        icon: Icon(
-                          collected
-                              ? Icons.bookmark_rounded
-                              : Icons.bookmark_border_rounded,
-                          size: 19,
-                        ),
-                      ),
-                      if (!isClosed)
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            final ok = await _openModifyModal(
-                              qaId: parent.id,
-                              productId: parent.productId,
-                              initialText: parent.contentHtml.isNotEmpty
-                                  ? parent.contentHtml
-                                  : parent.title,
-                              initialIcons: parent.iconList,
-                            );
-                            if (ok) {
-                              await fetchDetail(setModalState);
-                              await _loadItems(reset: true);
-                            }
-                          },
-                          icon: const Icon(Icons.edit_note_rounded, size: 17),
-                          label: const Text('编辑原问'),
-                        ),
-                      if (!isClosed && replies.isNotEmpty)
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            final ok = await _openThankCloseModal(
-                              parent,
-                              detail?.thankMessages ?? const [],
-                            );
-                            if (ok) {
-                              await fetchDetail(setModalState);
-                              await _loadItems(reset: true);
-                            }
-                          },
-                          icon: const Icon(Icons.done_all_rounded, size: 17),
-                          label: const Text('感谢并结束'),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                parent.title,
-                style: Theme.of(ctx)
-                    .textTheme
-                    .titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              if (parent.contentHtml.trim().isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: ext.surfacePaper,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: ext.borderSubtle),
-                  ),
-                  child: RichHtmlView(
-                    html: parent.contentHtml,
-                    fontSize: 14.5 * fontScale,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Text(
-                    '对话记录（${replies.length}）',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: cs.primary,
-                    ),
-                  ),
-                  const Spacer(),
-                  if (loading)
-                    const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (loadErr != null && replies.isEmpty)
-                Text(
-                  '加载详情失败：$loadErr',
-                  style: TextStyle(color: cs.error, fontSize: 13),
-                )
-              else if (replies.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: ext.surfaceContainer,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: const Text('老师尚未回复，您可随时编辑原问补充细节。'),
-                )
-              else
-                for (int i = 0; i < replies.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 10),
-                  _AnswerThreadBubble(
-                    answer: replies[i],
-                    fontScale: fontScale,
-                    onRate: replies[i].isTeacher && replies[i].canRate
-                        ? () async {
-                            final ok =
-                                await _openReviewModal(parent, replies[i]);
-                            if (ok) {
-                              await fetchDetail(setModalState);
-                            }
-                          }
-                        : null,
-                  ),
-                ],
-              if (!isClosed && (detail?.showButton ?? true)) ...[
-                const SizedBox(height: 16),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: () async {
-                      final ok = await _openFollowUpOrReplyFlow(
-                        parent,
-                        isFollowUpMode: detail?.isFollowUpMode ?? true,
-                      );
-                      if (ok) {
-                        await fetchDetail(setModalState);
-                        await _loadItems(reset: true);
-                      }
-                    },
-                    icon: const Icon(Icons.reply_rounded, size: 18),
-                    label: Text(
-                      (detail?.isFollowUpMode ?? true) ? '继续追问' : '回复答疑',
-                    ),
-                  ),
-                ),
-              ],
-            ],
+        },
+        onToggleCollect: (next) async {
+          await api.studyQaToggleCollect(item.id, next);
+          _updateItemLocally(item.id, (e) => e.copyWith(isCollected: next));
+          if (mounted) {
+            showQingMeiSnackBar(context, next ? '已收藏答疑' : '已取消收藏');
+          }
+        },
+        onOpenModify: (parent) async {
+          final ok = await _openModifyModal(
+            qaId: parent.id,
+            productId: parent.productId,
+            initialText: parent.contentHtml.isNotEmpty
+                ? parent.contentHtml
+                : parent.title,
+            initialIcons: parent.iconList,
           );
+          if (ok) await _loadItems(reset: true);
+          return ok;
+        },
+        onOpenThankClose: (parent, thankMessages) async {
+          final ok = await _openThankCloseModal(parent, thankMessages);
+          if (ok) await _loadItems(reset: true);
+          return ok;
+        },
+        onOpenReview: (parent, answer) => _openReviewModal(parent, answer),
+        onOpenFollowUpOrReply: (parent, isFollowUpMode) async {
+          final ok = await _openFollowUpOrReplyFlow(
+            parent,
+            isFollowUpMode: isFollowUpMode,
+          );
+          if (ok) await _loadItems(reset: true);
+          return ok;
+        },
+        onError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
         },
       ),
       actionsBuilder: (ctx) => [
@@ -1630,6 +1018,889 @@ class _AnswerThreadBubble extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _QaAskModalBody extends StatefulWidget {
+  const _QaAskModalBody({
+    required this.subjects,
+    required this.initialSubjectId,
+    required this.onSubmit,
+    required this.onError,
+  });
+
+  final List<QaSubjectFilter> subjects;
+  final String initialSubjectId;
+  final Future<QaItem> Function(String subjectId, String title, String content)
+      onSubmit;
+  final void Function(String message) onError;
+
+  @override
+  State<_QaAskModalBody> createState() => _QaAskModalBodyState();
+}
+
+class _QaAskModalBodyState extends State<_QaAskModalBody> {
+  late String _selectedSubjectId;
+  late final TextEditingController _subjectFallbackCtrl;
+  final TextEditingController _titleCtrl = TextEditingController();
+  final TextEditingController _contentCtrl = TextEditingController();
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedSubjectId = widget.initialSubjectId;
+    _subjectFallbackCtrl = TextEditingController(text: _selectedSubjectId);
+  }
+
+  @override
+  void dispose() {
+    _subjectFallbackCtrl.dispose();
+    _titleCtrl.dispose();
+    _contentCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final title = _titleCtrl.text.trim();
+    final content = _contentCtrl.text.trim();
+    final subj = widget.subjects.isNotEmpty
+        ? _selectedSubjectId
+        : _subjectFallbackCtrl.text.trim();
+    if (title.isEmpty) {
+      widget.onError('请填写问题标题');
+      return;
+    }
+    if (content.isEmpty) {
+      widget.onError('请填写问题详情');
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      final item = await widget.onSubmit(subj, title, content);
+      if (mounted) Navigator.of(context).pop(item);
+    } catch (e) {
+      if (mounted) setState(() => _submitting = false);
+      widget.onError('提交失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final subjects = widget.subjects;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (subjects.isNotEmpty) ...[
+          DropdownButtonFormField<String>(
+            initialValue: subjects.any((s) => s.subjectId == _selectedSubjectId)
+                ? _selectedSubjectId
+                : subjects.first.subjectId,
+            decoration: const InputDecoration(
+              labelText: '学科',
+              prefixIcon: Icon(Icons.menu_book_rounded),
+            ),
+            items: [
+              for (final s in subjects)
+                DropdownMenuItem(
+                  value: s.subjectId,
+                  child: Text(s.subjectName),
+                ),
+            ],
+            onChanged: _submitting
+                ? null
+                : (v) {
+                    if (v != null) setState(() => _selectedSubjectId = v);
+                  },
+          ),
+        ] else ...[
+          TextField(
+            controller: _subjectFallbackCtrl,
+            enabled: !_submitting,
+            decoration: const InputDecoration(
+              labelText: '学科（可选）',
+              hintText: '如刑法、民法',
+              prefixIcon: Icon(Icons.menu_book_rounded),
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        TextField(
+          controller: _titleCtrl,
+          enabled: !_submitting,
+          maxLength: 80,
+          decoration: const InputDecoration(
+            labelText: '标题',
+            hintText: '简述问题',
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _contentCtrl,
+          enabled: !_submitting,
+          minLines: 4,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            labelText: '详情',
+            hintText: '补充法条、题干或具体疑问',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.icon(
+              onPressed: _submitting ? null : _submit,
+              icon: _submitting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_rounded, size: 18),
+              label: Text(_submitting ? '提交中...' : '提交'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _QaModifyModalBody extends StatefulWidget {
+  const _QaModifyModalBody({
+    required this.initialText,
+    required this.onSubmit,
+    required this.onError,
+  });
+
+  final String initialText;
+  final Future<void> Function(String text) onSubmit;
+  final void Function(String message) onError;
+
+  @override
+  State<_QaModifyModalBody> createState() => _QaModifyModalBodyState();
+}
+
+class _QaModifyModalBodyState extends State<_QaModifyModalBody> {
+  late final TextEditingController _ctrl;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final text = _ctrl.text.trim();
+    if (text.isEmpty) {
+      widget.onError('提问内容不能为空');
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      await widget.onSubmit(text);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) setState(() => _submitting = false);
+      widget.onError('保存失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '老师回复前可直接修改提问内容，修改后立即同步至教研端。',
+          style: TextStyle(
+            fontSize: 12.5,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _ctrl,
+          enabled: !_submitting,
+          minLines: 4,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            labelText: '提问内容',
+            hintText: '修改您的具体法律问题或补充说明...',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed:
+                  _submitting ? null : () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.icon(
+              onPressed: _submitting ? null : _submit,
+              icon: _submitting
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.check_rounded, size: 17),
+              label: Text(_submitting ? '保存中...' : '保存修改'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _QaFollowUpModalBody extends StatefulWidget {
+  const _QaFollowUpModalBody({
+    required this.parentTitle,
+    required this.isFollowUpMode,
+    required this.onSubmit,
+    required this.onError,
+  });
+
+  final String parentTitle;
+  final bool isFollowUpMode;
+  final Future<void> Function(String text) onSubmit;
+  final void Function(String message) onError;
+
+  @override
+  State<_QaFollowUpModalBody> createState() => _QaFollowUpModalBodyState();
+}
+
+class _QaFollowUpModalBodyState extends State<_QaFollowUpModalBody> {
+  final TextEditingController _ctrl = TextEditingController();
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final label = widget.isFollowUpMode ? '追问' : '回复';
+    final text = _ctrl.text.trim();
+    if (text.isEmpty) {
+      widget.onError('请输入$label内容');
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      await widget.onSubmit(text);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) setState(() => _submitting = false);
+      widget.onError('发送失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.isFollowUpMode ? '追问' : '回复';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          widget.parentTitle,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context)
+              .textTheme
+              .titleSmall
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _ctrl,
+          enabled: !_submitting,
+          minLines: 4,
+          maxLines: 8,
+          decoration: InputDecoration(
+            labelText: '$label内容',
+            hintText:
+                widget.isFollowUpMode ? '请补充您的追问细节...' : '写下您的回复内容...',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed:
+                  _submitting ? null : () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.icon(
+              onPressed: _submitting ? null : _submit,
+              icon: _submitting
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_rounded, size: 17),
+              label: Text(_submitting ? '发送中...' : '发送$label'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _QaReviewModalBody extends StatefulWidget {
+  const _QaReviewModalBody({
+    required this.description,
+    required this.dimensions,
+    required this.onSubmit,
+    required this.onError,
+  });
+
+  final String? description;
+  final List<String> dimensions;
+  final Future<void> Function(String desc, Map<String, int> scores) onSubmit;
+  final void Function(String message) onError;
+
+  @override
+  State<_QaReviewModalBody> createState() => _QaReviewModalBodyState();
+}
+
+class _QaReviewModalBodyState extends State<_QaReviewModalBody> {
+  final TextEditingController _descCtrl = TextEditingController();
+  late final Map<String, int> _scores;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scores = <String, int>{for (final d in widget.dimensions) d: 5};
+  }
+
+  @override
+  void dispose() {
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() => _submitting = true);
+    try {
+      await widget.onSubmit(_descCtrl.text.trim(), _scores);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) setState(() => _submitting = false);
+      widget.onError('提交评价失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.description != null && widget.description!.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              widget.description!,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        for (final dim in widget.dimensions)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 96,
+                  child: Text(
+                    dim,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      for (int star = 1; star <= 5; star++)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints:
+                              const BoxConstraints(minWidth: 32, minHeight: 32),
+                          onPressed: _submitting
+                              ? null
+                              : () => setState(() => _scores[dim] = star),
+                          icon: Icon(
+                            star <= (_scores[dim] ?? 5)
+                                ? Icons.star_rounded
+                                : Icons.star_border_rounded,
+                            color: Colors.amber.shade700,
+                            size: 22,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _descCtrl,
+          enabled: !_submitting,
+          minLines: 2,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            labelText: '补充评价（可选）',
+            hintText: '对本次老师解答写下您的反馈...',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed:
+                  _submitting ? null : () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.icon(
+              onPressed: _submitting ? null : _submit,
+              icon: _submitting
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.rate_review_rounded, size: 17),
+              label: Text(_submitting ? '提交中...' : '提交评价'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _QaThankCloseModalBody extends StatefulWidget {
+  const _QaThankCloseModalBody({
+    required this.presets,
+    required this.onSubmit,
+    required this.onError,
+  });
+
+  final List<String> presets;
+  final Future<void> Function(List<String> thankTexts) onSubmit;
+  final void Function(String message) onError;
+
+  @override
+  State<_QaThankCloseModalBody> createState() => _QaThankCloseModalBodyState();
+}
+
+class _QaThankCloseModalBodyState extends State<_QaThankCloseModalBody> {
+  late final Set<String> _selected;
+  final TextEditingController _customCtrl = TextEditingController();
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = <String>{widget.presets.first};
+  }
+
+  @override
+  void dispose() {
+    _customCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final msgs = <String>[
+      ..._selected,
+      if (_customCtrl.text.trim().isNotEmpty) _customCtrl.text.trim(),
+    ];
+    setState(() => _submitting = true);
+    try {
+      await widget.onSubmit(msgs.isEmpty ? [widget.presets.first] : msgs);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) setState(() => _submitting = false);
+      widget.onError('结束失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '结束答疑后将不再接收新的追问，可选择快捷感谢语送给老师：',
+          style: TextStyle(
+            fontSize: 12.5,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final msg in widget.presets)
+              FilterChip(
+                label: Text(msg),
+                selected: _selected.contains(msg),
+                onSelected: _submitting
+                    ? null
+                    : (on) {
+                        setState(() {
+                          if (on) {
+                            _selected.add(msg);
+                          } else {
+                            _selected.remove(msg);
+                          }
+                        });
+                      },
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _customCtrl,
+          enabled: !_submitting,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: '自定义感谢语（可选）',
+            hintText: '补充想对老师说的话...',
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed:
+                  _submitting ? null : () => Navigator.of(context).pop(false),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.icon(
+              onPressed: _submitting ? null : _submit,
+              icon: _submitting
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.done_all_rounded, size: 17),
+              label: Text(_submitting ? '提交中...' : '感谢并结束'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _QaThreadDetailModalBody extends StatefulWidget {
+  const _QaThreadDetailModalBody({
+    required this.item,
+    required this.fontScale,
+    required this.fetchDetail,
+    required this.onMarkRead,
+    required this.onToggleCollect,
+    required this.onOpenModify,
+    required this.onOpenThankClose,
+    required this.onOpenReview,
+    required this.onOpenFollowUpOrReply,
+    required this.onError,
+  });
+
+  final QaItem item;
+  final double fontScale;
+  final Future<QaThreadDetail> Function() fetchDetail;
+  final VoidCallback onMarkRead;
+  final Future<void> Function(bool nextCollected) onToggleCollect;
+  final Future<bool> Function(QaItem parent) onOpenModify;
+  final Future<bool> Function(QaItem parent, List<String> thankMessages)
+      onOpenThankClose;
+  final Future<bool> Function(QaItem parent, QaAnswerItem answer) onOpenReview;
+  final Future<bool> Function(QaItem parent, bool isFollowUpMode)
+      onOpenFollowUpOrReply;
+  final void Function(String message) onError;
+
+  @override
+  State<_QaThreadDetailModalBody> createState() =>
+      _QaThreadDetailModalBodyState();
+}
+
+class _QaThreadDetailModalBodyState extends State<_QaThreadDetailModalBody> {
+  QaThreadDetail? _detail;
+  bool _loading = true;
+  Object? _loadErr;
+  late bool _collected;
+
+  @override
+  void initState() {
+    super.initState();
+    _collected = widget.item.isCollected;
+    _fetchDetail();
+  }
+
+  Future<void> _fetchDetail() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _loadErr = null;
+    });
+    try {
+      final d = await widget.fetchDetail();
+      if (!mounted) return;
+      widget.onMarkRead();
+      setState(() {
+        _detail = d;
+        _collected = d.parent.isCollected || _collected;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadErr = e;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final ext = context.qmColors;
+    final parent = _detail?.parent.id.isNotEmpty == true
+        ? _detail!.parent
+        : widget.item;
+    final replies = _detail?.replies.isNotEmpty == true
+        ? _detail!.replies
+        : widget.item.answers;
+    final isClosed = _detail?.isClosed ?? widget.item.isClosed;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (parent.subjectName?.isNotEmpty == true)
+                  Chip(
+                    label: Text(parent.subjectName!),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                Chip(
+                  label: Text(
+                    isClosed
+                        ? '已结束'
+                        : (parent.isResolved || replies.isNotEmpty
+                            ? '已回复'
+                            : '待解答'),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                ),
+                if (parent.isFeatured)
+                  Chip(
+                    label: const Text('精选'),
+                    avatar: const Icon(Icons.auto_awesome_rounded, size: 15),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+            Wrap(
+              spacing: 6,
+              children: [
+                IconButton.filledTonal(
+                  tooltip: _collected ? '取消收藏' : '收藏答疑',
+                  onPressed: () async {
+                    final next = !_collected;
+                    try {
+                      await widget.onToggleCollect(next);
+                      if (mounted) setState(() => _collected = next);
+                    } catch (e) {
+                      widget.onError('收藏操作失败：$e');
+                    }
+                  },
+                  icon: Icon(
+                    _collected
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_border_rounded,
+                    size: 19,
+                  ),
+                ),
+                if (!isClosed)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final ok = await widget.onOpenModify(parent);
+                      if (ok && mounted) {
+                        await _fetchDetail();
+                      }
+                    },
+                    icon: const Icon(Icons.edit_note_rounded, size: 17),
+                    label: const Text('编辑原问'),
+                  ),
+                if (!isClosed && replies.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final ok = await widget.onOpenThankClose(
+                        parent,
+                        _detail?.thankMessages ?? const [],
+                      );
+                      if (ok && mounted) {
+                        await _fetchDetail();
+                      }
+                    },
+                    icon: const Icon(Icons.done_all_rounded, size: 17),
+                    label: const Text('感谢并结束'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Text(
+          parent.title,
+          style: Theme.of(context)
+              .textTheme
+              .titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        if (parent.contentHtml.trim().isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: ext.surfacePaper,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: ext.borderSubtle),
+            ),
+            child: RichHtmlView(
+              html: parent.contentHtml,
+              fontSize: 14.5 * widget.fontScale,
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Text(
+              '对话记录（${replies.length}）',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: cs.primary,
+              ),
+            ),
+            const Spacer(),
+            if (_loading)
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (_loadErr != null && replies.isEmpty)
+          Text(
+            '加载详情失败：$_loadErr',
+            style: TextStyle(color: cs.error, fontSize: 13),
+          )
+        else if (replies.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: ext.surfaceContainer,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Text('老师尚未回复，您可随时编辑原问补充细节。'),
+          )
+        else
+          for (int i = 0; i < replies.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            _AnswerThreadBubble(
+              answer: replies[i],
+              fontScale: widget.fontScale,
+              onRate: replies[i].isTeacher && replies[i].canRate
+                  ? () async {
+                      final ok = await widget.onOpenReview(parent, replies[i]);
+                      if (ok && mounted) {
+                        await _fetchDetail();
+                      }
+                    }
+                  : null,
+            ),
+          ],
+        if (!isClosed && (_detail?.showButton ?? true)) ...[
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton.icon(
+              onPressed: () async {
+                final ok = await widget.onOpenFollowUpOrReply(
+                  parent,
+                  _detail?.isFollowUpMode ?? true,
+                );
+                if (ok && mounted) {
+                  await _fetchDetail();
+                }
+              },
+              icon: const Icon(Icons.reply_rounded, size: 18),
+              label: Text(
+                (_detail?.isFollowUpMode ?? true) ? '继续追问' : '回复答疑',
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

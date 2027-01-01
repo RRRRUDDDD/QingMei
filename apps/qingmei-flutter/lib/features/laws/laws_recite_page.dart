@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -48,7 +49,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
   Object? _lawArticlesError;
 
   // 985 Recite cards state
-  BusinessType? _loadedBiz;
+  final RequestGenerationGuard _reciteGuard = RequestGenerationGuard();
   bool _loadingRecite = true;
   Object? _reciteError;
   ReciteGraspStats? _reciteStats;
@@ -247,6 +248,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
   }
 
   Future<void> _loadReciteDeck() async {
+    final token = _reciteGuard.next();
     if (mounted) {
       setState(() {
         _loadingRecite = true;
@@ -254,12 +256,13 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       });
     }
     try {
-      _loadedBiz = ref.read(activeBusinessTypeProvider);
+      final biz = ref.read(activeBusinessTypeProvider);
       final api = ref.read(qingMeiApiProvider);
       List<ReciteSubjectOption> subjects = _reciteSubjects;
       try {
-        subjects = await api.lawReciteSubjects(businessType: _loadedBiz);
+        subjects = await api.lawReciteSubjects(businessType: biz);
       } catch (_) {}
+      if (!mounted || !_reciteGuard.isCurrent(token)) return;
       if (_selectedSubjectId != null &&
           !subjects.any((s) => s.id == _selectedSubjectId)) {
         _selectedSubjectId = null;
@@ -268,7 +271,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
         api.lawReciteStats(),
         api.lawReciteCards(subjectId: _selectedSubjectId),
       ]);
-      if (!mounted) return;
+      if (!mounted || !_reciteGuard.isCurrent(token)) return;
       setState(() {
         _reciteSubjects = subjects;
         _reciteStats = results[0] as ReciteGraspStats;
@@ -278,7 +281,7 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
       });
       _flipCtrl.value = 0;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_reciteGuard.isCurrent(token)) return;
       setState(() {
         _reciteError = e;
         _loadingRecite = false;
@@ -403,10 +406,12 @@ class _LawsRecitePageState extends ConsumerState<LawsRecitePage>
 
   @override
   Widget build(BuildContext context) {
-    final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz && !_loadingRecite) {
-      Future.microtask(_loadReciteDeck);
-    }
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadReciteDeck();
+      }
+    });
+    ref.watch(activeBusinessTypeProvider);
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
     final pad = isPhone ? 14.0 : 24.0;

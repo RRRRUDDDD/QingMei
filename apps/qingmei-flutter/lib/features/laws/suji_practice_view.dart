@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -20,7 +21,7 @@ class SujiPracticeView extends ConsumerStatefulWidget {
 }
 
 class _SujiPracticeViewState extends ConsumerState<SujiPracticeView> {
-  BusinessType? _loadedBiz;
+  final RequestGenerationGuard _overviewGuard = RequestGenerationGuard();
   SujiOverview? _overview;
   bool _loading = true;
   Object? _error;
@@ -46,21 +47,21 @@ class _SujiPracticeViewState extends ConsumerState<SujiPracticeView> {
   }
 
   Future<void> _loadOverview() async {
+    final token = _overviewGuard.next();
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final ov = await ref.read(qingMeiApiProvider).sujiOverview(biz);
-      if (!mounted) return;
+      if (!mounted || !_overviewGuard.isCurrent(token)) return;
       setState(() {
         _overview = ov;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_overviewGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -172,10 +173,10 @@ class _SujiPracticeViewState extends ConsumerState<SujiPracticeView> {
     bool loading = true;
     Object? err;
 
-    Future<void> fetch(StateSetter setModal) async {
+    Future<void> fetch(BuildContext modalCtx, StateSetter setModal) async {
       loading = true;
       err = null;
-      setModal(() {});
+      if (modalCtx.mounted) setModal(() {});
       try {
         list = await ref.read(qingMeiApiProvider).sujiMineCatalog(
               biz,
@@ -186,7 +187,7 @@ class _SujiPracticeViewState extends ConsumerState<SujiPracticeView> {
         err = e;
       }
       loading = false;
-      setModal(() {});
+      if (modalCtx.mounted) setModal(() {});
     }
 
     bool init = false;
@@ -197,7 +198,9 @@ class _SujiPracticeViewState extends ConsumerState<SujiPracticeView> {
         builder: (ctx, setModal) {
           if (!init) {
             init = true;
-            Future.microtask(() => fetch(setModal));
+            Future.microtask(() {
+              if (ctx.mounted) fetch(ctx, setModal);
+            });
           }
           if (loading) {
             return const Padding(
@@ -285,31 +288,11 @@ class _SujiPracticeViewState extends ConsumerState<SujiPracticeView> {
   }
 
   Future<void> _editNote(SujiCardItem card) async {
-    final ctrl = TextEditingController(text: card.noteValue ?? '');
     final saved = await showAdaptiveDialogOrSheet<String>(
       context: context,
       title: '速记笔记',
-      builder: (ctx) => TextField(
-        controller: ctrl,
-        minLines: 3,
-        maxLines: 6,
-        decoration: const InputDecoration(
-          labelText: '记忆要点 / 口诀',
-          alignLabelWithHint: true,
-        ),
-      ),
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-          child: const Text('保存'),
-        ),
-      ],
+      builder: (ctx) => _SujiNoteModalBody(initialText: card.noteValue ?? ''),
     );
-    ctrl.dispose();
     if (saved == null || !mounted) return;
     try {
       await ref.read(qingMeiApiProvider).pbSaveNote(
@@ -429,10 +412,18 @@ class _SujiPracticeViewState extends ConsumerState<SujiPracticeView> {
 
   @override
   Widget build(BuildContext context) {
-    final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz && !_loading) {
-      Future.microtask(_loadOverview);
-    }
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        setState(() {
+          _expandedSubjectId = null;
+          _childrenCache.clear();
+          _loadingChildrenIds.clear();
+          _activeSet = null;
+        });
+        _loadOverview();
+      }
+    });
+    ref.watch(activeBusinessTypeProvider);
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;
 
@@ -809,6 +800,65 @@ class _MetricBox extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SujiNoteModalBody extends StatefulWidget {
+  const _SujiNoteModalBody({required this.initialText});
+
+  final String initialText;
+
+  @override
+  State<_SujiNoteModalBody> createState() => _SujiNoteModalBodyState();
+}
+
+class _SujiNoteModalBodyState extends State<_SujiNoteModalBody> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextField(
+          controller: _ctrl,
+          minLines: 3,
+          maxLines: 6,
+          decoration: const InputDecoration(
+            labelText: '记忆要点 / 口诀',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

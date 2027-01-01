@@ -1,7 +1,8 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-import '../core/utils/formatters.dart';
+import '../core/controllers/controllers.dart';
 
 /// 100% native Flutter HTML renderer (zero WebView), respecting dynamic `fontScale`
 /// and active Light/Dark or CBT text colors.
@@ -19,6 +20,18 @@ class RichHtmlView extends StatelessWidget {
   final Color? textColor;
   final double lineHeight;
 
+  Future<bool> _handleTapUrl(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') return false;
+    try {
+      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final trimmed = html.trim();
@@ -28,6 +41,7 @@ class RichHtmlView extends StatelessWidget {
     return SelectionArea(
       child: HtmlWidget(
         trimmed,
+        onTapUrl: _handleTapUrl,
         textStyle: TextStyle(
           fontSize: fontSize,
           height: lineHeight,
@@ -75,19 +89,26 @@ class HighlightableCaseText extends StatefulWidget {
 }
 
 class _HighlightableCaseTextState extends State<HighlightableCaseText> {
-  final Set<int> _highlighted = <int>{};
+  final CaseTextHighlightController _highlightCtrl =
+      CaseTextHighlightController();
 
-  List<String> _splitSentences(String rawHtml) {
-    final plain = stripHtmlTags(rawHtml);
-    if (plain.isEmpty) return const [];
-    final regex = RegExp(r'[^。！？；\n]+[。！？；\n]*');
-    final matches = regex.allMatches(plain).map((m) => m.group(0)!).toList();
-    return matches.isEmpty ? [plain] : matches;
+  @override
+  void initState() {
+    super.initState();
+    _highlightCtrl.syncHtml(widget.html);
+  }
+
+  @override
+  void didUpdateWidget(covariant HighlightableCaseText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.html != widget.html) {
+      _highlightCtrl.syncHtml(widget.html);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final sentences = _splitSentences(widget.html);
+    final sentences = _highlightCtrl.sentences;
     if (sentences.isEmpty) return const SizedBox.shrink();
 
     return Column(
@@ -98,20 +119,22 @@ class _HighlightableCaseTextState extends State<HighlightableCaseText> {
             Icon(
               Icons.border_color_rounded,
               size: 15,
-              color: widget.mutedColor ?? widget.textColor.withValues(alpha: 0.65),
+              color:
+                  widget.mutedColor ?? widget.textColor.withValues(alpha: 0.65),
             ),
             const SizedBox(width: 6),
             Text(
-              '点击句子高亮标注（${_highlighted.length}）',
+              '点击句子高亮标注（${_highlightCtrl.highlightedCount}）',
               style: TextStyle(
                 fontSize: 12,
-                color: widget.mutedColor ?? widget.textColor.withValues(alpha: 0.65),
+                color: widget.mutedColor ??
+                    widget.textColor.withValues(alpha: 0.65),
               ),
             ),
             const Spacer(),
-            if (_highlighted.isNotEmpty)
+            if (_highlightCtrl.hasHighlights)
               TextButton.icon(
-                onPressed: () => setState(_highlighted.clear),
+                onPressed: () => setState(_highlightCtrl.clear),
                 icon: const Icon(Icons.layers_clear_rounded, size: 15),
                 label: const Text('清除'),
                 style: TextButton.styleFrom(
@@ -127,18 +150,13 @@ class _HighlightableCaseTextState extends State<HighlightableCaseText> {
           children: [
             for (int i = 0; i < sentences.length; i++)
               GestureDetector(
-                onTap: () {
-                  setState(() {
-                    if (!_highlighted.remove(i)) {
-                      _highlighted.add(i);
-                    }
-                  });
-                },
+                onTap: () => setState(() => _highlightCtrl.toggle(i)),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 140),
-                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
                   decoration: BoxDecoration(
-                    color: _highlighted.contains(i)
+                    color: _highlightCtrl.isHighlighted(i)
                         ? widget.highlightColor
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(4),

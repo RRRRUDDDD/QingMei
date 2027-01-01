@@ -106,7 +106,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       ],
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
     setState(() => _clearingCache = true);
     try {
       final updated = await ref.read(qingMeiApiProvider).cacheClear();
@@ -146,7 +146,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
       ],
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
     setState(() => _loggingOut = true);
     await ref.read(sessionProvider.notifier).logout();
     if (!mounted) return;

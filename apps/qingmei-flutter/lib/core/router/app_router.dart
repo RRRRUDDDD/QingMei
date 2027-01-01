@@ -547,7 +547,8 @@ GoRouter createQingMeiRouter({
               final lessonId =
                   Uri.decodeComponent(state.pathParameters['lessonId'] ?? '');
               final courseId = state.uri.queryParameters['courseId'];
-              final specId = state.uri.queryParameters['specId'];
+              final specId = state.uri.queryParameters['specId'] ??
+                  state.uri.queryParameters['skuId'];
               final title = state.uri.queryParameters['title'];
               final isSubVideo =
                   state.uri.queryParameters['isSubVideo'] == 'true';

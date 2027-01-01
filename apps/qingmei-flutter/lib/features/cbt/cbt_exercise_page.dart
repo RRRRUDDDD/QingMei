@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -90,11 +91,14 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   late final TabController _phoneSubjectiveTabs;
 
   // Timer & Submission
-  int _elapsedSecs = 0;
+  final ValueNotifier<int> _elapsedSecsNotifier = ValueNotifier<int>(0);
   Timer? _timer;
-  Timer? _subSaveDebounce;
+  final KeyedDebounceManager<String> _subSaveDebouncer =
+      KeyedDebounceManager<String>();
   bool _submitting = false;
   PracticeReport? _report;
+
+  int get _elapsedSecs => _elapsedSecsNotifier.value;
 
   // Statute drawer state
   final _statuteSearchCtrl = TextEditingController();
@@ -113,11 +117,12 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   @override
   void dispose() {
     _timer?.cancel();
-    _subSaveDebounce?.cancel();
+    _subSaveDebouncer.dispose();
     _statuteDebounce?.cancel();
     _keyboardFocusNode.dispose();
     _statuteSearchCtrl.dispose();
     _phoneSubjectiveTabs.dispose();
+    _elapsedSecsNotifier.dispose();
     for (final ctrl in _subControllers.values) {
       ctrl.dispose();
     }
@@ -240,6 +245,13 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       }
       if (!mounted) return;
 
+      _subSaveDebouncer.cancelAll();
+      for (final ctrl in _subControllers.values) {
+        ctrl.dispose();
+      }
+      _subControllers.clear();
+      _undoStacks.clear();
+      _redoStacks.clear();
       _answers.clear();
       _subAnswers.clear();
       _markedIds.clear();
@@ -275,10 +287,10 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
         }
       }
 
+      _elapsedSecsNotifier.value = initialReport?.elapsedSecs ?? paper.elapsedSecs;
       setState(() {
         _paper = paper;
         _report = initialReport;
-        _elapsedSecs = initialReport?.elapsedSecs ?? paper.elapsedSecs;
         _currentIndex = 0;
         _loading = false;
       });
@@ -287,7 +299,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       if (initialReport == null) {
         _timer = Timer.periodic(const Duration(seconds: 1), (_) {
           if (mounted && _report == null) {
-            setState(() => _elapsedSecs += 1);
+            _elapsedSecsNotifier.value += 1;
           }
         });
       } else {
@@ -332,8 +344,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
       _redoStacks[key]?.clear();
     }
     setState(() {});
-    _subSaveDebounce?.cancel();
-    _subSaveDebounce = Timer(const Duration(milliseconds: 600), () {
+    _subSaveDebouncer.schedule(key, const Duration(milliseconds: 600), () {
       if (mounted) {
         _autoSaveAnswer(q.id, value, subQuestionId: subId);
       }
@@ -483,109 +494,53 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
   }
 
   Future<void> _openNoteModal(QuestionItem q) async {
-    final ctrl = TextEditingController(text: _notes[q.id] ?? '');
-    bool saving = false;
-
     await showAdaptiveDialogOrSheet<void>(
       context: context,
       title: '题目笔记',
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: ctrl,
-                  maxLines: 6,
-                  minLines: 4,
-                  maxLength: 1000,
-                  decoration: const InputDecoration(
-                    hintText: '写下解题思路或笔记...',
-                  ),
+      builder: (ctx) => _CbtNoteModalBody(
+        initialContent: _notes[q.id] ?? '',
+        onSave: (content) async {
+          final isUpdate = (_notes[q.id]?.trim().isNotEmpty == true);
+          final saved = await ref.read(qingMeiApiProvider).pbSaveNote(
+                SaveQuestionNoteRequest(
+                  questionId: q.id,
+                  content: content,
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      onPressed: saving ? null : () => Navigator.of(ctx).pop(),
-                      child: const Text('取消'),
-                    ),
-                    const SizedBox(width: 10),
-                    FilledButton(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              setModalState(() => saving = true);
-                              try {
-                                final isUpdate =
-                                    (_notes[q.id]?.trim().isNotEmpty == true);
-                                final saved = await ref
-                                    .read(qingMeiApiProvider)
-                                    .pbSaveNote(
-                                      SaveQuestionNoteRequest(
-                                        questionId: q.id,
-                                        content: ctrl.text.trim(),
-                                      ),
-                                      businessType:
-                                          ref.read(activeBusinessTypeProvider),
-                                      catalogId: _paper?.paperId ?? widget.paperId,
-                                      kindId: widget.kindId,
-                                      answerId: _paper?.recordId ?? widget.recordId,
-                                      isUpdate: isUpdate,
-                                    );
-                                if (mounted) {
-                                  setState(() => _notes[q.id] = saved.content);
-                                }
-                                if (ctx.mounted) Navigator.of(ctx).pop();
-                                if (mounted) {
-                                  showQingMeiSnackBar(context, '笔记已保存');
-                                }
-                              } catch (e) {
-                                setModalState(() => saving = false);
-                                if (mounted) {
-                                  showQingMeiSnackBar(
-                                    context,
-                                    e is ApiErrorDto ? e.message : '保存失败：$e',
-                                    isError: true,
-                                  );
-                                }
-                              }
-                            },
-                      child: saving
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Text('保存'),
-                    ),
-                  ],
-                ),
-              ],
+                businessType: ref.read(activeBusinessTypeProvider),
+                catalogId: _paper?.paperId ?? widget.paperId,
+                kindId: widget.kindId,
+                answerId: _paper?.recordId ?? widget.recordId,
+                isUpdate: isUpdate,
+              );
+          if (mounted) {
+            setState(() => _notes[q.id] = saved.content);
+            showQingMeiSnackBar(context, '笔记已保存');
+          }
+        },
+        onError: (e) {
+          if (mounted) {
+            showQingMeiSnackBar(
+              context,
+              e is ApiErrorDto ? e.message : '保存失败：$e',
+              isError: true,
             );
-          },
-        );
-      },
+          }
+        },
+      ),
     );
-    ctrl.dispose();
   }
 
   Future<void> _openTeacherVideoDialog(QuestionItem q) async {
     final videoId = q.videoId ?? q.id;
+    final videoSignFuture = ref.read(qingMeiApiProvider).pbTeacherVideoSign(
+          TeacherVideoSignRequest(questionId: q.id, videoId: videoId),
+        );
     await showAdaptiveDialogOrSheet<void>(
       context: context,
       title: '视频解析',
       builder: (ctx) {
         return FutureBuilder<TeacherVideoSignInfo>(
-          future: ref.read(qingMeiApiProvider).pbTeacherVideoSign(
-                TeacherVideoSignRequest(questionId: q.id, videoId: videoId),
-              ),
+          future: videoSignFuture,
           builder: (ctx, snap) {
             if (snap.connectionState == ConnectionState.waiting) {
               return const Padding(
@@ -765,6 +720,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
         }
       }
 
+      _subSaveDebouncer.flushAll();
       final report = await ref.read(qingMeiApiProvider).exerciseSubmitPaper(
             SubmitPracticeRequest(
               paperId: paper.paperId,
@@ -774,6 +730,7 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
             ),
           );
       if (!mounted) return;
+      _timer?.cancel();
       setState(() {
         _report = report;
         _submitting = false;
@@ -1215,12 +1172,15 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                   children: [
                     const Icon(Icons.timer_outlined, size: 15, color: Colors.white),
                     const SizedBox(width: 5),
-                    Text(
-                      formatDurationSecs(_elapsedSecs),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 12.5,
+                    ValueListenableBuilder<int>(
+                      valueListenable: _elapsedSecsNotifier,
+                      builder: (_, secs, _) => Text(
+                        formatDurationSecs(secs),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
                       ),
                     ),
                   ],
@@ -1401,11 +1361,14 @@ class _CbtExercisePageState extends ConsumerState<CbtExercisePage>
                           fontSize: 14,
                         ),
                       ),
-                      Text(
-                        '已用时 ${formatDurationSecs(_elapsedSecs)}',
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.85),
-                          fontSize: 11.5,
+                      ValueListenableBuilder<int>(
+                        valueListenable: _elapsedSecsNotifier,
+                        builder: (_, secs, _) => Text(
+                          '已用时 ${formatDurationSecs(secs)}',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.85),
+                            fontSize: 11.5,
+                          ),
                         ),
                       ),
                     ],
@@ -2772,6 +2735,95 @@ class _ReportStatChip extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CbtNoteModalBody extends StatefulWidget {
+  const _CbtNoteModalBody({
+    required this.initialContent,
+    required this.onSave,
+    required this.onError,
+  });
+
+  final String initialContent;
+  final Future<void> Function(String content) onSave;
+  final void Function(Object error) onError;
+
+  @override
+  State<_CbtNoteModalBody> createState() => _CbtNoteModalBodyState();
+}
+
+class _CbtNoteModalBodyState extends State<_CbtNoteModalBody> {
+  late final TextEditingController _ctrl;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialContent);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleSave() async {
+    setState(() => _saving = true);
+    try {
+      await widget.onSave(_ctrl.text.trim());
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+      widget.onError(e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextField(
+          controller: _ctrl,
+          maxLines: 6,
+          minLines: 4,
+          maxLength: 1000,
+          enabled: !_saving,
+          decoration: const InputDecoration(
+            hintText: '写下解题思路或笔记...',
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: _saving ? null : () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: _saving ? null : _handleSave,
+              child: _saving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('保存'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -284,33 +284,39 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
         '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
 
     Future<void> fetchDayTasks(
+      BuildContext modalCtx,
       TaskCalendarDay day,
       StateSetter setModalState,
     ) async {
       selectedDay = day;
       loadingDay = true;
       dayError = null;
-      setModalState(() {});
+      if (modalCtx.mounted) setModalState(() {});
       try {
         final list = await api.studyTodayTasks(
           date: day.date,
           productId: sku?.productId,
           skuId: sku?.skuId ?? _selectedSkuId,
         );
+        if (!modalCtx.mounted) return;
         dayTasks = list;
         loadingDay = false;
         setModalState(() {});
       } catch (e) {
+        if (!modalCtx.mounted) return;
         dayError = e;
         loadingDay = false;
         setModalState(() {});
       }
     }
 
-    Future<void> fetchMonth(StateSetter setModalState) async {
+    Future<void> fetchMonth(
+      BuildContext modalCtx,
+      StateSetter setModalState,
+    ) async {
       loadingMonth = true;
       monthError = null;
-      setModalState(() {});
+      if (modalCtx.mounted) setModalState(() {});
       try {
         final list = await api.studyTaskCalendar(
           fmtMonth(activeMonth),
@@ -318,6 +324,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
           skuId: sku?.skuId ?? _selectedSkuId,
           calendarType: 2,
         );
+        if (!modalCtx.mounted) return;
         days = list;
         loadingMonth = false;
         setModalState(() {});
@@ -331,9 +338,10 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
               orElse: () => list.first,
             ),
           );
-          await fetchDayTasks(pick, setModalState);
+          await fetchDayTasks(modalCtx, pick, setModalState);
         }
       } catch (e) {
+        if (!modalCtx.mounted) return;
         monthError = e;
         loadingMonth = false;
         setModalState(() {});
@@ -349,7 +357,9 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
         builder: (ctx, setModalState) {
           if (!initialized) {
             initialized = true;
-            Future.microtask(() => fetchMonth(setModalState));
+            Future.microtask(() {
+              if (ctx.mounted) fetchMonth(ctx, setModalState);
+            });
           }
           final cs = Theme.of(ctx).colorScheme;
           final ext = ctx.qmColors;
@@ -366,7 +376,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                         : () {
                             activeMonth = DateTime(
                                 activeMonth.year, activeMonth.month - 1);
-                            fetchMonth(setModalState);
+                            fetchMonth(ctx, setModalState);
                           },
                     icon: const Icon(Icons.chevron_left_rounded),
                   ),
@@ -387,7 +397,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                         : () {
                             final now = DateTime.now();
                             activeMonth = DateTime(now.year, now.month);
-                            fetchMonth(setModalState);
+                            fetchMonth(ctx, setModalState);
                           },
                     child: const Text('本月'),
                   ),
@@ -398,7 +408,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                         : () {
                             activeMonth = DateTime(
                                 activeMonth.year, activeMonth.month + 1);
-                            fetchMonth(setModalState);
+                            fetchMonth(ctx, setModalState);
                           },
                     icon: const Icon(Icons.chevron_right_rounded),
                   ),
@@ -466,7 +476,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                             ? d.date.substring(8)
                             : d.date);
                     return InkWell(
-                      onTap: () => fetchDayTasks(d, setModalState),
+                      onTap: () => fetchDayTasks(ctx, d, setModalState),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
                         decoration: BoxDecoration(
@@ -635,6 +645,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
     Object? loadErr;
 
     Future<void> fetchBook(
+      BuildContext modalCtx,
       StateSetter setModalState, {
       required bool reset,
     }) async {
@@ -643,7 +654,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
         loading = true;
         loadErr = null;
       }
-      setModalState(() {});
+      if (modalCtx.mounted) setModalState(() {});
       try {
         final res = await api.quizBookRecords(
           businessType: biz,
@@ -657,6 +668,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
           pageNum: targetPage,
           pageSize: 20,
         );
+        if (!modalCtx.mounted) return;
         if (reset) {
           records
             ..clear()
@@ -671,6 +683,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
         loadErr = null;
         setModalState(() {});
       } catch (e) {
+        if (!modalCtx.mounted) return;
         loading = false;
         loadErr = e;
         setModalState(() {});
@@ -686,7 +699,9 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
         builder: (ctx, setModalState) {
           if (!initialized) {
             initialized = true;
-            Future.microtask(() => fetchBook(setModalState, reset: true));
+            Future.microtask(() {
+              if (ctx.mounted) fetchBook(ctx, setModalState, reset: true);
+            });
           }
           final cs = Theme.of(ctx).colorScheme;
           final ext = ctx.qmColors;
@@ -701,7 +716,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                   selected: {section},
                   onSelectionChanged: (sel) {
                     section = sel.first;
-                    fetchBook(setModalState, reset: true);
+                    fetchBook(ctx, setModalState, reset: true);
                   },
                   segments: [
                     for (final s in QuizBookSection.values)
@@ -723,7 +738,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                         onSelected: (_) {
                           if (groupMode != m) {
                             groupMode = m;
-                            fetchBook(setModalState, reset: true);
+                            fetchBook(ctx, setModalState, reset: true);
                           }
                         },
                       ),
@@ -733,7 +748,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                       onSelected: (_) {
                         if (legalQuestionType != 0) {
                           legalQuestionType = 0;
-                          fetchBook(setModalState, reset: true);
+                          fetchBook(ctx, setModalState, reset: true);
                         }
                       },
                     ),
@@ -743,7 +758,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                       onSelected: (_) {
                         if (legalQuestionType != 1) {
                           legalQuestionType = 1;
-                          fetchBook(setModalState, reset: true);
+                          fetchBook(ctx, setModalState, reset: true);
                         }
                       },
                     ),
@@ -779,7 +794,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                           onSelected: (_) {
                             if (bookSubjectId != null) {
                               bookSubjectId = null;
-                              fetchBook(setModalState, reset: true);
+                              fetchBook(ctx, setModalState, reset: true);
                             }
                           },
                         ),
@@ -790,7 +805,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                             selected: bookSubjectId == sub.id,
                             onSelected: (sel) {
                               bookSubjectId = sel ? sub.id : null;
-                              fetchBook(setModalState, reset: true);
+                              fetchBook(ctx, setModalState, reset: true);
                             },
                           ),
                           const SizedBox(width: 6),
@@ -807,7 +822,7 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                   value: wrongOnlyHistory,
                   onChanged: (v) {
                     wrongOnlyHistory = v;
-                    fetchBook(setModalState, reset: true);
+                    fetchBook(ctx, setModalState, reset: true);
                   },
                 ),
               ],
@@ -923,7 +938,8 @@ class _QuizzesPageState extends ConsumerState<QuizzesPage> {
                 if (hasMore)
                   Center(
                     child: OutlinedButton(
-                      onPressed: () => fetchBook(setModalState, reset: false),
+                      onPressed: () =>
+                          fetchBook(ctx, setModalState, reset: false),
                       child: const Text('加载更多'),
                     ),
                   ),

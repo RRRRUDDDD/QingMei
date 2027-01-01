@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -17,8 +18,9 @@ class MyCoursesPage extends ConsumerStatefulWidget {
 }
 
 class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
+  final RequestGenerationGuard _coursesGuard = RequestGenerationGuard();
+  final RequestGenerationGuard _metaGuard = RequestGenerationGuard();
   CourseFilterTab _tab = CourseFilterTab.all;
-  BusinessType? _loadedBiz;
 
   List<CourseProductType> _myTypes = const [];
   String? _selectedProductType;
@@ -46,17 +48,18 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
   }
 
   Future<void> _loadFilterMeta() async {
+    final token = _metaGuard.next();
     final biz = ref.read(activeBusinessTypeProvider);
     final api = ref.read(qingMeiApiProvider);
     try {
       final types = await api.courseMyTypes(biz);
-      if (mounted) {
+      if (mounted && _metaGuard.isCurrent(token)) {
         setState(() => _myTypes = types);
       }
     } catch (_) {}
     try {
       final filters = await api.courseOpenFilters(biz);
-      if (mounted) {
+      if (mounted && _metaGuard.isCurrent(token)) {
         setState(() => _openFilters = filters);
       }
     } catch (_) {}
@@ -64,17 +67,20 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
 
   Future<void> _loadCourses({bool reset = true}) async {
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
+    final int token;
 
     if (reset) {
+      token = _coursesGuard.next();
       setState(() {
         _pageNum = 1;
         _loading = true;
+        _loadingMore = false;
         _error = null;
         _courses.clear();
       });
     } else {
-      if (_loadingMore || !_hasMore) return;
+      if (_loading || _loadingMore || !_hasMore) return;
+      token = _coursesGuard.current;
       setState(() => _loadingMore = true);
     }
 
@@ -98,7 +104,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
               pageNum: nextPage,
               pageSize: 20,
             );
-      if (!mounted) return;
+      if (!mounted || !_coursesGuard.isCurrent(token)) return;
       setState(() {
         _pageNum = page.pageNum;
         _total = page.total;
@@ -108,7 +114,7 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
         _loadingMore = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_coursesGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -128,24 +134,26 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz && !_loading) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          setState(() {
-            _selectedProductType = null;
-            _selectedOpenCategoryId = null;
-            _selectedOpenTeacherId = null;
-          });
-          _loadFilterMeta();
-          _loadCourses(reset: true);
-        }
-      });
-    }
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        setState(() {
+          _selectedProductType = null;
+          _selectedOpenCategoryId = null;
+          _selectedOpenTeacherId = null;
+        });
+        _loadFilterMeta();
+        _loadCourses(reset: true);
+      }
+    });
+    ref.watch(activeBusinessTypeProvider);
 
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
     final padH = isPhone ? 14.0 : 24.0;
+    final cols = QingMeiBreakpoints.isDesktop(width) || width >= 980
+        ? 3
+        : (isPhone || width < 560 ? 1 : 2);
+    final rowCount = (_courses.length + cols - 1) ~/ cols;
 
     return RefreshIndicator(
       onRefresh: () => _loadCourses(reset: true),
@@ -313,69 +321,48 @@ class _MyCoursesPageState extends ConsumerState<MyCoursesPage> {
           else
             SliverPadding(
               padding: EdgeInsets.fromLTRB(padH, 0, padH, 28),
-              sliver: SliverToBoxAdapter(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final w = constraints.maxWidth;
-                    final cols = QingMeiBreakpoints.isDesktop(width) || w >= 980
-                        ? 3
-                        : (QingMeiBreakpoints.isPhone(width) || w < 560 ? 1 : 2);
-                    const spacing = 14.0;
-                    final rows = <Widget>[];
-                    for (int i = 0; i < _courses.length; i += cols) {
-                      final slice = _courses.sublist(
-                        i,
-                        (i + cols).clamp(0, _courses.length),
-                      );
-                      rows.add(
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            for (int c = 0; c < cols; c++) ...[
-                              if (c > 0) const SizedBox(width: spacing),
-                              Expanded(
-                                child: c < slice.length
-                                    ? _CourseGridCard(
-                                        course: slice[c],
-                                        onTap: () => _openCourse(slice[c]),
-                                      )
-                                    : const SizedBox.shrink(),
-                              ),
-                            ],
-                          ],
+              sliver: SliverList.separated(
+                itemCount: rowCount + (_hasMore ? 1 : 0),
+                separatorBuilder: (_, _) => const SizedBox(height: 14),
+                itemBuilder: (context, rowIdx) {
+                  if (rowIdx == rowCount) {
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Center(
+                        child: OutlinedButton.icon(
+                          onPressed: _loadingMore
+                              ? null
+                              : () => _loadCourses(reset: false),
+                          icon: _loadingMore
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.expand_more_rounded, size: 19),
+                          label: Text(_loadingMore ? '加载中...' : '加载更多'),
                         ),
-                      );
-                      if (i + cols < _courses.length) {
-                        rows.add(const SizedBox(height: spacing));
-                      }
-                    }
-
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        ...rows,
-                        if (_hasMore) ...[
-                          const SizedBox(height: 18),
-                          Center(
-                            child: OutlinedButton.icon(
-                              onPressed: _loadingMore
-                                  ? null
-                                  : () => _loadCourses(reset: false),
-                              icon: _loadingMore
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(strokeWidth: 2),
-                                    )
-                                  : const Icon(Icons.expand_more_rounded, size: 19),
-                              label: Text(_loadingMore ? '加载中...' : '加载更多'),
-                            ),
-                          ),
-                        ],
-                      ],
+                      ),
                     );
-                  },
-                ),
+                  }
+                  final start = rowIdx * cols;
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (int c = 0; c < cols; c++) ...[
+                        if (c > 0) const SizedBox(width: 14),
+                        Expanded(
+                          child: start + c < _courses.length
+                              ? _CourseGridCard(
+                                  course: _courses[start + c],
+                                  onTap: () => _openCourse(_courses[start + c]),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
             ),
         ],

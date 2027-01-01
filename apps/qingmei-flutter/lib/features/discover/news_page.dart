@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -644,12 +645,12 @@ class _NewsFeedCard extends StatelessWidget {
                     const SizedBox(width: 12),
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: Image.network(
-                        item.coverUrl!,
+                      child: CachedNetworkImage(
+                        imageUrl: item.coverUrl!,
                         width: 82,
                         height: 68,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(
+                        errorWidget: (_, _, _) => Container(
                           width: 82,
                           height: 68,
                           color: ext.surfaceContainer,
@@ -862,11 +863,11 @@ class _NewsArticleBody extends StatelessWidget {
                   borderRadius: BorderRadius.circular(18),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 280),
-                    child: Image.network(
-                      summary.coverUrl!,
+                    child: CachedNetworkImage(
+                      imageUrl: summary.coverUrl!,
                       width: double.infinity,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      errorWidget: (_, _, _) => const SizedBox.shrink(),
                     ),
                   ),
                 ),

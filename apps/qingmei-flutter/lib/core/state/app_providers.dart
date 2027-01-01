@@ -22,16 +22,27 @@ final qingMeiApiProvider = Provider<QingMeiApi>((ref) {
 
 /// Global client preferences (persisted in SQLite via `prefs_get` / `prefs_save`).
 class PreferencesNotifier extends Notifier<ClientPreferences> {
+  int _version = 0;
+
   @override
-  ClientPreferences build() => const ClientPreferences();
+  ClientPreferences build() {
+    _version = 0;
+    return const ClientPreferences();
+  }
 
   Future<void> load() async {
+    final loadVersion = _version;
     try {
-      state = await ref.read(qingMeiApiProvider).prefsGet();
+      final loaded = await ref.read(qingMeiApiProvider).prefsGet();
+      // Discard stale load results if an `update()` occurred while loading.
+      if (loadVersion == _version) {
+        state = loaded;
+      }
     } catch (_) {}
   }
 
   Future<void> update(ClientPreferences next) async {
+    _version += 1;
     state = next;
     try {
       await ref.read(qingMeiApiProvider).prefsSave(next);
@@ -204,9 +215,17 @@ final playerFullscreenProvider =
 
 /// Initializes the Rust FFI layer once on app startup and hydrates preferences/session/sync.
 final appBootstrapProvider = FutureProvider<bool>((ref) async {
+  final transport = ref.read(qingMeiTransportProvider);
   final api = ref.read(qingMeiApiProvider);
-  final dir = await getApplicationSupportDirectory();
-  await api.initialize(dir.path);
+  try {
+    final dir = await getApplicationSupportDirectory();
+    await api.initialize(dir.path);
+  } catch (e, st) {
+    if (transport is NativeFfiTransport) {
+      transport.failInitialization(e, st);
+    }
+    rethrow;
+  }
   await ref.read(preferencesProvider.notifier).load();
   await ref.read(sessionProvider.notifier).refresh();
   await ref.read(syncSummaryProvider.notifier).refresh();

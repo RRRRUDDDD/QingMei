@@ -81,7 +81,9 @@ class _QingMeiAppState extends ConsumerState<QingMeiApp> {
   @override
   Widget build(BuildContext context) {
     if (!widget.skipBootstrap) {
-      ref.watch(appBootstrapProvider);
+      // Trigger and keep appBootstrapProvider alive without rebuilding the root
+      // MaterialApp/CupertinoApp when initialization resolves.
+      ref.listen<AsyncValue<bool>>(appBootstrapProvider, (_, _) {});
     }
     ref.listen<UiDesignStyle>(uiDesignStyleProvider, (_, next) {
       _rebuildRouterForStyle(next);

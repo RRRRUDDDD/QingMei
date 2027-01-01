@@ -29,9 +29,7 @@ Future<String?> showAliyunCaptchaDialog(
       region: region.isEmpty ? 'cn' : region,
       sceneId: sceneId.isEmpty ? '134iaoa7' : sceneId,
       prefix: prefix.isEmpty ? 'tc2dox' : prefix,
-      scriptUrl: (scriptUrl != null && scriptUrl.isNotEmpty)
-          ? scriptUrl
-          : 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js',
+      scriptUrl: QingMeiWebViewEnv.sanitizeAliyunCaptchaScriptUrl(scriptUrl),
       hintMessage: hintMessage,
     ),
   );
@@ -54,7 +52,10 @@ String buildAliyunCaptchaHtml({
   final safeRegion = jsonEncode(region);
   final safeSceneId = jsonEncode(sceneId);
   final safePrefix = jsonEncode(prefix);
-  final escapedScriptUrl = const HtmlEscape(HtmlEscapeMode.attribute).convert(scriptUrl);
+  final sanitizedScriptUrl =
+      QingMeiWebViewEnv.sanitizeAliyunCaptchaScriptUrl(scriptUrl);
+  final escapedScriptUrl =
+      const HtmlEscape(HtmlEscapeMode.attribute).convert(sanitizedScriptUrl);
 
   return '''
 <!DOCTYPE html>
@@ -263,12 +264,18 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
   InAppWebViewController? _webController;
   String? _windowsUrl;
   String? _androidHtml;
+  int _webViewGeneration = 0;
 
   bool _initializing = true;
   bool _completed = false;
   bool _showManualFallback = false;
   String? _errorMessage;
   final _manualParamCtrl = TextEditingController();
+
+  bool get _hasMountedWebView =>
+      !QingMeiWebViewEnv.isTestEnv &&
+      ((QingMeiWebViewEnv.isAndroid && _androidHtml != null) ||
+          (QingMeiWebViewEnv.isWindows && _windowsUrl != null));
 
   @override
   void initState() {
@@ -313,36 +320,65 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
 
     try {
       if (QingMeiWebViewEnv.isAndroid) {
-        if (_webController != null) {
-          await _webController!.loadData(
-            data: html,
-            baseUrl: WebUri('https://www.zhumavip.com/'),
-          );
-          if (mounted) setState(() => _initializing = false);
-        } else if (mounted) {
+        final ctrl = _webController;
+        if (ctrl != null && _androidHtml != null) {
+          try {
+            await ctrl.loadData(
+              data: html,
+              baseUrl: WebUri('https://www.zhumavip.com/'),
+            );
+            if (mounted) setState(() => _initializing = false);
+            return;
+          } catch (_) {
+            // Fall through to clean WebView remount if controller was invalidated.
+            _webController = null;
+            _webViewGeneration += 1;
+          }
+        }
+        if (mounted) {
           setState(() {
             _androidHtml = html;
             _initializing = false;
           });
         }
       } else if (QingMeiWebViewEnv.isWindows) {
-        final env = _windowsEnv ?? await QingMeiWebViewEnv.ensureWindowsEnvironment();
+        final env =
+            _windowsEnv ?? await QingMeiWebViewEnv.ensureWindowsEnvironment();
+        if (!mounted) return;
         if (env == null) {
-          if (mounted) {
-            setState(() {
-              _initializing = false;
-              _errorMessage = '当前系统未检测到 WebView2 运行时，请改用扫码登录或手动填写参数';
-              _showManualFallback = true;
-            });
-          }
+          setState(() {
+            _initializing = false;
+            _errorMessage = '当前系统未检测到 WebView2 运行时，请改用扫码登录或手动填写参数';
+            _showManualFallback = true;
+          });
           return;
         }
         final host = _loopbackHost ??= LoopbackHtmlHost();
         final url = await host.serve(html);
-        if (_webController != null) {
-          await _webController!.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
-          if (mounted) setState(() => _initializing = false);
-        } else if (mounted) {
+        if (!mounted) {
+          unawaited(host.close());
+          if (identical(_loopbackHost, host)) {
+            _loopbackHost = null;
+          }
+          return;
+        }
+        final ctrl = _webController;
+        if (ctrl != null && _windowsUrl != null) {
+          try {
+            await ctrl.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+            if (mounted) {
+              setState(() {
+                _windowsUrl = url;
+                _initializing = false;
+              });
+            }
+            return;
+          } catch (_) {
+            _webController = null;
+            _webViewGeneration += 1;
+          }
+        }
+        if (mounted) {
           setState(() {
             _windowsEnv = env;
             _windowsUrl = url;
@@ -567,6 +603,78 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
   }
 
   Widget _buildWebViewContent(ColorScheme cs) {
+    if (_hasMountedWebView) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          InAppWebView(
+            key: ValueKey<int>(_webViewGeneration),
+            webViewEnvironment: _windowsEnv,
+            initialUrlRequest: _windowsUrl != null
+                ? URLRequest(url: WebUri(_windowsUrl!))
+                : null,
+            initialData: _androidHtml != null
+                ? InAppWebViewInitialData(
+                    data: _androidHtml!,
+                    baseUrl: WebUri('https://www.zhumavip.com/'),
+                    mimeType: 'text/html',
+                    encoding: 'utf-8',
+                  )
+                : null,
+            initialSettings: InAppWebViewSettings(
+              javaScriptEnabled: true,
+              transparentBackground: false,
+              useHybridComposition: true,
+              supportZoom: false,
+              useShouldOverrideUrlLoading: true,
+            ),
+            shouldOverrideUrlLoading: (_, navigationAction) async {
+              return QingMeiWebViewEnv.captchaNavigationPolicy(
+                navigationAction,
+                loopbackPort: _loopbackHost?.port,
+              );
+            },
+            gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
+              Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
+            },
+            onWebViewCreated: (controller) {
+              _webController = controller;
+              controller.addJavaScriptHandler(
+                handlerName: 'QingMeiCaptcha',
+                callback: (args) {
+                  if (args.isNotEmpty) {
+                    _handleBridgeMessage(args.first);
+                  }
+                  return null;
+                },
+              );
+            },
+            onReceivedError: (_, request, error) {
+              if (request.isForMainFrame == true && mounted && !_completed) {
+                setState(() {
+                  _errorMessage = '验证页面加载失败（${error.type}）';
+                });
+              }
+            },
+          ),
+          if (_initializing)
+            ColoredBox(
+              color: cs.surface.withValues(alpha: 0.78),
+              child: const Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(strokeWidth: 2.5),
+                    SizedBox(height: 12),
+                    Text('加载中...'),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
     if (_initializing) {
       return const Center(
         child: Column(
@@ -577,53 +685,6 @@ class _AliyunCaptchaDialogState extends State<_AliyunCaptchaDialog> {
             Text('加载中...'),
           ],
         ),
-      );
-    }
-
-    if (!QingMeiWebViewEnv.isTestEnv &&
-        ((QingMeiWebViewEnv.isAndroid && _androidHtml != null) ||
-            (QingMeiWebViewEnv.isWindows && _windowsUrl != null))) {
-      return InAppWebView(
-        webViewEnvironment: _windowsEnv,
-        initialUrlRequest: _windowsUrl != null
-            ? URLRequest(url: WebUri(_windowsUrl!))
-            : null,
-        initialData: _androidHtml != null
-            ? InAppWebViewInitialData(
-                data: _androidHtml!,
-                baseUrl: WebUri('https://www.zhumavip.com/'),
-                mimeType: 'text/html',
-                encoding: 'utf-8',
-              )
-            : null,
-        initialSettings: InAppWebViewSettings(
-          javaScriptEnabled: true,
-          transparentBackground: false,
-          useHybridComposition: true,
-          supportZoom: false,
-        ),
-        gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
-          Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
-        },
-        onWebViewCreated: (controller) {
-          _webController = controller;
-          controller.addJavaScriptHandler(
-            handlerName: 'QingMeiCaptcha',
-            callback: (args) {
-              if (args.isNotEmpty) {
-                _handleBridgeMessage(args.first);
-              }
-              return null;
-            },
-          );
-        },
-        onReceivedError: (_, request, error) {
-          if (request.isForMainFrame == true && mounted && !_completed) {
-            setState(() {
-              _errorMessage = '验证页面加载失败（${error.type}）';
-            });
-          }
-        },
       );
     }
 

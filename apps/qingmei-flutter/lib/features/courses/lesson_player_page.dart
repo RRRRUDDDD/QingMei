@@ -92,7 +92,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   bool _loadingRank = false;
   Object? _rankError;
 
-  int _currentPositionSecs = 0;
+  final ValueNotifier<int> _positionSecsNotifier = ValueNotifier<int>(0);
 
   String get _effectiveCourseId =>
       (_resolvedCourseId != null && _resolvedCourseId!.isNotEmpty)
@@ -132,6 +132,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
   void dispose() {
     _tabController.dispose();
     _noteController.dispose();
+    _positionSecsNotifier.dispose();
     super.dispose();
   }
 
@@ -269,7 +270,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       setState(() {
         _playInfo = info;
         if (info.title.isNotEmpty) _activeLessonTitle = info.title;
-        _currentPositionSecs = startSecs;
+        _positionSecsNotifier.value = startSecs;
         _playerController.currentPositionSecs = startSecs;
         _loadingPlay = false;
       });
@@ -290,7 +291,7 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     await Future.wait([
       independentTasks,
       if (resolvedVideoId != null && resolvedVideoId.isNotEmpty)
-        _loadAiSummary(resolvedVideoId),
+        _loadAiSummary(resolvedVideoId, lessonId),
       _loadExercises(
         lessonId,
         videoId: resolvedVideoId,
@@ -388,20 +389,20 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
     }
   }
 
-  Future<void> _loadAiSummary(String fileId) async {
+  Future<void> _loadAiSummary(String fileId, String lessonId) async {
     setState(() {
       _loadingAi = true;
       _aiError = null;
     });
     try {
       final summary = await ref.read(qingMeiApiProvider).courseAiSummary(fileId);
-      if (!mounted) return;
+      if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
         _aiSummary = summary;
         _loadingAi = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _activeLessonId != lessonId) return;
       setState(() {
         _aiError = e;
         _loadingAi = false;
@@ -617,8 +618,8 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
         controller: _playerController,
         onHeartbeat: _handlePlaybackHeartbeat,
         onPositionChanged: (secs) {
-          if (mounted && secs != _currentPositionSecs) {
-            setState(() => _currentPositionSecs = secs);
+          if (mounted && secs != _positionSecsNotifier.value) {
+            _positionSecsNotifier.value = secs;
           }
         },
         onInsertTimestamp: _insertTimestampToNote,
@@ -655,13 +656,16 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
                           .titleMedium
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                    Text(
-                      '${formatDurationSecs(_currentPositionSecs)}'
-                      '${_playInfo != null && _playInfo!.durationSecs > 0 ? ' / ${formatDurationSecs(_playInfo!.durationSecs)}' : ''}',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                    ValueListenableBuilder<int>(
+                      valueListenable: _positionSecsNotifier,
+                      builder: (context, posSecs, _) => Text(
+                        '${formatDurationSecs(posSecs)}'
+                        '${_playInfo != null && _playInfo!.durationSecs > 0 ? ' / ${formatDurationSecs(_playInfo!.durationSecs)}' : ''}',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                      ),
                     ),
                   ],
                 ),
@@ -669,7 +673,11 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
               IconButton.outlined(
                 tooltip: '刷新',
                 visualDensity: VisualDensity.compact,
-                onPressed: () => _loadLessonBundle(_activeLessonId),
+                onPressed: () => _loadLessonBundle(
+                  _activeLessonId,
+                  isSubVideo: _activeIsSubVideo,
+                  isLive: _activeIsLive,
+                ),
                 icon: const Icon(Icons.refresh_rounded, size: 18),
               ),
             ],
@@ -811,8 +819,8 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
           controller: _playerController,
           onHeartbeat: _handlePlaybackHeartbeat,
           onPositionChanged: (secs) {
-            if (mounted && secs != _currentPositionSecs) {
-              setState(() => _currentPositionSecs = secs);
+            if (mounted && secs != _positionSecsNotifier.value) {
+              _positionSecsNotifier.value = secs;
             }
           },
           onInsertTimestamp: () {
@@ -1321,8 +1329,12 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
       return QingMeiErrorView(
         error: _aiError!,
         onRetry: fid != null && fid.isNotEmpty
-            ? () => _loadAiSummary(fid)
-            : () => _loadLessonBundle(_activeLessonId),
+            ? () => _loadAiSummary(fid, _activeLessonId)
+            : () => _loadLessonBundle(
+                  _activeLessonId,
+                  isSubVideo: _activeIsSubVideo,
+                  isLive: _activeIsLive,
+                ),
       );
     }
     final summary = _aiSummary;
@@ -1509,8 +1521,11 @@ class _LessonPlayerPageState extends ConsumerState<LessonPlayerPage>
               OutlinedButton.icon(
                 onPressed: _insertTimestampToNote,
                 icon: const Icon(Icons.more_time_rounded, size: 17),
-                label: Text(
-                  '插入时间 ${formatDurationSecs(_currentPositionSecs)}',
+                label: ValueListenableBuilder<int>(
+                  valueListenable: _positionSecsNotifier,
+                  builder: (_, posSecs, _) => Text(
+                    '插入时间 ${formatDurationSecs(posSecs)}',
+                  ),
                 ),
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,

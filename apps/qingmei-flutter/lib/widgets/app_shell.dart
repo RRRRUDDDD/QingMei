@@ -271,9 +271,11 @@ class _QingMeiAppShellState extends ConsumerState<QingMeiAppShell> {
       };
 
   Future<void> _openCommandPalette() async {
+    final biz = ref.read(activeBusinessTypeProvider);
     await showDialog<void>(
       context: context,
       builder: (ctx) => _CommandPaletteDialog(
+        businessType: biz,
         onNavigate: (route) {
           Navigator.of(ctx).pop();
           context.go(route);
@@ -978,12 +980,14 @@ class _UserChip extends StatelessWidget {
 
 class _CommandPaletteDialog extends StatefulWidget {
   const _CommandPaletteDialog({
+    required this.businessType,
     required this.onNavigate,
     required this.onCycleTheme,
     required this.onToggleExam,
     required this.onFlushSync,
   });
 
+  final BusinessType businessType;
   final ValueChanged<String> onNavigate;
   final VoidCallback onCycleTheme;
   final VoidCallback onToggleExam;
@@ -1007,6 +1011,10 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   Widget build(BuildContext context) {
     final q = _query.trim().toLowerCase();
     final matches = kAllNavDestinations.where((item) {
+      if (widget.businessType == BusinessType.fashuo &&
+          item.route == '/selected-case') {
+        return false;
+      }
       if (q.isEmpty) return true;
       return item.label.toLowerCase().contains(q) ||
           item.group.toLowerCase().contains(q) ||

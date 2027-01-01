@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -21,6 +22,8 @@ class DataReportPage extends ConsumerStatefulWidget {
 }
 
 class _DataReportPageState extends ConsumerState<DataReportPage> {
+  final RequestGenerationGuard _reportGuard = RequestGenerationGuard();
+  final RequestGenerationGuard _chapterGuard = RequestGenerationGuard();
   BusinessType? _loadedBiz;
   DataReportPeriod _period = DataReportPeriod.today;
   DataReportOverview? _overview;
@@ -38,6 +41,7 @@ class _DataReportPageState extends ConsumerState<DataReportPage> {
   }
 
   Future<void> _loadReport({DataReportPeriod? period}) async {
+    final token = _reportGuard.next();
     final targetPeriod = period ?? _period;
     final biz = ref.read(activeBusinessTypeProvider);
     setState(() {
@@ -49,7 +53,7 @@ class _DataReportPageState extends ConsumerState<DataReportPage> {
       final overview = await ref
           .read(qingMeiApiProvider)
           .qbReportOverview(biz, period: targetPeriod);
-      if (!mounted) return;
+      if (!mounted || !_reportGuard.isCurrent(token)) return;
       final tabIdx = _selectedTabIndex < overview.chapterTabs.length
           ? _selectedTabIndex
           : 0;
@@ -65,7 +69,7 @@ class _DataReportPageState extends ConsumerState<DataReportPage> {
         setState(() => _chapters = const []);
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_reportGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -77,18 +81,19 @@ class _DataReportPageState extends ConsumerState<DataReportPage> {
     BusinessType biz,
     DataReportChapterTab tab,
   ) async {
+    final token = _chapterGuard.next();
     setState(() => _loadingChapters = true);
     try {
       final list = await ref
           .read(qingMeiApiProvider)
           .qbReportChapters(biz, tab.questionTypeId, tab.catalogId);
-      if (!mounted) return;
+      if (!mounted || !_chapterGuard.isCurrent(token)) return;
       setState(() {
         _chapters = list;
         _loadingChapters = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || !_chapterGuard.isCurrent(token)) return;
       setState(() => _loadingChapters = false);
     }
   }
@@ -271,10 +276,12 @@ class _DataReportPageState extends ConsumerState<DataReportPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadReport();
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz && !_loading) {
-      Future.microtask(_loadReport);
-    }
 
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);

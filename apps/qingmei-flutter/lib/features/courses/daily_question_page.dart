@@ -107,282 +107,38 @@ class _CourseDailyQuestionPageState
         ? _header!.skuId
         : (widget.skuId ?? '');
 
-    DailyQuestionDetail? detail;
-    bool loading = true;
-    Object? loadErr;
-    bool submitting = false;
-    final answerCtrl = TextEditingController();
-
-    Future<void> fetchDetail(StateSetter setModalState) async {
-      loading = true;
-      loadErr = null;
-      setModalState(() {});
-      try {
-        detail = await api.courseDailyQuestionDetail(
-          item.id,
-          productId: widget.packageId,
-        );
-        loading = false;
-        setModalState(() {});
-      } catch (e) {
-        loadErr = e;
-        loading = false;
-        setModalState(() {});
-      }
-    }
-
-    bool init = false;
     await showAdaptiveDialogOrSheet<void>(
       context: context,
       title: '每日一题详情',
       maxDialogWidth: 680,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          if (!init) {
-            init = true;
-            Future.microtask(() => fetchDetail(setModalState));
-          }
-          final cs = Theme.of(ctx).colorScheme;
-          final ext = ctx.qmColors;
-          final q = detail?.question ?? item;
-          final answered = q.isAnswered || detail?.myAnswer != null;
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Chip(
-                    label: Text(answered ? '已作答' : '未作答'),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${q.answerCount} 人已参与',
-                    style:
-                        TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
-                  ),
-                  const Spacer(),
-                  if (q.questionTime != null)
-                    Text(
-                      formatTimestamp(q.questionTime),
-                      style:
-                          TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: ext.surfacePaper,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: ext.borderSubtle),
-                ),
-                child: RichHtmlView(
-                  html: q.questionHtml,
-                  fontSize: 14.5 * fontScale,
-                ),
-              ),
-              if (loading) ...[
-                const SizedBox(height: 18),
-                const Center(child: CircularProgressIndicator()),
-              ] else if (loadErr != null) ...[
-                const SizedBox(height: 12),
-                Text('加载详情失败：$loadErr', style: TextStyle(color: cs.error)),
-              ] else ...[
-                if (!answered) ...[
-                  const SizedBox(height: 14),
-                  if (detail?.isBanned == true)
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: cs.errorContainer,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        detail?.bannedMessage?.isNotEmpty == true
-                            ? detail!.bannedMessage!
-                            : '当前账号已被禁言，暂无法提交作答',
-                        style: TextStyle(color: cs.onErrorContainer),
-                      ),
-                    )
-                  else ...[
-                    TextField(
-                      controller: answerCtrl,
-                      enabled: !submitting,
-                      minLines: 4,
-                      maxLines: 8,
-                      decoration: const InputDecoration(
-                        labelText: '写下您的解答思路',
-                        hintText: '提交后即可解锁参考答案与同学作答...',
-                        alignLabelWithHint: true,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: FilledButton.icon(
-                        onPressed: submitting
-                            ? null
-                            : () async {
-                                final text = answerCtrl.text.trim();
-                                if (text.isEmpty) {
-                                  showQingMeiSnackBar(context, '请先填写作答内容',
-                                      isError: true);
-                                  return;
-                                }
-                                submitting = true;
-                                setModalState(() {});
-                                try {
-                                  await api.courseDailyQuestionSubmit(
-                                    DailyQuestionSubmitRequest(
-                                      questionId: q.id,
-                                      productId: widget.packageId,
-                                      skuId: resolvedSku,
-                                      userAnswer: text,
-                                    ),
-                                  );
-                                  submitting = false;
-                                  if (mounted) {
-                                    showQingMeiSnackBar(context, '作答提交成功');
-                                  }
-                                  await fetchDetail(setModalState);
-                                  await _load(reset: true);
-                                } catch (e) {
-                                  submitting = false;
-                                  setModalState(() {});
-                                  if (mounted) {
-                                    showQingMeiSnackBar(context, '提交失败：$e',
-                                        isError: true);
-                                  }
-                                }
-                              },
-                        icon: submitting
-                            ? const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2),
-                              )
-                            : const Icon(Icons.send_rounded, size: 17),
-                        label: Text(submitting ? '提交中...' : '提交作答'),
-                      ),
-                    ),
-                  ],
-                ] else ...[
-                  if (q.referenceAnswerHtml?.trim().isNotEmpty == true) ...[
-                    const SizedBox(height: 14),
-                    Text(
-                      '参考答案',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: ext.success,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: ext.successContainer.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: RichHtmlView(
-                        html: q.referenceAnswerHtml!,
-                        fontSize: 14 * fontScale,
-                      ),
-                    ),
-                  ],
-                  if (detail?.myAnswer != null) ...[
-                    const SizedBox(height: 14),
-                    Text(
-                      '我的作答',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: cs.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: cs.primaryContainer.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        detail!.myAnswer!.userAnswer,
-                        style: TextStyle(fontSize: 14 * fontScale),
-                      ),
-                    ),
-                  ],
-                  if (detail != null && detail!.otherAnswers.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Text(
-                      '同学作答（${detail!.otherAnswers.length}）',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    for (final peer in detail!.otherAnswers)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: ext.surfaceContainer,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(
-                                  peer.nickname,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const Spacer(),
-                                if (peer.answerTime != null)
-                                  Text(
-                                    formatTimestamp(peer.answerTime),
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: cs.onSurfaceVariant,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              peer.userAnswer,
-                              style: TextStyle(fontSize: 13.5 * fontScale),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ],
-              ],
-            ],
+      builder: (ctx) => _DailyQuestionDetailModalBody(
+        item: item,
+        packageId: widget.packageId,
+        resolvedSku: resolvedSku,
+        fontScale: fontScale,
+        fetchDetail: () => api.courseDailyQuestionDetail(
+          item.id,
+          productId: widget.packageId,
+        ),
+        onSubmitAnswer: (qId, text) async {
+          await api.courseDailyQuestionSubmit(
+            DailyQuestionSubmitRequest(
+              questionId: qId,
+              productId: widget.packageId,
+              skuId: resolvedSku,
+              userAnswer: text,
+            ),
           );
+          if (mounted) {
+            showQingMeiSnackBar(context, '作答提交成功');
+          }
+          await _load(reset: true);
+        },
+        onError: (msg) {
+          if (mounted) showQingMeiSnackBar(context, msg, isError: true);
         },
       ),
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('关闭'),
-        ),
-      ],
     );
-    answerCtrl.dispose();
   }
 
   @override
@@ -662,6 +418,297 @@ class _CourseDailyQuestionPageState
             ),
         ],
       ),
+    );
+  }
+}
+
+class _DailyQuestionDetailModalBody extends StatefulWidget {
+  const _DailyQuestionDetailModalBody({
+    required this.item,
+    required this.packageId,
+    required this.resolvedSku,
+    required this.fontScale,
+    required this.fetchDetail,
+    required this.onSubmitAnswer,
+    required this.onError,
+  });
+
+  final DailyQuestionItem item;
+  final String packageId;
+  final String resolvedSku;
+  final double fontScale;
+  final Future<DailyQuestionDetail> Function() fetchDetail;
+  final Future<void> Function(String questionId, String text) onSubmitAnswer;
+  final void Function(String message) onError;
+
+  @override
+  State<_DailyQuestionDetailModalBody> createState() =>
+      _DailyQuestionDetailModalBodyState();
+}
+
+class _DailyQuestionDetailModalBodyState
+    extends State<_DailyQuestionDetailModalBody> {
+  final TextEditingController _answerCtrl = TextEditingController();
+  DailyQuestionDetail? _detail;
+  bool _loading = true;
+  Object? _loadErr;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDetail();
+  }
+
+  @override
+  void dispose() {
+    _answerCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDetail() async {
+    setState(() {
+      _loading = true;
+      _loadErr = null;
+    });
+    try {
+      final d = await widget.fetchDetail();
+      if (!mounted) return;
+      setState(() {
+        _detail = d;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadErr = e;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _submit(String questionId) async {
+    final text = _answerCtrl.text.trim();
+    if (text.isEmpty) {
+      widget.onError('请先填写作答内容');
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      await widget.onSubmitAnswer(questionId, text);
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      await _loadDetail();
+    } catch (e) {
+      if (mounted) setState(() => _submitting = false);
+      widget.onError('提交失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final ext = context.qmColors;
+    final q = _detail?.question ?? widget.item;
+    final answered = q.isAnswered || _detail?.myAnswer != null;
+    final fontScale = widget.fontScale;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Chip(
+              label: Text(answered ? '已作答' : '未作答'),
+              visualDensity: VisualDensity.compact,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '${q.answerCount} 人已参与',
+              style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+            ),
+            const Spacer(),
+            if (q.questionTime != null)
+              Text(
+                formatTimestamp(q.questionTime),
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: ext.surfacePaper,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: ext.borderSubtle),
+          ),
+          child: RichHtmlView(
+            html: q.questionHtml,
+            fontSize: 14.5 * fontScale,
+          ),
+        ),
+        if (_loading) ...[
+          const SizedBox(height: 18),
+          const Center(child: CircularProgressIndicator()),
+        ] else if (_loadErr != null) ...[
+          const SizedBox(height: 12),
+          Text('加载详情失败：$_loadErr', style: TextStyle(color: cs.error)),
+        ] else ...[
+          if (!answered) ...[
+            const SizedBox(height: 14),
+            if (_detail?.isBanned == true)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: cs.errorContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  _detail?.bannedMessage?.isNotEmpty == true
+                      ? _detail!.bannedMessage!
+                      : '当前账号已被禁言，暂无法提交作答',
+                  style: TextStyle(color: cs.onErrorContainer),
+                ),
+              )
+            else ...[
+              TextField(
+                controller: _answerCtrl,
+                enabled: !_submitting,
+                minLines: 4,
+                maxLines: 8,
+                decoration: const InputDecoration(
+                  labelText: '写下您的解答思路',
+                  hintText: '提交后即可解锁参考答案与同学作答...',
+                  alignLabelWithHint: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.icon(
+                  onPressed: _submitting ? null : () => _submit(q.id),
+                  icon: _submitting
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.send_rounded, size: 17),
+                  label: Text(_submitting ? '提交中...' : '提交作答'),
+                ),
+              ),
+            ],
+          ] else ...[
+            if (q.referenceAnswerHtml?.trim().isNotEmpty == true) ...[
+              const SizedBox(height: 14),
+              Text(
+                '参考答案',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: ext.success,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: ext.successContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: RichHtmlView(
+                  html: q.referenceAnswerHtml!,
+                  fontSize: 14 * fontScale,
+                ),
+              ),
+            ],
+            if (_detail?.myAnswer != null) ...[
+              const SizedBox(height: 14),
+              Text(
+                '我的作答',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: cs.primary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer.withValues(alpha: 0.3),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  _detail!.myAnswer!.userAnswer,
+                  style: TextStyle(fontSize: 14 * fontScale),
+                ),
+              ),
+            ],
+            if (_detail != null && _detail!.otherAnswers.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Text(
+                '同学作答（${_detail!.otherAnswers.length}）',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 6),
+              for (final peer in _detail!.otherAnswers)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: ext.surfaceContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            peer.nickname,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const Spacer(),
+                          if (peer.answerTime != null)
+                            Text(
+                              formatTimestamp(peer.answerTime),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        peer.userAnswer,
+                        style: TextStyle(fontSize: 13.5 * fontScale),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ],
+        ],
+        const SizedBox(height: 14),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+        ),
+      ],
     );
   }
 }

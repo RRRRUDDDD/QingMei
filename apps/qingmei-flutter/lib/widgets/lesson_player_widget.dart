@@ -11,17 +11,43 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../core/controllers/controllers.dart';
 import '../core/models/course_models.dart';
 import '../core/state/app_providers.dart';
 import '../core/theme/qingmei_theme.dart';
 import '../core/utils/formatters.dart';
 import '../core/webview/webview_env.dart';
 
-/// Controller exposed to `LessonPlayerPage` so AI knowledge timestamps & notes can seek playback.
+/// Controller exposed to `LessonPlayerPage` and `CupertinoLessonPlayerPage` so
+/// AI knowledge timestamps & notes can seek or pause playback across both UI styles.
 class QingMeiLessonPlayerController {
   Future<void> Function(int seconds)? _seekCallback;
   Future<void> Function()? _pauseCallback;
   int currentPositionSecs = 0;
+
+  /// Attaches player callbacks (used by both Material and Cupertino player widgets).
+  void attach({
+    Future<void> Function(int seconds)? onSeek,
+    Future<void> Function()? onPause,
+  }) {
+    _seekCallback = onSeek;
+    _pauseCallback = onPause;
+  }
+
+  /// Detaches previously attached callbacks. When [onSeek]/[onPause] are supplied,
+  /// only clears matching callbacks so a disposing older player never clobbers a
+  /// newly attached player instance.
+  void detach({
+    Future<void> Function(int seconds)? onSeek,
+    Future<void> Function()? onPause,
+  }) {
+    if (onSeek == null || identical(_seekCallback, onSeek)) {
+      _seekCallback = null;
+    }
+    if (onPause == null || identical(_pauseCallback, onPause)) {
+      _pauseCallback = null;
+    }
+  }
 
   Future<void> seekTo(int seconds) async {
     currentPositionSecs = seconds;
@@ -583,6 +609,19 @@ String buildLessonPlayerHtml(
 
       window.__qmSeek = seekTo;
       window.__qmSeekBy = function (delta) { seekTo(getCurrentTime() + (Number(delta) || 0)); };
+      window.__qmSetRate = function (rate) {
+        var r = Number(rate);
+        if (!isFinite(r) || r <= 0) return;
+        currentRate = r;
+        try {
+          if (tcPlayer && typeof tcPlayer.playbackRate === 'function') {
+            tcPlayer.playbackRate(r);
+          } else if (directVideo) {
+            directVideo.playbackRate = r;
+          }
+          postToNative({ type: 'ratechange', rate: r });
+        } catch (e) {}
+      };
       window.__qmPause = function () {
         try {
           if (tcPlayer) tcPlayer.pause();
@@ -610,14 +649,7 @@ String buildLessonPlayerHtml(
 ''';
 }
 
-typedef LessonHeartbeatCallback = void Function({
-  required int positionSecs,
-  required int durationSecs,
-  required double playbackRate,
-  required bool isPaused,
-  required bool isEnded,
-  required int viewTimeMs,
-});
+typedef LessonHeartbeatCallback = LessonPlaybackHeartbeatCallback;
 
 /// Unified compliant lesson & teacher-video player built on `flutter_inappwebview`:
 /// - Hosts official TCPlayer v5.1.0 for encrypted Tencent Cloud VOD (zero DRM bypass) and
@@ -654,14 +686,10 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
       Uri.parse('https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/');
 
   bool _audioOnly = false;
-  bool _isPlaying = false;
   bool _isFullscreen = false;
-  int _positionSecs = 0;
-  int _durationSecs = 0;
-  double _playbackRate = 1.0;
-  bool _hasStartedPlayback = false;
-  DateTime? _lastHeartbeatAt;
-  Timer? _heartbeatTimer;
+  late final ValueNotifier<({int position, int duration})> _progressNotifier;
+  late final LessonHeartbeatManager _heartbeatManager;
+  PlayerFullscreenNotifier? _fullscreenNotifier;
 
   bool _preparing = true;
   bool _missingWebView2 = false;
@@ -673,42 +701,58 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
   String? _initialAndroidHtml;
   InAppWebViewController? _webController;
 
+  int get _positionSecs => _progressNotifier.value.position;
+  int get _durationSecs => _progressNotifier.value.duration;
+
+  void _setProgress({int? position, int? duration}) {
+    final cur = _progressNotifier.value;
+    final nextPos = position ?? cur.position;
+    final nextDur = (duration != null && duration > 0) ? duration : cur.duration;
+    if (nextPos != cur.position || nextDur != cur.duration) {
+      _progressNotifier.value = (position: nextPos, duration: nextDur);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _positionSecs = widget.playInfo.lastPlayPosition;
-    _durationSecs = widget.playInfo.durationSecs;
-    widget.controller?._seekCallback = _seekTo;
-    widget.controller?._pauseCallback = _pause;
+    _fullscreenNotifier = ref.read(playerFullscreenProvider.notifier);
+    _progressNotifier = ValueNotifier<({int position, int duration})>((
+      position: widget.playInfo.lastPlayPosition,
+      duration: widget.playInfo.durationSecs,
+    ));
+    _heartbeatManager = LessonHeartbeatManager(
+      onHeartbeat: widget.onHeartbeat,
+      initialPositionSecs: widget.playInfo.lastPlayPosition,
+      initialDurationSecs: widget.playInfo.durationSecs,
+    );
+    widget.controller?.currentPositionSecs = widget.playInfo.lastPlayPosition;
+    widget.controller?.attach(onSeek: _seekTo, onPause: _pause);
     _prepareInitialLoad();
   }
 
   @override
   void didUpdateWidget(covariant LessonPlayerWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _heartbeatManager.onHeartbeat = widget.onHeartbeat;
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller?._seekCallback = null;
-      oldWidget.controller?._pauseCallback = null;
-      widget.controller?._seekCallback = _seekTo;
-      widget.controller?._pauseCallback = _pause;
+      oldWidget.controller?.detach(onSeek: _seekTo, onPause: _pause);
+      widget.controller?.attach(onSeek: _seekTo, onPause: _pause);
     }
     if (oldWidget.playInfo.lessonId != widget.playInfo.lessonId ||
         oldWidget.playInfo.fileId != widget.playInfo.fileId ||
         oldWidget.playInfo.playUrl != widget.playInfo.playUrl) {
-      if (_hasStartedPlayback) {
-        _emitHeartbeat(
-          isPaused: true,
-          isEnded: false,
-          overrideCallback: oldWidget.onHeartbeat,
-        );
-      }
-      _stopHeartbeatTimer();
-      _positionSecs = widget.playInfo.lastPlayPosition;
-      _durationSecs = widget.playInfo.durationSecs;
+      _heartbeatManager.switchLesson(
+        nextPositionSecs: widget.playInfo.lastPlayPosition,
+        nextDurationSecs: widget.playInfo.durationSecs,
+        previousCallback: oldWidget.onHeartbeat,
+      );
+      _setProgress(
+        position: widget.playInfo.lastPlayPosition,
+        duration: widget.playInfo.durationSecs,
+      );
+      widget.controller?.currentPositionSecs = widget.playInfo.lastPlayPosition;
       _audioOnly = false;
-      _isPlaying = false;
-      _hasStartedPlayback = false;
-      _lastHeartbeatAt = null;
       _playerError = null;
       _setWakelock(false);
       _reloadCurrentPlayInfo();
@@ -717,12 +761,8 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
 
   @override
   void dispose() {
-    if (_hasStartedPlayback || _positionSecs > 0) {
-      _emitHeartbeat(isPaused: true, isEnded: true);
-    }
-    _stopHeartbeatTimer();
-    widget.controller?._seekCallback = null;
-    widget.controller?._pauseCallback = null;
+    _heartbeatManager.dispose();
+    widget.controller?.detach(onSeek: _seekTo, onPause: _pause);
     _setWakelock(false);
     if (_isFullscreen) {
       _restoreSystemAfterFullscreen(fromDispose: true);
@@ -730,43 +770,8 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
     unawaited(_loopbackHost?.close());
     _loopbackHost = null;
     _webController = null;
+    _progressNotifier.dispose();
     super.dispose();
-  }
-
-  void _startHeartbeatTimer() {
-    _heartbeatTimer?.cancel();
-    _lastHeartbeatAt ??= DateTime.now();
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 60), (_) {
-      if (!mounted || !_isPlaying) return;
-      _emitHeartbeat(isPaused: false, isEnded: false);
-    });
-  }
-
-  void _stopHeartbeatTimer() {
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
-  }
-
-  void _emitHeartbeat({
-    required bool isPaused,
-    required bool isEnded,
-    LessonHeartbeatCallback? overrideCallback,
-  }) {
-    final cb = overrideCallback ?? widget.onHeartbeat;
-    if (cb == null) return;
-    final now = DateTime.now();
-    final elapsedMs = _lastHeartbeatAt != null
-        ? now.difference(_lastHeartbeatAt!).inMilliseconds.clamp(1000, 60000)
-        : 60000;
-    _lastHeartbeatAt = now;
-    cb(
-      positionSecs: _positionSecs,
-      durationSecs: _durationSecs,
-      playbackRate: _playbackRate,
-      isPaused: isPaused,
-      isEnded: isEnded,
-      viewTimeMs: elapsedMs,
-    );
   }
 
   Future<void> _setWakelock(bool enabled) async {
@@ -809,24 +814,28 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
     try {
       if (QingMeiWebViewEnv.isWindows) {
         final env = await QingMeiWebViewEnv.ensureWindowsEnvironment();
+        if (!mounted) return;
         if (env == null) {
-          if (mounted) {
-            setState(() {
-              _preparing = false;
-              _missingWebView2 = true;
-            });
-          }
+          setState(() {
+            _preparing = false;
+            _missingWebView2 = true;
+          });
           return;
         }
         final host = _loopbackHost ??= LoopbackHtmlHost();
         final url = await host.serve(html);
-        if (mounted) {
-          setState(() {
-            _windowsEnv = env;
-            _initialWindowsUrl = url;
-            _preparing = false;
-          });
+        if (!mounted) {
+          unawaited(host.close());
+          if (identical(_loopbackHost, host)) {
+            _loopbackHost = null;
+          }
+          return;
         }
+        setState(() {
+          _windowsEnv = env;
+          _initialWindowsUrl = url;
+          _preparing = false;
+        });
       } else if (QingMeiWebViewEnv.isAndroid) {
         if (mounted) {
           setState(() {
@@ -870,9 +879,16 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
       if (QingMeiWebViewEnv.isWindows) {
         final host = _loopbackHost ??= LoopbackHtmlHost();
         final url = await host.serve(html);
-        await _webController!.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+        if (!mounted) {
+          unawaited(host.close());
+          if (identical(_loopbackHost, host)) {
+            _loopbackHost = null;
+          }
+          return;
+        }
+        await _webController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
       } else if (QingMeiWebViewEnv.isAndroid) {
-        await _webController!.loadData(
+        await _webController?.loadData(
           data: html,
           baseUrl: WebUri('https://www.zhumavip.com/'),
         );
@@ -895,45 +911,37 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
           final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
           widget.controller?.currentPositionSecs = pos;
           widget.onPositionChanged?.call(pos);
-          setState(() {
-            _positionSecs = pos;
-            if (dur > 0) _durationSecs = dur;
-          });
+          _heartbeatManager.onTimeUpdate(
+            positionSecs: pos,
+            durationSecs: dur > 0 ? dur : null,
+          );
+          _setProgress(position: pos, duration: dur > 0 ? dur : null);
         case 'duration':
           final dur = (decoded['duration'] as num?)?.toInt() ?? 0;
-          if (dur > 0) setState(() => _durationSecs = dur);
+          if (dur > 0) {
+            _heartbeatManager.onDurationChanged(dur);
+            _setProgress(duration: dur);
+          }
         case 'ratechange':
           final rate = (decoded['rate'] as num?)?.toDouble();
           if (rate != null && rate > 0) {
-            _playbackRate = rate;
+            _heartbeatManager.onRateChanged(rate);
           }
         case 'playing':
           final playing = decoded['playing'] == true;
-          if (playing != _isPlaying) {
-            setState(() => _isPlaying = playing);
+          if (playing != _heartbeatManager.isPlaying) {
             unawaited(_setWakelock(playing));
-            if (playing) {
-              _hasStartedPlayback = true;
-              _lastHeartbeatAt = DateTime.now();
-              _startHeartbeatTimer();
-            } else {
-              _stopHeartbeatTimer();
-              if (_hasStartedPlayback) {
-                _emitHeartbeat(isPaused: true, isEnded: false);
-              }
-            }
+            _heartbeatManager.onPlayingChanged(playing);
           }
         case 'ended':
           final pos = (decoded['position'] as num?)?.toInt() ?? _positionSecs;
           final dur = (decoded['duration'] as num?)?.toInt() ?? _durationSecs;
-          _stopHeartbeatTimer();
-          setState(() {
-            _isPlaying = false;
-            _positionSecs = pos;
-            if (dur > 0) _durationSecs = dur;
-          });
+          _setProgress(position: pos, duration: dur > 0 ? dur : null);
           unawaited(_setWakelock(false));
-          _emitHeartbeat(isPaused: true, isEnded: true);
+          _heartbeatManager.onEnded(
+            positionSecs: pos,
+            durationSecs: dur > 0 ? dur : null,
+          );
         case 'error':
           final msg = decoded['message']?.toString();
           if (msg != null && msg.isNotEmpty) {
@@ -958,7 +966,7 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
       ]));
     } else if (QingMeiWebViewEnv.isWindows) {
       if (!widget.compact) {
-        ref.read(playerFullscreenProvider.notifier).setFullscreen(true);
+        _fullscreenNotifier?.setFullscreen(true);
       }
       try {
         WindowManager.instance.getCurrent()?.isFullScreen = true;
@@ -988,21 +996,28 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
         WindowManager.instance.getCurrent()?.isFullScreen = false;
       } catch (_) {}
       if (!widget.compact) {
+        final notifier = _fullscreenNotifier;
+        if (notifier == null) return;
         if (fromDispose) {
-          // Defer provider mutation out of dispose lifecycle.
-          final notifier = ref.read(playerFullscreenProvider.notifier);
-          Future.microtask(() => notifier.setFullscreen(false));
+          // Defer provider mutation out of dispose lifecycle using cached notifier.
+          Future.microtask(() {
+            try {
+              notifier.setFullscreen(false);
+            } catch (_) {}
+          });
         } else {
-          ref.read(playerFullscreenProvider.notifier).setFullscreen(false);
+          notifier.setFullscreen(false);
         }
       }
     }
   }
 
   Future<void> _seekTo(int seconds) async {
+    if (!mounted) return;
     final maxSecs = _durationSecs > 0 ? _durationSecs : 86400;
     final target = seconds.clamp(0, maxSecs);
-    setState(() => _positionSecs = target);
+    _setProgress(position: target);
+    _heartbeatManager.onTimeUpdate(positionSecs: target);
     widget.controller?.currentPositionSecs = target;
     widget.onPositionChanged?.call(target);
     if (_webController != null) {
@@ -1112,12 +1127,15 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
                       icon: const Icon(Icons.fast_forward_rounded, size: 19),
                     ),
                     const SizedBox(width: 10),
-                    Text(
-                      '${formatDurationSecs(_positionSecs)} / ${formatDurationSecs(_durationSecs)}',
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            fontWeight: FontWeight.w600,
-                          ),
+                    ValueListenableBuilder<({int position, int duration})>(
+                      valueListenable: _progressNotifier,
+                      builder: (context, progress, _) => Text(
+                        '${formatDurationSecs(progress.position)} / ${formatDurationSecs(progress.duration)}',
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
                     ),
                   ],
                 ),
@@ -1257,7 +1275,14 @@ class _LessonPlayerWidgetState extends ConsumerState<LessonPlayerWidget> {
           useHybridComposition: true,
           disableContextMenu: true,
           supportZoom: false,
+          useShouldOverrideUrlLoading: true,
         ),
+        shouldOverrideUrlLoading: (_, navigationAction) async {
+          return QingMeiWebViewEnv.playerNavigationPolicy(
+            navigationAction,
+            loopbackPort: _loopbackHost?.port,
+          );
+        },
         gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{
           Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
         },

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -16,7 +17,7 @@ class QuestionBankPage extends ConsumerStatefulWidget {
 }
 
 class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
-  BusinessType? _loadedBiz;
+  final RequestGenerationGuard _requestGuard = RequestGenerationGuard();
   int _activeSegment = 0; // 0: 考点刷题, 1: 历年真题, 2: 自由组卷
 
   // Lobby & Catalog
@@ -64,8 +65,8 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
   }
 
   Future<void> _loadAllForCurrentBiz() async {
+    final token = _requestGuard.next();
     final biz = ref.read(activeBusinessTypeProvider);
-    _loadedBiz = biz;
     _selectedLobbyTab = null;
     _expandedSubjectIds.clear();
     _subjectTrees.clear();
@@ -75,13 +76,14 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     _selectedSmartDifficulty = null;
 
     await Future.wait([
-      _loadLobby(biz),
-      _loadPastExams(biz),
-      _loadSmartVolumes(biz),
+      _loadLobby(biz, token: token),
+      _loadPastExams(biz, token: token),
+      _loadSmartVolumes(biz, token: token),
     ]);
   }
 
-  Future<void> _loadLobby(BusinessType biz) async {
+  Future<void> _loadLobby(BusinessType biz, {int? token}) async {
+    final gen = token ?? _requestGuard.current;
     if (mounted) {
       setState(() {
         _loadingLobby = true;
@@ -90,13 +92,13 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     }
     try {
       final lobby = await ref.read(qingMeiApiProvider).qbLobby(biz);
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _lobby = lobby;
         _loadingLobby = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _lobbyError = e;
         _loadingLobby = false;
@@ -104,7 +106,8 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     }
   }
 
-  Future<void> _loadPastExams(BusinessType biz) async {
+  Future<void> _loadPastExams(BusinessType biz, {int? token}) async {
+    final gen = token ?? _requestGuard.current;
     if (mounted) {
       setState(() {
         _loadingPastExams = true;
@@ -115,13 +118,13 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
       final groups = await ref
           .read(qingMeiApiProvider)
           .qbPastExams(biz, isSubjective: _pastExamsSubjective);
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _pastExams = groups;
         _loadingPastExams = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _pastExamsError = e;
         _loadingPastExams = false;
@@ -129,7 +132,8 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
     }
   }
 
-  Future<void> _loadSmartVolumes(BusinessType biz) async {
+  Future<void> _loadSmartVolumes(BusinessType biz, {int? token}) async {
+    final gen = token ?? _requestGuard.current;
     if (mounted) {
       setState(() {
         _loadingSmart = true;
@@ -142,7 +146,7 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
         api.qbSmartVolumeFilters(biz),
         api.qbSmartVolumes(biz),
       ]);
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(gen)) return;
       setState(() {
         _smartFilters = results[0] as SmartVolumeFilterOptions;
         _smartVolumes = results[1] as List<SmartVolumeCatalogItem>;
@@ -277,147 +281,22 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
   }
 
   Future<void> _showPracticeSettingsModal() async {
-    int count = _practiceSettings.questionCount;
-    bool excludeDone = _practiceSettings.excludeDone;
-    bool onlyWrong = _practiceSettings.onlyWrong;
-    bool deduplicateKnowledge = _practiceSettings.deduplicateKnowledge;
-    final startYearCtrl = TextEditingController(
-      text: _practiceSettings.startYear?.toString() ?? '',
-    );
-    final endYearCtrl = TextEditingController(
-      text: _practiceSettings.endYear?.toString() ?? '',
-    );
-
-    final confirmed = await showAdaptiveDialogOrSheet<bool>(
+    final nextSettings = await showAdaptiveDialogOrSheet<PracticeSettings>(
       context: context,
       title: '刷题设置',
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '每次抽题：$count 题',
-                  style: Theme.of(ctx)
-                      .textTheme
-                      .titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final n in [10, 15, 20, 30, 50])
-                      ChoiceChip(
-                        label: Text('$n 题'),
-                        selected: count == n,
-                        onSelected: (_) => setModalState(() => count = n),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('跳过已做题目'),
-                  value: excludeDone,
-                  onChanged: (v) => setModalState(() => excludeDone = v),
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('仅刷错题'),
-                  value: onlyWrong,
-                  onChanged: (v) => setModalState(() => onlyWrong = v),
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('考点去重'),
-                  value: deduplicateKnowledge,
-                  onChanged: (v) =>
-                      setModalState(() => deduplicateKnowledge = v),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '年份范围（选填）',
-                  style: Theme.of(ctx)
-                      .textTheme
-                      .titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: startYearCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: '起始年份',
-                          hintText: '如 2018',
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 10),
-                      child: Text('至'),
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: endYearCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: '结束年份',
-                          hintText: '如 2025',
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            );
-          },
-        );
-      },
-      actionsBuilder: (ctx) => [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: const Text('保存'),
-        ),
-      ],
+      builder: (ctx) => _PracticeSettingsModalBody(initial: _practiceSettings),
     );
 
-    if (confirmed == true && mounted) {
-      final startYear = int.tryParse(startYearCtrl.text.trim());
-      final endYear = int.tryParse(endYearCtrl.text.trim());
-      setState(() {
-        _practiceSettings = PracticeSettings(
-          questionCount: count,
-          startYear: startYear,
-          endYear: endYear,
-          excludeDone: excludeDone,
-          onlyWrong: onlyWrong,
-          deduplicateKnowledge: deduplicateKnowledge,
-        );
-      });
+    if (nextSettings != null && mounted) {
+      setState(() => _practiceSettings = nextSettings);
       final prefs = ref.read(preferencesProvider);
       await ref
           .read(preferencesProvider.notifier)
-          .update(prefs.copyWith(defaultQuestionCount: count));
+          .update(prefs.copyWith(defaultQuestionCount: nextSettings.questionCount));
       if (mounted) {
-        showQingMeiSnackBar(context, '已保存（每次 $count 题）');
+        showQingMeiSnackBar(context, '已保存（每次 ${nextSettings.questionCount} 题）');
       }
     }
-
-    startYearCtrl.dispose();
-    endYearCtrl.dispose();
   }
 
   Future<void> _showClearRecordsModal() async {
@@ -559,7 +438,9 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
                                   _loadAllForCurrentBiz();
                                 }
                               } catch (e) {
-                                setModalState(() => submitting = false);
+                                if (ctx.mounted) {
+                                  setModalState(() => submitting = false);
+                                }
                                 if (mounted) {
                                   showQingMeiSnackBar(
                                     context,
@@ -593,10 +474,12 @@ class _QuestionBankPageState extends ConsumerState<QuestionBankPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != null && prev != next) {
+        _loadAllForCurrentBiz();
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
-    if (_loadedBiz != null && _loadedBiz != biz) {
-      Future.microtask(_loadAllForCurrentBiz);
-    }
 
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
@@ -1734,6 +1617,162 @@ class _PastExamRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PracticeSettingsModalBody extends StatefulWidget {
+  const _PracticeSettingsModalBody({required this.initial});
+
+  final PracticeSettings initial;
+
+  @override
+  State<_PracticeSettingsModalBody> createState() =>
+      _PracticeSettingsModalBodyState();
+}
+
+class _PracticeSettingsModalBodyState
+    extends State<_PracticeSettingsModalBody> {
+  late int _count;
+  late bool _excludeDone;
+  late bool _onlyWrong;
+  late bool _deduplicateKnowledge;
+  late final TextEditingController _startYearCtrl;
+  late final TextEditingController _endYearCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _count = widget.initial.questionCount;
+    _excludeDone = widget.initial.excludeDone;
+    _onlyWrong = widget.initial.onlyWrong;
+    _deduplicateKnowledge = widget.initial.deduplicateKnowledge;
+    _startYearCtrl = TextEditingController(
+      text: widget.initial.startYear?.toString() ?? '',
+    );
+    _endYearCtrl = TextEditingController(
+      text: widget.initial.endYear?.toString() ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _startYearCtrl.dispose();
+    _endYearCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '每次抽题：$_count 题',
+          style: Theme.of(context)
+              .textTheme
+              .titleSmall
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final n in [10, 15, 20, 30, 50])
+              ChoiceChip(
+                label: Text('$n 题'),
+                selected: _count == n,
+                onSelected: (_) => setState(() => _count = n),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('跳过已做题目'),
+          value: _excludeDone,
+          onChanged: (v) => setState(() => _excludeDone = v),
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('仅刷错题'),
+          value: _onlyWrong,
+          onChanged: (v) => setState(() => _onlyWrong = v),
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('考点去重'),
+          value: _deduplicateKnowledge,
+          onChanged: (v) => setState(() => _deduplicateKnowledge = v),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          '年份范围（选填）',
+          style: Theme.of(context)
+              .textTheme
+              .titleSmall
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _startYearCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '起始年份',
+                  hintText: '如 2018',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10),
+              child: Text('至'),
+            ),
+            Expanded(
+              child: TextField(
+                controller: _endYearCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '结束年份',
+                  hintText: '如 2025',
+                  isDense: true,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(context).pop(
+                  PracticeSettings(
+                    questionCount: _count,
+                    startYear: int.tryParse(_startYearCtrl.text.trim()),
+                    endYear: int.tryParse(_endYearCtrl.text.trim()),
+                    excludeDone: _excludeDone,
+                    onlyWrong: _onlyWrong,
+                    deduplicateKnowledge: _deduplicateKnowledge,
+                  ),
+                );
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

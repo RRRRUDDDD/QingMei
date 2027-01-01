@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -16,8 +17,7 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage> {
-  BusinessType? _loadedBiz;
-  bool? _loadedAuth;
+  final RequestGenerationGuard _requestGuard = RequestGenerationGuard();
   bool _loading = true;
   Object? _error;
 
@@ -34,10 +34,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> _loadAll() async {
+    final token = _requestGuard.next();
     final session = ref.read(sessionProvider);
     final biz = session.businessType;
-    _loadedBiz = biz;
-    _loadedAuth = session.isAuthenticated;
 
     if (mounted) {
       setState(() {
@@ -52,48 +51,47 @@ class _HomePageState extends ConsumerState<HomePage> {
     QuestionBankLobby? lobby;
     List<TodayTaskItem> tasks = const [];
     List<ExperiencePostSummary> expPosts = const [];
-    Object? fatalError;
+    int successCount = 0;
+    Object? firstError;
 
     Future<void> safeCall(Future<void> Function() task) async {
       try {
         await task();
-      } catch (_) {}
+        successCount += 1;
+      } catch (e) {
+        firstError ??= e;
+      }
     }
 
-    try {
-      await Future.wait([
-        safeCall(() async => await api.sessionGetBusinessTypes()),
-        safeCall(() async => express = await api.sessionNavbarExpress(biz)),
-        safeCall(() async => lobby = await api.qbLobby(biz)),
+    await Future.wait([
+      safeCall(() async => express = await api.sessionNavbarExpress(biz)),
+      safeCall(() async => lobby = await api.qbLobby(biz)),
+      safeCall(() async {
+        final res = await api.expList(
+          businessType: biz,
+          pageNum: 1,
+          pageSize: 4,
+        );
+        expPosts = res.records;
+      }),
+      if (session.isAuthenticated) ...[
+        safeCall(() async => stats = await api.pbStats(biz)),
         safeCall(() async {
-          final res = await api.expList(
-            businessType: biz,
-            pageNum: 1,
-            pageSize: 4,
+          tasks = await api.studyTodayTasks(
+            date: formatIsoDate(DateTime.now()),
           );
-          expPosts = res.records;
         }),
-        if (session.isAuthenticated) ...[
-          safeCall(() async => stats = await api.pbStats(biz)),
-          safeCall(() async {
-            tasks = await api.studyTodayTasks(
-              date: formatIsoDate(DateTime.now()),
-            );
-          }),
-        ],
-      ]);
-    } catch (e) {
-      fatalError = e;
-    }
+      ],
+    ]);
 
-    if (!mounted) return;
+    if (!mounted || !_requestGuard.isCurrent(token)) return;
     setState(() {
       _express = express;
       _pbStats = stats;
       _lobby = lobby;
       _todayTasks = tasks;
       _experiences = expPosts;
-      _error = fatalError;
+      _error = successCount == 0 ? firstError : null;
       _loading = false;
     });
   }
@@ -119,15 +117,17 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AuthSessionInfo>(sessionProvider, (prev, next) {
+      if (prev != null &&
+          (prev.businessType != next.businessType ||
+              prev.isAuthenticated != next.isAuthenticated)) {
+        _loadAll();
+      }
+    });
     final session = ref.watch(sessionProvider);
     final biz = session.businessType;
     final cs = Theme.of(context).colorScheme;
     final ext = context.qmColors;
-
-    if (_loadedBiz != null &&
-        (_loadedBiz != biz || _loadedAuth != session.isAuthenticated)) {
-      Future.microtask(_loadAll);
-    }
 
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
@@ -873,7 +873,7 @@ class _TaskRow extends StatelessWidget {
           final params = <String, String>{
             'title': task.title,
             if (task.skuId != null && task.skuId!.isNotEmpty)
-              'skuId': task.skuId!,
+              'specId': task.skuId!,
             'courseId': task.courseId!,
           };
           context.push(

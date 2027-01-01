@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -28,6 +29,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
 
   final TextEditingController _queryController = TextEditingController();
   final FocusNode _focusNode = FocusNode();
+  final RequestGenerationGuard _searchGuard = RequestGenerationGuard();
 
   final List<QuestionSearchItem> _results = [];
   final List<String> _recentSearches = [];
@@ -41,8 +43,19 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
   bool _hasSearched = false;
   Object? _error;
 
+  void _onFocusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(_onFocusChanged);
+  }
+
   @override
   void dispose() {
+    _focusNode.removeListener(_onFocusChanged);
     _queryController.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -55,11 +68,14 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
       return;
     }
 
+    final int token;
     if (reset) {
+      token = _searchGuard.next();
       setState(() {
         _submittedKeyword = keyword;
         _pageNum = 1;
         _loading = true;
+        _loadingMore = false;
         _error = null;
         _hasSearched = true;
         _results.clear();
@@ -70,7 +86,8 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
         }
       });
     } else {
-      if (_loadingMore || !_hasMore) return;
+      if (_loading || _loadingMore || !_hasMore) return;
+      token = _searchGuard.current;
       setState(() => _loadingMore = true);
     }
 
@@ -86,7 +103,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
           pageSize: 20,
         ),
       );
-      if (!mounted) return;
+      if (!mounted || !_searchGuard.isCurrent(token)) return;
       setState(() {
         _pageNum = page.pageNum;
         _total = page.total;
@@ -96,7 +113,7 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
         _loadingMore = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_searchGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -332,45 +349,43 @@ class _SearchQuestionPageState extends ConsumerState<SearchQuestionPage> {
         else
           SliverPadding(
             padding: EdgeInsets.fromLTRB(padH, 0, padH, 28),
-            sliver: SliverToBoxAdapter(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 920),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (int i = 0; i < _results.length; i++) ...[
-                        _SearchQuestionCard(
-                          item: _results[i],
-                          index: i + 1,
-                          fontScale: prefs.fontScale,
-                          onOpen: () => _openQuestion(_results[i]),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (_hasMore)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Center(
-                            child: OutlinedButton.icon(
-                              onPressed: _loadingMore
-                                  ? null
-                                  : () => _performSearch(_submittedKeyword, reset: false),
-                              icon: _loadingMore
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(strokeWidth: 2),
-                                    )
-                                  : const Icon(Icons.expand_more_rounded, size: 19),
-                              label: Text(_loadingMore ? '加载中...' : '加载更多'),
-                            ),
-                          ),
-                        ),
-                    ],
+            sliver: SliverList.separated(
+              itemCount: _results.length + (_hasMore ? 1 : 0),
+              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              itemBuilder: (context, index) {
+                if (index == _results.length) {
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Center(
+                      child: OutlinedButton.icon(
+                        onPressed: _loadingMore
+                            ? null
+                            : () => _performSearch(_submittedKeyword, reset: false),
+                        icon: _loadingMore
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.expand_more_rounded, size: 19),
+                        label: Text(_loadingMore ? '加载中...' : '加载更多'),
+                      ),
+                    ),
+                  );
+                }
+                final item = _results[index];
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 920),
+                    child: _SearchQuestionCard(
+                      item: item,
+                      index: index + 1,
+                      fontScale: prefs.fontScale,
+                      onOpen: () => _openQuestion(item),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
       ],

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -18,6 +19,7 @@ class WatchHistoryPage extends ConsumerStatefulWidget {
 }
 
 class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
+  final RequestGenerationGuard _requestGuard = RequestGenerationGuard();
   final List<WatchHistoryItem> _items = [];
   int _pageNum = 1;
   int _total = 0;
@@ -33,15 +35,19 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
   }
 
   Future<void> _loadHistory({bool reset = true}) async {
+    final int token;
     if (reset) {
+      token = _requestGuard.next();
       setState(() {
         _pageNum = 1;
         _loading = true;
+        _loadingMore = false;
         _error = null;
         _items.clear();
       });
     } else {
-      if (_loadingMore || !_hasMore) return;
+      if (_loading || _loadingMore || !_hasMore) return;
+      token = _requestGuard.current;
       setState(() => _loadingMore = true);
     }
 
@@ -51,7 +57,7 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
             pageNum: nextPage,
             pageSize: 20,
           );
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(token)) return;
       setState(() {
         _pageNum = page.pageNum;
         _total = page.total;
@@ -61,7 +67,7 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
         _loadingMore = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -77,7 +83,7 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
       'courseId': item.courseId,
       'title': item.lessonTitle,
       if (item.specId != null && item.specId!.isNotEmpty)
-        'skuId': item.specId!,
+        'specId': item.specId!,
       if (item.lastPlayPosition > 0) 'startPos': '${item.lastPlayPosition}',
     };
     context.push('/course/$cid/lesson/$lid?${Uri(queryParameters: params).query}');
@@ -150,44 +156,42 @@ class _WatchHistoryPageState extends ConsumerState<WatchHistoryPage> {
           else
             SliverPadding(
               padding: EdgeInsets.fromLTRB(padH, 0, padH, 28),
-              sliver: SliverToBoxAdapter(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 980),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final item in _items) ...[
-                          _WatchHistoryCard(
-                            item: item,
-                            isPhone: isPhone,
-                            onResume: () => _resumeLesson(item),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        if (_hasMore)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Center(
-                              child: OutlinedButton.icon(
-                                onPressed: _loadingMore
-                                    ? null
-                                    : () => _loadHistory(reset: false),
-                                icon: _loadingMore
-                                    ? const SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(strokeWidth: 2),
-                                      )
-                                    : const Icon(Icons.expand_more_rounded, size: 19),
-                                label: Text(_loadingMore ? '加载中...' : '加载更多'),
-                              ),
-                            ),
-                          ),
-                      ],
+              sliver: SliverList.separated(
+                itemCount: _items.length + (_hasMore ? 1 : 0),
+                separatorBuilder: (_, _) => const SizedBox(height: 12),
+                itemBuilder: (context, index) {
+                  if (index == _items.length) {
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Center(
+                        child: OutlinedButton.icon(
+                          onPressed: _loadingMore
+                              ? null
+                              : () => _loadHistory(reset: false),
+                          icon: _loadingMore
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.expand_more_rounded, size: 19),
+                          label: Text(_loadingMore ? '加载中...' : '加载更多'),
+                        ),
+                      ),
+                    );
+                  }
+                  final item = _items[index];
+                  return Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 980),
+                      child: _WatchHistoryCard(
+                        item: item,
+                        isPhone: isPhone,
+                        onResume: () => _resumeLesson(item),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
             ),
         ],

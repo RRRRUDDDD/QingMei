@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/controllers/controllers.dart';
 import '../../core/models/models.dart';
 import '../../core/state/app_providers.dart';
 import '../../core/theme/qingmei_theme.dart';
@@ -16,9 +17,10 @@ class SelectedCasePage extends ConsumerStatefulWidget {
 }
 
 class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
+  final RequestGenerationGuard _requestGuard = RequestGenerationGuard();
   SelectedCaseMode _mode = SelectedCaseMode.comprehensive;
   List<SelectedCaseCatalogItem> _items = const [];
-  bool _loading = true;
+  bool _loading = false;
   Object? _error;
 
   final Set<String> _expandedIds = <String>{};
@@ -28,18 +30,23 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
   @override
   void initState() {
     super.initState();
-    _loadCases();
+    if (ref.read(activeBusinessTypeProvider) == BusinessType.fakao) {
+      _loadCases();
+    }
   }
 
   Future<void> _loadCases() async {
+    final token = _requestGuard.next();
+    final requestedMode = _mode;
     setState(() {
       _loading = true;
       _error = null;
+      _loadingChildIds.clear();
     });
     try {
       final api = ref.read(qingMeiApiProvider);
-      final data = await api.qbSelectedCases(_mode);
-      if (!mounted) return;
+      final data = await api.qbSelectedCases(requestedMode);
+      if (!mounted || !_requestGuard.isCurrent(token)) return;
       setState(() {
         _items = data;
         _loading = false;
@@ -50,7 +57,7 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
         }
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_requestGuard.isCurrent(token)) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -67,18 +74,28 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
     setState(() => _expandedIds.add(item.id));
 
     if (item.children.isEmpty && !_lazyChildren.containsKey(item.id)) {
+      final token = _requestGuard.current;
+      final requestedMode = _mode;
       setState(() => _loadingChildIds.add(item.id));
       try {
         final children = await ref
             .read(qingMeiApiProvider)
-            .qbSelectedCases(_mode, parentId: item.id);
-        if (!mounted) return;
+            .qbSelectedCases(requestedMode, parentId: item.id);
+        if (!mounted ||
+            !_requestGuard.isCurrent(token) ||
+            _mode != requestedMode) {
+          return;
+        }
         setState(() {
           _lazyChildren[item.id] = children;
           _loadingChildIds.remove(item.id);
         });
       } catch (_) {
-        if (!mounted) return;
+        if (!mounted ||
+            !_requestGuard.isCurrent(token) ||
+            _mode != requestedMode) {
+          return;
+        }
         setState(() {
           _lazyChildren[item.id] = const [];
           _loadingChildIds.remove(item.id);
@@ -109,6 +126,11 @@ class _SelectedCasePageState extends ConsumerState<SelectedCasePage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BusinessType>(activeBusinessTypeProvider, (prev, next) {
+      if (prev != next && next == BusinessType.fakao) {
+        _loadCases();
+      }
+    });
     final biz = ref.watch(activeBusinessTypeProvider);
     if (biz != BusinessType.fakao) {
       return Center(
