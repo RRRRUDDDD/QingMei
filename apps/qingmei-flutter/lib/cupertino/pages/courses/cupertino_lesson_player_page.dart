@@ -14,7 +14,7 @@ import '../../../core/state/app_providers.dart';
 import '../../../core/theme/cupertino_theme.dart';
 import '../../../core/theme/qingmei_theme.dart' show QingMeiBreakpoints;
 import '../../../core/utils/formatters.dart';
-import '../../../widgets/lesson_player_widget.dart'
+import '../../../core/player/player.dart'
     show QingMeiLessonPlayerController;
 import '../../widgets/cupertino_lesson_player.dart';
 import '../../widgets/cupertino_rich_content.dart';
@@ -53,6 +53,7 @@ class CupertinoLessonPlayerPage extends ConsumerStatefulWidget {
 
 class _CupertinoLessonPlayerPageState
     extends ConsumerState<CupertinoLessonPlayerPage> {
+  final _playerWidgetKey = GlobalKey();
   final _playerController = QingMeiLessonPlayerController();
   final _noteCtrl = TextEditingController();
   final _positionSecsNotifier = ValueNotifier<int>(0);
@@ -455,6 +456,7 @@ class _CupertinoLessonPlayerPageState
   @override
   Widget build(BuildContext context) {
     final p = context.qmCupertino;
+    final isPlayerFullscreen = ref.watch(playerFullscreenProvider);
     final width = MediaQuery.sizeOf(context).width;
     final isPhone = QingMeiBreakpoints.isPhone(width);
     final isWide = QingMeiBreakpoints.supportsMasterDetail(width);
@@ -473,6 +475,24 @@ class _CupertinoLessonPlayerPageState
           isLive: _activeIsLive,
         ),
       );
+    }
+
+    final playerWidget = _playInfo != null
+        ? CupertinoLessonPlayerWidget(
+            key: _playerWidgetKey,
+            playInfo: _playInfo!,
+            controller: _playerController,
+            onPositionChanged: (secs) {
+              if (_positionSecsNotifier.value != secs) {
+                _positionSecsNotifier.value = secs;
+              }
+            },
+            onHeartbeat: _handlePlaybackHeartbeat,
+          )
+        : null;
+
+    if (isPlayerFullscreen && playerWidget != null) {
+      return SizedBox.expand(child: playerWidget);
     }
 
     final playerArea = Column(
@@ -553,17 +573,7 @@ class _CupertinoLessonPlayerPageState
           ),
           const SizedBox(height: 8),
         ],
-        if (_playInfo != null)
-          CupertinoLessonPlayerWidget(
-            playInfo: _playInfo!,
-            controller: _playerController,
-            onPositionChanged: (secs) {
-              if (_positionSecsNotifier.value != secs) {
-                _positionSecsNotifier.value = secs;
-              }
-            },
-            onHeartbeat: _handlePlaybackHeartbeat,
-          ),
+        ?playerWidget,
       ],
     );
 
