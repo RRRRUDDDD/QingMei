@@ -1,5 +1,4 @@
 use chrono::Utc;
-use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, DiagnosticAnswerInput, DiagnosticOption, DiagnosticQuestion, NoticeGroupSummary,
     NoticeGroupType, NoticeItem, PageResult, QaAnswerItem, QaAnswerRequest, QaAskRequest, QaItem,
@@ -8,6 +7,7 @@ use qingmei_shared::{
     ScheduleItem, ScheduleStatus, ScheduleViewMode, StudyPlanStage, StudyPlanSummary,
     TaskCalendarDay, TodayTaskItem, WatchHistoryItem,
 };
+use serde_json::{json, Value};
 
 use crate::api::{
     current_business_type, current_user_id, get_main_opt, json_id_value, post_main_opt,
@@ -66,7 +66,12 @@ impl<'a> StudyCenterApi<'a> {
         if let Some(dti) = raw.get("dailyTaskInfo") {
             if let Some(arr) = dti.as_array() {
                 for t in arr {
-                    items.push(parse_today_task_item(t, pid_opt.clone(), sku_opt.clone(), None));
+                    items.push(parse_today_task_item(
+                        t,
+                        pid_opt.clone(),
+                        sku_opt.clone(),
+                        None,
+                    ));
                 }
             } else if dti.is_object()
                 && val_str(dti, &["practiceName", "title", "taskName", "practiceId"]).is_some()
@@ -102,7 +107,12 @@ impl<'a> StudyCenterApi<'a> {
         if items.is_empty() {
             if let Some(arr) = raw.as_array() {
                 for t in arr {
-                    items.push(parse_today_task_item(t, pid_opt.clone(), sku_opt.clone(), None));
+                    items.push(parse_today_task_item(
+                        t,
+                        pid_opt.clone(),
+                        sku_opt.clone(),
+                        None,
+                    ));
                 }
             }
         }
@@ -406,8 +416,7 @@ impl<'a> StudyCenterApi<'a> {
                                     .unwrap_or_else(|| (opt_idx + 1).to_string());
                                 let label = val_str(o, &["title", "label", "name", "content"])
                                     .or_else(|| {
-                                        val_str(o, &["timeRangeEnd"])
-                                            .map(|end| format!("{end} 前"))
+                                        val_str(o, &["timeRangeEnd"]).map(|end| format!("{end} 前"))
                                     })
                                     .unwrap_or_else(|| value.clone());
                                 DiagnosticOption { value, label }
@@ -417,8 +426,7 @@ impl<'a> StudyCenterApi<'a> {
                     .unwrap_or_default();
 
                 DiagnosticQuestion {
-                    id: val_str(q, &["id", "questionId"])
-                        .unwrap_or_else(|| (idx + 1).to_string()),
+                    id: val_str(q, &["id", "questionId"]).unwrap_or_else(|| (idx + 1).to_string()),
                     title: val_str(q, &["title", "question", "content"]).unwrap_or_default(),
                     multi_select: val_bool(q, &["multiSelect", "isMulti"]).unwrap_or(false),
                     options,
@@ -758,13 +766,17 @@ impl<'a> StudyCenterApi<'a> {
             parent.id = parent_id.to_owned();
         }
         if parent.product_id.is_none() {
-            parent.product_id = val_str(&raw, &["productId"]).or_else(|| product_id.map(str::to_owned));
+            parent.product_id =
+                val_str(&raw, &["productId"]).or_else(|| product_id.map(str::to_owned));
         }
         if parent.sku_id.is_none() {
             parent.sku_id = val_str(&raw, &["skuId"]).or_else(|| sku_id.map(str::to_owned));
         }
         if parent.product_name.is_none() {
-            parent.product_name = val_str(&raw, &["productName", "lessonName", "classroomPracticeTitle"]);
+            parent.product_name = val_str(
+                &raw,
+                &["productName", "lessonName", "classroomPracticeTitle"],
+            );
         }
         if parent.category_id.is_none() {
             parent.category_id = val_u64(&raw, &["categoryId"]).map(|n| n as i32);
@@ -787,7 +799,8 @@ impl<'a> StudyCenterApi<'a> {
         let btn_style = val_u64(&raw, &["btnStyle"]).unwrap_or(3) as i32;
         let show_button = val_bool(&raw, &["showButton"]).unwrap_or(true)
             && val_bool(&raw, &["showAuditButton"]).unwrap_or(true);
-        let is_closed = parent.is_closed || val_bool(&raw, &["closed", "qaClosed"]).unwrap_or(false);
+        let is_closed =
+            parent.is_closed || val_bool(&raw, &["closed", "qaClosed"]).unwrap_or(false);
         let is_banned = val_bool(&raw, &["banStatus"]).unwrap_or(false);
 
         let thank_messages = if page_num == 1 && !is_closed {
@@ -1339,7 +1352,11 @@ fn parse_beijing_date_to_ms(input: &str) -> Option<i64> {
     let naive = chrono::NaiveDate::parse_from_str(&normalized, "%Y-%m-%d").ok()?;
     let dt_cn = naive.and_hms_opt(0, 0, 0)?;
     // Convert Beijing midnight (UTC+8) to UTC epoch milliseconds.
-    Some((dt_cn - chrono::Duration::hours(8)).and_utc().timestamp_millis())
+    Some(
+        (dt_cn - chrono::Duration::hours(8))
+            .and_utc()
+            .timestamp_millis(),
+    )
 }
 
 fn format_task_calendar_date(d: &Value) -> String {
@@ -1395,7 +1412,11 @@ fn parse_today_task_item(
     };
     let scheduled_time = val_str(t, &["scheduledTime", "startTime"]).or_else(|| {
         let d = format_task_calendar_date(t);
-        if d.is_empty() { None } else { Some(d) }
+        if d.is_empty() {
+            None
+        } else {
+            Some(d)
+        }
     });
     TodayTaskItem {
         id: val_str(t, &["id", "taskId", "practiceId", "lessonId"]).unwrap_or_default(),
@@ -1406,8 +1427,7 @@ fn parse_today_task_item(
         lesson_id: val_str(t, &["lessonId"]),
         paper_id: val_str(t, &["practiceId", "catalogId", "paperId"]),
         practice_answer_id: val_str(t, &["practiceAnswerId", "answerId"]),
-        task_type: val_str(t, &["taskType", "type"])
-            .or_else(|| default_type.map(str::to_owned)),
+        task_type: val_str(t, &["taskType", "type"]).or_else(|| default_type.map(str::to_owned)),
         status,
         scheduled_time,
         duration_secs: val_u64(t, &["duration", "durationSecs"]),
@@ -1499,8 +1519,9 @@ fn parse_study_plan(raw: &Value, business_type: BusinessType) -> StudyPlanSummar
         .unwrap_or_default();
 
     let plan_id = val_str(raw, &["id", "planId"]);
-    let has_plan = val_bool(raw, &["hasPlan"])
-        .unwrap_or(plan_id.is_some() || !stages.is_empty() || val_str(raw, &["analysis"]).is_some());
+    let has_plan = val_bool(raw, &["hasPlan"]).unwrap_or(
+        plan_id.is_some() || !stages.is_empty() || val_str(raw, &["analysis"]).is_some(),
+    );
 
     StudyPlanSummary {
         has_plan,
@@ -1570,7 +1591,8 @@ fn parse_qa_item(q: &Value, default_biz: BusinessType) -> QaItem {
         })
         .unwrap_or_default();
 
-    let reply_count = val_u64(q, &["answerNumber", "replyCount", "answerCount"]).unwrap_or(0) as u32;
+    let reply_count =
+        val_u64(q, &["answerNumber", "replyCount", "answerCount"]).unwrap_or(0) as u32;
     QaItem {
         id: val_str(q, &["id", "qaId"]).unwrap_or_default(),
         pri_id: val_str(q, &["priId"]),
@@ -1592,7 +1614,8 @@ fn parse_qa_item(q: &Value, default_biz: BusinessType) -> QaItem {
         created_at: val_str(q, &["questionAt", "qaAt", "createdAt", "createTime"])
             .unwrap_or_default(),
         reply_count,
-        is_collected: val_bool(q, &["collectFlag", "isCollected", "collectStatus"]).unwrap_or(false),
+        is_collected: val_bool(q, &["collectFlag", "isCollected", "collectStatus"])
+            .unwrap_or(false),
         is_resolved: val_bool(q, &["isResolved", "resolveStatus"]).unwrap_or(reply_count > 0),
         is_closed: val_bool(q, &["closed", "qaClosed"]).unwrap_or(false),
         is_featured: val_bool(q, &["markFlag"]).unwrap_or(false),

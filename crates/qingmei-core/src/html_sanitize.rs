@@ -19,7 +19,10 @@ pub fn sanitize_html(input: &str) -> String {
     while i < len {
         let b = bytes[i];
         if b != b'<' {
-            let next_lt = bytes[i..].iter().position(|&c| c == b'<').map_or(len, |p| i + p);
+            let next_lt = bytes[i..]
+                .iter()
+                .position(|&c| c == b'<')
+                .map_or(len, |p| i + p);
             if skip_stack.is_empty() {
                 append_escaped_text(&input[i..next_lt], &mut out);
             }
@@ -237,9 +240,7 @@ fn parse_tag_attributes(input: &str, start: usize) -> (Vec<(String, String)>, bo
 
         // Parse attribute name
         let name_start = i;
-        while i < len
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'=' | b'>' | b'/')
+        while i < len && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'>' | b'/')
         {
             i += 1;
         }
@@ -391,8 +392,11 @@ fn sanitize_attribute(tag: &str, attr: &str, raw_val: &str) -> Option<String> {
             (!collapsed.is_empty()).then(|| collapsed.to_owned())
         }
         "title" | "lang" => (!trimmed.is_empty()).then(|| trimmed.to_owned()),
-        "dir" => matches!(trimmed.to_ascii_lowercase().as_str(), "ltr" | "rtl" | "auto")
-            .then(|| trimmed.to_ascii_lowercase()),
+        "dir" => matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "ltr" | "rtl" | "auto"
+        )
+        .then(|| trimmed.to_ascii_lowercase()),
         "href" if tag == "a" => is_safe_url(trimmed, true).then(|| trimmed.to_owned()),
         "target" if tag == "a" => {
             let lower = trimmed.to_ascii_lowercase();
@@ -458,9 +462,7 @@ fn is_safe_url(url: &str, allow_mailto: bool) -> bool {
         return false;
     }
     // Allow relative URLs only if no scheme separator (`:`) appears before `/`, `?`, or `#`.
-    let scheme_boundary = lower
-        .find(['/', '?', '#'])
-        .unwrap_or(lower.len());
+    let scheme_boundary = lower.find(['/', '?', '#']).unwrap_or(lower.len());
     !lower[..scheme_boundary].contains(':')
 }
 
@@ -494,7 +496,9 @@ fn try_decode_entity(s: &str) -> Option<(char, usize)> {
     let rest = s.strip_prefix('&')?;
     if let Some(hex_part) = rest.strip_prefix("#x").or_else(|| rest.strip_prefix("#X")) {
         let mut digits = 0usize;
-        while digits < hex_part.len() && digits < 8 && hex_part.as_bytes()[digits].is_ascii_hexdigit()
+        while digits < hex_part.len()
+            && digits < 8
+            && hex_part.as_bytes()[digits].is_ascii_hexdigit()
         {
             digits += 1;
         }
@@ -508,7 +512,8 @@ fn try_decode_entity(s: &str) -> Option<(char, usize)> {
     }
     if let Some(dec_part) = rest.strip_prefix('#') {
         let mut digits = 0usize;
-        while digits < dec_part.len() && digits < 8 && dec_part.as_bytes()[digits].is_ascii_digit() {
+        while digits < dec_part.len() && digits < 8 && dec_part.as_bytes()[digits].is_ascii_digit()
+        {
             digits += 1;
         }
         if digits == 0 {
@@ -615,7 +620,9 @@ mod tests {
         assert!(out.contains("<strong>民法典</strong>"));
         assert!(out.contains("<em>502</em>"));
         assert!(out.contains("<br />"));
-        assert!(out.contains(r#"<img src="https://cdn.zhumavip.com/a.png" alt="图示" width="320" />"#));
+        assert!(
+            out.contains(r#"<img src="https://cdn.zhumavip.com/a.png" alt="图示" width="320" />"#)
+        );
         assert!(out.contains(r#"<a href="https://www.zhumavip.com/law" target="_blank" rel="noopener noreferrer">查看法条</a>"#));
     }
 
@@ -628,7 +635,8 @@ mod tests {
 
     #[test]
     fn defeats_nested_tag_and_event_handler_bypasses() {
-        let nested = "<scr<script>ipt>alert(1)</script><p onClick=\"alert(1)\" ONMOUSEOVER=alert(2)>ok</p>";
+        let nested =
+            "<scr<script>ipt>alert(1)</script><p onClick=\"alert(1)\" ONMOUSEOVER=alert(2)>ok</p>";
         let out = sanitize_html(nested);
         assert!(!out.to_ascii_lowercase().contains("<script"));
         assert!(!out.to_ascii_lowercase().contains("onclick"));
@@ -650,9 +658,18 @@ mod tests {
         ];
         for payload in payloads {
             let out = sanitize_html(payload);
-            assert!(!out.contains("href="), "unsafe href leaked for: {payload} -> {out}");
-            assert!(!out.contains("src="), "unsafe src leaked for: {payload} -> {out}");
-            assert!(!out.contains("onerror"), "onerror leaked for: {payload} -> {out}");
+            assert!(
+                !out.contains("href="),
+                "unsafe href leaked for: {payload} -> {out}"
+            );
+            assert!(
+                !out.contains("src="),
+                "unsafe src leaked for: {payload} -> {out}"
+            );
+            assert!(
+                !out.contains("onerror"),
+                "onerror leaked for: {payload} -> {out}"
+            );
         }
     }
 }

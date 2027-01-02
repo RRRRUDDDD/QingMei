@@ -1,16 +1,16 @@
 //! Native authentication (Zhonghe App QR scan + Phone SMS with official Aliyun Captcha 2.0),
 //! session liveness probing (`isGrey` / `getSimpleUserByTokenV2`), and business type switching.
 
-use reqwest::Method;
-use serde::Deserialize;
-use serde_json::{json, Value};
 use qingmei_shared::{
     AuthSessionInfo, BusinessType, QrCodePayload, QrLoginPollResult, QrLoginPollStatus,
     SmsLoginResult,
 };
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::client::{ApiHost, SessionCredentials, QingMeiClient};
-use crate::error::{RiskControlChallenge, QingMeiError, QingMeiResult};
+use crate::client::{ApiHost, QingMeiClient, SessionCredentials};
+use crate::error::{QingMeiError, QingMeiResult, RiskControlChallenge};
 use crate::signer::generate_qr_nanoid;
 
 pub const QR_LOGIN_TTL_SECS: u64 = 120;
@@ -32,13 +32,8 @@ pub fn normalize_cn_mobile(raw: &str) -> QingMeiResult<String> {
     } else {
         cleaned.as_str()
     };
-    if phone.len() != 11
-        || !phone.starts_with('1')
-        || !phone.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(QingMeiError::InvalidInput(
-            "请输入 11 位手机号".into(),
-        ));
+    if phone.len() != 11 || !phone.starts_with('1') || !phone.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(QingMeiError::InvalidInput("请输入 11 位手机号".into()));
     }
     Ok(phone.to_owned())
 }
@@ -155,7 +150,8 @@ impl QingMeiClient {
         }
 
         if let Some(msg) = envelope.msg.as_deref() {
-            if msg.contains("已扫码") || msg.contains("待确认") || msg.contains("请在手机") {
+            if msg.contains("已扫码") || msg.contains("待确认") || msg.contains("请在手机")
+            {
                 return Ok(QrLoginPollResult {
                     status: QrLoginPollStatus::Scanned,
                     raw_code,
@@ -283,9 +279,7 @@ impl QingMeiClient {
             .filter(|c| !c.is_whitespace())
             .collect();
         if code.len() < 4 || code.len() > 8 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(QingMeiError::InvalidInput(
-                "请输入 4~8 位数字验证码".into(),
-            ));
+            return Err(QingMeiError::InvalidInput("请输入 4~8 位数字验证码".into()));
         }
 
         let body = json!({
@@ -347,7 +341,9 @@ impl QingMeiClient {
             .load()?
             .ok_or_else(|| QingMeiError::SessionExpired("登录已过期，请重新登录".into()))?;
         if creds.mtoken.is_empty() {
-            return Err(QingMeiError::SessionExpired("登录已过期，请重新登录".into()));
+            return Err(QingMeiError::SessionExpired(
+                "登录已过期，请重新登录".into(),
+            ));
         }
 
         let user: RawSimpleUserV2 = self
@@ -390,12 +386,7 @@ impl QingMeiClient {
             BusinessType::Fashuo => [BusinessType::Fashuo.id(), BusinessType::Fakao.id()],
         };
         let body = json!({ "businessTypeIds": ordered });
-        crate::api::post_main_unit(
-            self,
-            "/api/office/student/businessType/insert",
-            &body,
-        )
-        .await?;
+        crate::api::post_main_unit(self, "/api/office/student/businessType/insert", &body).await?;
 
         self.set_cached_business_type(business_type);
         if let Some(mut creds) = self.session_store().load()? {

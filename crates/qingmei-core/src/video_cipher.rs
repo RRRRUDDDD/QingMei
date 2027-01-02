@@ -9,9 +9,9 @@ use std::sync::OnceLock;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use qingmei_shared::TencentVodSign;
 use serde::Deserialize;
 use serde_json::Value;
-use qingmei_shared::TencentVodSign;
 
 use crate::error::{QingMeiError, QingMeiResult};
 
@@ -71,7 +71,9 @@ impl RsaPublicKey {
         let pkcs1_der = &bit_string[1..];
         let (rsa_seq, rem2) = read_der_tlv(pkcs1_der, 0x30)?;
         if !rem2.is_empty() {
-            return Err(QingMeiError::Sign("trailing bytes in RSA PKCS#1 key".into()));
+            return Err(QingMeiError::Sign(
+                "trailing bytes in RSA PKCS#1 key".into(),
+            ));
         }
         let (n_bytes, after_n) = read_der_tlv(rsa_seq, 0x02)?;
         let (e_bytes, after_e) = read_der_tlv(after_n, 0x02)?;
@@ -128,8 +130,9 @@ impl RsaPublicKey {
             output.extend_from_slice(unpadded);
         }
 
-        String::from_utf8(output)
-            .map_err(|e| QingMeiError::Sign(format!("unpacked video cipher is not valid UTF-8: {e}")))
+        String::from_utf8(output).map_err(|e| {
+            QingMeiError::Sign(format!("unpacked video cipher is not valid UTF-8: {e}"))
+        })
     }
 }
 

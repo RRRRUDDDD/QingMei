@@ -1,12 +1,12 @@
 use chrono::Utc;
-use serde::Deserialize;
-use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, LawArticle, LawTreeNode, LawVersionInfo, ReciteCardItem, ReciteGraspStats,
     ReciteGraspStatus, ReciteSubjectGroup, SujiCardItem, SujiCatalogItem, SujiCompletionStats,
     SujiKeywordSegment, SujiLastPractice, SujiOverview, SujiQuestionSet, SujiSubmitRequest,
     SujiTestingCentre, UpdateReciteCardStatusRequest,
 };
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::api::question_bank::QuestionBankApi;
 use crate::api::{
@@ -427,9 +427,7 @@ impl<'a> LawsReciteApi<'a> {
         } else {
             types
                 .iter()
-                .find(|t| {
-                    t.subject_id.as_deref() == Some(requested_id) || t.id == requested_id
-                })
+                .find(|t| t.subject_id.as_deref() == Some(requested_id) || t.id == requested_id)
                 .or_else(|| types.first())
         };
 
@@ -783,10 +781,10 @@ impl<'a> LawsReciteApi<'a> {
                     catalog_name: cname,
                     question_type_id: val_str(&v, &["questionTypeId"])
                         .or_else(|| Some(qtid.to_owned())),
-                    done_count: val_u64(&v, &["schedule", "doneCount", "treatedCount"])
-                        .unwrap_or(0) as u32,
-                    total_count: val_u64(&v, &["count", "totalCount", "questionCount"])
-                        .unwrap_or(0) as u32,
+                    done_count: val_u64(&v, &["schedule", "doneCount", "treatedCount"]).unwrap_or(0)
+                        as u32,
+                    total_count: val_u64(&v, &["count", "totalCount", "questionCount"]).unwrap_or(0)
+                        as u32,
                 })
             })
         } else {
@@ -950,7 +948,12 @@ impl<'a> LawsReciteApi<'a> {
             "fullMark": req.full_mark,
             "questions": questions_json,
         });
-        post_main_unit(self.client, "/api/question/answer/record/answer", &submit_body).await?;
+        post_main_unit(
+            self.client,
+            "/api/question/answer/record/answer",
+            &submit_body,
+        )
+        .await?;
 
         let mut stats_body = json!({
             "businessTypeId": req.business_type.id(),
@@ -1400,8 +1403,8 @@ fn parse_suji_card_item(
             .map(|s| s.text.as_str())
             .collect::<String>()
     });
-    let answer_html = val_str(item, &["analysis", "answerHtml", "rightAnswerText"])
-        .unwrap_or_else(|| {
+    let answer_html =
+        val_str(item, &["analysis", "answerHtml", "rightAnswerText"]).unwrap_or_else(|| {
             right_answer_segments
                 .iter()
                 .map(|s| s.text.as_str())

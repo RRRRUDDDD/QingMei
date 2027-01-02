@@ -244,8 +244,9 @@ impl SyncEngine {
                         .map(|_| ()),
                     Err(parse_err) => {
                         let msg = format!("离线交卷草稿数据损坏，无法解析: {parse_err}");
-                        let dead_letter_at =
-                            Utc::now().timestamp_millis().saturating_add(DEAD_LETTER_BACKOFF_MS);
+                        let dead_letter_at = Utc::now()
+                            .timestamp_millis()
+                            .saturating_add(DEAD_LETTER_BACKOFF_MS);
                         self.db.mark_draft_state_with_backoff(
                             draft.id,
                             SyncState::Failed,
@@ -260,8 +261,9 @@ impl SyncEngine {
                     Ok(req) => self.client.exercise().save_answer(&req).await,
                     Err(parse_err) => {
                         let msg = format!("离线答题草稿数据损坏，无法解析: {parse_err}");
-                        let dead_letter_at =
-                            Utc::now().timestamp_millis().saturating_add(DEAD_LETTER_BACKOFF_MS);
+                        let dead_letter_at = Utc::now()
+                            .timestamp_millis()
+                            .saturating_add(DEAD_LETTER_BACKOFF_MS);
                         self.db.mark_draft_state_with_backoff(
                             draft.id,
                             SyncState::Failed,

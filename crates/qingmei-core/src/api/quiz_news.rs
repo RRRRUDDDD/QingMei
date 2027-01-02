@@ -1,15 +1,15 @@
-use serde::Deserialize;
-use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, ExperienceCategoryTab, ExperiencePostDetail, ExperiencePostSummary, HotTagItem,
     NewsCategory, NewsDetail, NewsSummary, PageResult, QuizBookGroupMode, QuizBookPageResult,
     QuizBookRecordItem, QuizBookSection, QuizCategory, QuizFilterParams, QuizItem, QuizSkuOption,
     QuizSubjectOption, QuizTaskStartResult, QuizTaskStatusOption, QuizTypeOption,
 };
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::api::{
-    current_business_type, current_user_id, json_id_value, post_main_opt, post_main_unit,
-    val_bool, val_f32, val_str, val_u64,
+    current_business_type, current_user_id, json_id_value, post_main_opt, post_main_unit, val_bool,
+    val_f32, val_str, val_u64,
 };
 use crate::client::QingMeiClient;
 use crate::error::QingMeiResult;
@@ -111,7 +111,10 @@ impl<'a> QuizNewsApi<'a> {
     }
 
     /// Lists user classroom SKUs for quiz filtering (`POST /api/classroom/listUserSkuFromClassroom`).
-    pub async fn quiz_skus(&self, business_type: BusinessType) -> QingMeiResult<Vec<QuizSkuOption>> {
+    pub async fn quiz_skus(
+        &self,
+        business_type: BusinessType,
+    ) -> QingMeiResult<Vec<QuizSkuOption>> {
         self.quiz_skus_for_type(business_type, "").await
     }
 
@@ -173,7 +176,8 @@ impl<'a> QuizNewsApi<'a> {
             .iter()
             .filter_map(|v| {
                 let id = val_str(v, &["id", "subjectId", "code"])?;
-                let name = val_str(v, &["name", "subjectName", "title"]).unwrap_or_else(|| id.clone());
+                let name =
+                    val_str(v, &["name", "subjectName", "title"]).unwrap_or_else(|| id.clone());
                 Some(QuizSubjectOption { id, name })
             })
             .collect())
@@ -202,7 +206,8 @@ impl<'a> QuizNewsApi<'a> {
             .iter()
             .filter_map(|v| {
                 let status = val_str(v, &["status", "id", "code"])?;
-                let label = val_str(v, &["statusLabel", "name", "label"]).unwrap_or_else(|| status.clone());
+                let label =
+                    val_str(v, &["statusLabel", "name", "label"]).unwrap_or_else(|| status.clone());
                 Some(QuizTaskStatusOption { status, label })
             })
             .collect())
@@ -234,7 +239,9 @@ impl<'a> QuizNewsApi<'a> {
         Ok(QuizTaskStartResult {
             code: val_u64(&raw, &["code"]).map(|v| v as i32).unwrap_or(1),
             message: val_str(&raw, &["msg", "message", "tips"]),
-            answer_status: val_u64(&raw, &["answerStatus"]).map(|v| v as i32).unwrap_or(0),
+            answer_status: val_u64(&raw, &["answerStatus"])
+                .map(|v| v as i32)
+                .unwrap_or(0),
             practice_answer_id: val_str(&raw, &["practiceAnswerId"]),
             result_practice_answer_id: val_str(&raw, &["resultPracticeAnswerId"]),
             question_set_id: val_str(&raw, &["questionSetId"]),
@@ -289,8 +296,7 @@ impl<'a> QuizNewsApi<'a> {
                 .or_else(|| raw.as_array())
                 .cloned()
                 .unwrap_or_default();
-            let records: Vec<QuizBookRecordItem> =
-                arr.iter().map(parse_quiz_book_record).collect();
+            let records: Vec<QuizBookRecordItem> = arr.iter().map(parse_quiz_book_record).collect();
             let total = val_u64(&raw, &["total"]).unwrap_or(records.len() as u64);
             let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
             return Ok(QuizBookPageResult {
@@ -394,18 +400,16 @@ impl<'a> QuizNewsApi<'a> {
             params.page_size
         };
 
-        let resolved_type: String = if let Some(et) = explicit_type_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            et.to_owned()
-        } else {
-            let dynamic_types = self
-                .quiz_types(params.business_type)
-                .await
-                .unwrap_or_default();
-            resolve_quiz_type_code(params.category, &dynamic_types)
-        };
+        let resolved_type: String =
+            if let Some(et) = explicit_type_id.map(str::trim).filter(|s| !s.is_empty()) {
+                et.to_owned()
+            } else {
+                let dynamic_types = self
+                    .quiz_types(params.business_type)
+                    .await
+                    .unwrap_or_default();
+                resolve_quiz_type_code(params.category, &dynamic_types)
+            };
 
         let is_daily = resolved_type == "daily" || params.category == QuizCategory::DailyCheckin;
         let path = if is_daily {
@@ -493,8 +497,7 @@ impl<'a> QuizNewsApi<'a> {
                 max_score: val_f32(item, &["maxScore", "totalScore"]),
                 start_time: val_str(item, &["examStartTime", "startTime", "taskDate"]),
                 end_time: val_str(item, &["endTime"]),
-                can_export_checkin: is_daily
-                    || val_bool(item, &["canExport"]).unwrap_or(false),
+                can_export_checkin: is_daily || val_bool(item, &["canExport"]).unwrap_or(false),
             })
             .collect();
 
@@ -643,7 +646,10 @@ impl<'a> QuizNewsApi<'a> {
     }
 
     /// Fetches an experience post detail (`POST /api/experience/sharing/getExperienceSharingDetails`).
-    pub async fn experience_post_detail(&self, post_id: &str) -> QingMeiResult<ExperiencePostDetail> {
+    pub async fn experience_post_detail(
+        &self,
+        post_id: &str,
+    ) -> QingMeiResult<ExperiencePostDetail> {
         let uid = current_user_id(self.client).unwrap_or_default();
         let raw: Value = self
             .client
@@ -982,12 +988,20 @@ fn parse_quiz_book_record(v: &Value) -> QuizBookRecordItem {
     QuizBookRecordItem {
         id,
         title,
-        subtitle: val_str(v, &["typeName", "practiceTypeName", "catalogName", "source"]),
+        subtitle: val_str(
+            v,
+            &["typeName", "practiceTypeName", "catalogName", "source"],
+        ),
         date_label: val_str(v, &["answerDate", "date", "createTime", "submitTime"]),
         question_id: val_str(v, &["questionId", "mainQuestionId"]),
         paper_id: val_str(
             v,
-            &["classroomPracticeId", "practiceId", "paperId", "questionSetId"],
+            &[
+                "classroomPracticeId",
+                "practiceId",
+                "paperId",
+                "questionSetId",
+            ],
         ),
         practice_answer_id: val_str(v, &["practiceAnswerId", "answerId", "recordId"]),
         subject_name: val_str(v, &["subjectName", "subject"]),

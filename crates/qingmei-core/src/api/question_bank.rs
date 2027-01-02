@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
 use chrono::Utc;
-use serde::Deserialize;
-use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, CatalogMode, CatalogNode, ClearRecordRequest, ClearRecordScope,
     DataReportChapterDetail, DataReportChapterItem, DataReportChapterTab, DataReportMasteryItem,
@@ -12,6 +10,8 @@ use qingmei_shared::{
     QuestionSearchRequest, QuestionTypeItem, SelectedCaseCatalogItem, SelectedCaseMode,
     SmartVolumeCatalogItem, SmartVolumeFilterOption, SmartVolumeFilterOptions, SmartVolumeRequest,
 };
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::api::{
     current_user_id, get_main_opt, is_authenticated, json_id_value, post_main_opt, post_main_unit,
@@ -168,7 +168,9 @@ impl<'a> QuestionBankApi<'a> {
                 }
             }
             // If Fakao caller didn't set `is_subjective` explicitly, check subjective types as well.
-            if root_catalog.is_none() && business_type == BusinessType::Fakao && !resolved_subjective
+            if root_catalog.is_none()
+                && business_type == BusinessType::Fakao
+                && !resolved_subjective
             {
                 if let Ok(subj_types) = self.question_types(business_type, 1, Some(1)).await {
                     if let Some(found) = subj_types.iter().find(|t| t.id == question_type_id) {
@@ -284,8 +286,8 @@ impl<'a> QuestionBankApi<'a> {
                     let id = val_str(v, &["id"]).unwrap_or_default();
                     let name = val_str(v, &["name", "title"]).unwrap_or_default();
                     if !id.is_empty() {
-                        let subj = name.contains("主观")
-                            || val_u64(v, &["legalQuestionType"]) == Some(1);
+                        let subj =
+                            name.contains("主观") || val_u64(v, &["legalQuestionType"]) == Some(1);
                         tab_types.push(QuestionTypeItem {
                             id,
                             name,
@@ -402,16 +404,14 @@ impl<'a> QuestionBankApi<'a> {
                         });
                 }
             } else {
-                let paper_id =
-                    val_str(item, &["id", "paperId", "catalogId"]).unwrap_or_default();
+                let paper_id = val_str(item, &["id", "paperId", "catalogId"]).unwrap_or_default();
                 let total_count =
                     val_u64(item, &["count", "totalCount", "questionCount"]).unwrap_or(0) as u32;
                 let done_count =
                     val_u64(item, &["schedule", "doneCount", "finishCount"]).unwrap_or(0) as u32;
                 let score = val_f32(item, &["score", "accuracy"]);
                 let subject_name = val_str(item, &["subjectName", "catalogName"]);
-                let item_qt_id =
-                    val_str(item, &["questionTypeId"]).or_else(|| Some(qt_id.clone()));
+                let item_qt_id = val_str(item, &["questionTypeId"]).or_else(|| Some(qt_id.clone()));
 
                 grouped
                     .entry(parent_year.clone())
@@ -533,9 +533,8 @@ impl<'a> QuestionBankApi<'a> {
         if let Some(arr) = raw.get("typeDto").and_then(Value::as_array) {
             for entry in arr {
                 if let Some(id) = val_str(entry, &["testPaperType", "id", "code"]) {
-                    let label =
-                        val_str(entry, &["typeName", "name", "testPaperTypeName", "title"])
-                            .unwrap_or_else(|| id.clone());
+                    let label = val_str(entry, &["typeName", "name", "testPaperTypeName", "title"])
+                        .unwrap_or_else(|| id.clone());
                     question_types.push(SmartVolumeFilterOption { id, label });
                 }
                 if let Some(vols) = entry.get("volumeTypeDtoList").and_then(Value::as_array) {
@@ -700,11 +699,8 @@ impl<'a> QuestionBankApi<'a> {
             (resp, "smart-volume".to_owned())
         };
 
-        let mut paper = crate::api::exercise::parse_exercise_paper(
-            &raw,
-            request.business_type,
-            &fallback_id,
-        );
+        let mut paper =
+            crate::api::exercise::parse_exercise_paper(&raw, request.business_type, &fallback_id);
         if paper.title.is_empty() {
             paper.title = "智能组卷".to_owned();
         }
@@ -995,7 +991,11 @@ impl<'a> QuestionBankApi<'a> {
             post_main_opt::<Value>(self.client, dwm_path, &dwm_body),
             post_main_opt::<Value>(self.client, ranking_path, &base_body),
             post_main_opt::<Value>(self.client, top3_path, &top3_body),
-            post_main_opt::<Value>(self.client, "/api/office/question/list/questionType", &tabs_body),
+            post_main_opt::<Value>(
+                self.client,
+                "/api/office/question/list/questionType",
+                &tabs_body
+            ),
         );
 
         let user_raw = user_res?.unwrap_or(Value::Null);
@@ -1063,7 +1063,8 @@ impl<'a> QuestionBankApi<'a> {
                         catalog_name: val_str(item, &["catalogName", "content", "name"])
                             .unwrap_or_default(),
                         mastery_percent: normalize_report_percent(
-                            val_f32(item, &["masteryDegree", "masteryDegreePercent"]).unwrap_or(0.0),
+                            val_f32(item, &["masteryDegree", "masteryDegreePercent"])
+                                .unwrap_or(0.0),
                         ),
                     })
                     .collect()
@@ -1079,7 +1080,8 @@ impl<'a> QuestionBankApi<'a> {
                 arr.iter()
                     .filter_map(|item| {
                         let question_type_id = val_str(item, &["id"])?;
-                        let catalog_id = val_str(item, &["catalogId"]).unwrap_or_else(|| question_type_id.clone());
+                        let catalog_id = val_str(item, &["catalogId"])
+                            .unwrap_or_else(|| question_type_id.clone());
                         let name = val_str(item, &["name", "catalogName"]).unwrap_or_default();
                         Some(DataReportChapterTab {
                             question_type_id,
@@ -1360,12 +1362,7 @@ fn parse_catalog_node(
         .map(|arr| {
             arr.iter()
                 .map(|child| {
-                    parse_catalog_node(
-                        child,
-                        Some(id.clone()),
-                        question_type_id.clone(),
-                        level + 1,
-                    )
+                    parse_catalog_node(child, Some(id.clone()), question_type_id.clone(), level + 1)
                 })
                 .collect()
         })
@@ -1409,12 +1406,7 @@ fn parse_selected_case_node(
         .map(|arr| {
             arr.iter()
                 .map(|c| {
-                    parse_selected_case_node(
-                        c,
-                        Some(id.clone()),
-                        question_type_id.clone(),
-                        mode,
-                    )
+                    parse_selected_case_node(c, Some(id.clone()), question_type_id.clone(), mode)
                 })
                 .collect()
         })

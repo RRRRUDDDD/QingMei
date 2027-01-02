@@ -3,14 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 use qingmei_shared::{
     CacheStats, CatalogNode, ClientPreferences, ExercisePaper, LawArticle, LawSearchHit,
     LawSearchQuery, LawTreeNode, OfflineDraftItem, QuestionItem, ReciteCardItem, SyncQueueSummary,
     SyncState,
 };
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::error::{QingMeiError, QingMeiResult};
 use crate::storage::migrations::run_migrations;
@@ -233,8 +233,7 @@ impl QingMeiDatabase {
     /// Caches an exercise paper and indexes each of its questions atomically in a single transaction.
     pub fn cache_paper(&self, paper: &ExercisePaper) -> QingMeiResult<()> {
         let paper_payload = serde_json::to_string(paper)?;
-        let mut question_payloads: Vec<(&str, String)> =
-            Vec::with_capacity(paper.questions.len());
+        let mut question_payloads: Vec<(&str, String)> = Vec::with_capacity(paper.questions.len());
         for q in &paper.questions {
             question_payloads.push((q.id.as_str(), serde_json::to_string(q)?));
         }
@@ -297,9 +296,7 @@ impl QingMeiDatabase {
         limit: u32,
     ) -> QingMeiResult<Vec<LawArticle>> {
         let limit = if limit == 0 { 100 } else { limit.min(500) };
-        let chapter_filter = chapter_title
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let chapter_filter = chapter_title.map(str::trim).filter(|s| !s.is_empty());
 
         self.with_conn(|conn| {
             let mut articles = Vec::new();
@@ -444,11 +441,10 @@ impl QingMeiDatabase {
                     |r| r.get(0),
                 )
                 .optional()?;
-            let total_laws: u32 = conn.query_row(
-                "SELECT COUNT(DISTINCT law_id) FROM statutes",
-                [],
-                |r| r.get(0),
-            )?;
+            let total_laws: u32 =
+                conn.query_row("SELECT COUNT(DISTINCT law_id) FROM statutes", [], |r| {
+                    r.get(0)
+                })?;
             let total_articles: u32 =
                 conn.query_row("SELECT COUNT(*) FROM statutes", [], |r| r.get(0))?;
             Ok((version, total_laws, total_articles))
@@ -530,7 +526,8 @@ impl QingMeiDatabase {
     /// Deduplicates articles by `id` (last entry wins) before insertion so `statutes_fts`
     /// never accumulates duplicate rows for the same `article_id`.
     pub fn replace_statutes(&self, version: &str, articles: &[LawArticle]) -> QingMeiResult<usize> {
-        let mut last_index_by_id = std::collections::HashMap::<&str, usize>::with_capacity(articles.len());
+        let mut last_index_by_id =
+            std::collections::HashMap::<&str, usize>::with_capacity(articles.len());
         for (idx, art) in articles.iter().enumerate() {
             last_index_by_id.insert(art.id.as_str(), idx);
         }
@@ -644,7 +641,8 @@ impl QingMeiDatabase {
                             chapter_title: row.get(3)?,
                             article_no: row.get(4)?,
                             snippet_html: build_highlighted_snippet(&content, &[]),
-                            content_html: highlight_terms_html(&content, &[]).replace('\n', "<br/>"),
+                            content_html: highlight_terms_html(&content, &[])
+                                .replace('\n', "<br/>"),
                             matched_terms: Vec::new(),
                             rank: 0.0,
                         })

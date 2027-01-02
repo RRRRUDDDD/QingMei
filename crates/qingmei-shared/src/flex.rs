@@ -36,7 +36,10 @@ where
             Ok(String::new())
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -100,7 +103,10 @@ where
             Ok(None)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -186,7 +192,10 @@ where
             Ok(0)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -250,7 +259,10 @@ where
             Ok(None)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -310,7 +322,10 @@ where
             Ok(false)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -374,7 +389,10 @@ where
             Ok(0)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -434,7 +452,10 @@ where
             Ok(0)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -494,7 +515,10 @@ where
             Ok(None)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -554,7 +578,10 @@ where
             Ok(None)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -614,7 +641,10 @@ where
             Ok(None)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -674,7 +704,10 @@ where
             Ok(None)
         }
 
-        fn visit_some<D2: Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
             deserializer.deserialize_any(self)
         }
 
@@ -804,12 +837,23 @@ mod tests {
 
     #[test]
     fn flex_bool_variants() {
-        for truthy in ["true", "1", "2", "\"1\"", "\"yes\"", "\"ON\"", "\"TRUE\"", "1.5"] {
+        for truthy in [
+            "true", "1", "2", "\"1\"", "\"yes\"", "\"ON\"", "\"TRUE\"", "1.5",
+        ] {
             let json = format!("{{\"b\": {truthy}}}");
             let parsed: AllFlex = serde_json::from_str(&json).unwrap();
             assert!(parsed.b, "expected {truthy} to deserialize as true");
         }
-        for falsy in ["false", "0", "0.0", "null", "\"0\"", "\"false\"", "\"no\"", "\"\""] {
+        for falsy in [
+            "false",
+            "0",
+            "0.0",
+            "null",
+            "\"0\"",
+            "\"false\"",
+            "\"no\"",
+            "\"\"",
+        ] {
             let json = format!("{{\"b\": {falsy}}}");
             let parsed: AllFlex = serde_json::from_str(&json).unwrap();
             assert!(!parsed.b, "expected {falsy} to deserialize as false");

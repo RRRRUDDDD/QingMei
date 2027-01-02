@@ -1,16 +1,16 @@
 use std::fs;
 use std::path::PathBuf;
 
-use serde::Deserialize;
-use serde_json::Value;
 use qingmei_core::client::{ApiEnvelope, MemorySessionStore, SessionCredentials, SessionStore};
 use qingmei_core::signer::{sign_request_deterministic, SigningSession};
-use qingmei_core::storage::{SyncEngine, QingMeiDatabase};
+use qingmei_core::storage::{QingMeiDatabase, SyncEngine};
 use qingmei_core::QingMeiClient;
 use qingmei_shared::{
     AnswerItemPayload, BusinessType, ExperiencePostSummary, LessonPlayInfo, SaveAnswerRequest,
     SyncState, TeacherVideoSignInfo,
 };
+use serde::Deserialize;
+use serde_json::Value;
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

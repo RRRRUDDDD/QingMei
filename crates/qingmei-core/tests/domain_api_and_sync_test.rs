@@ -3,12 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 use qingmei_core::client::{MemorySessionStore, SessionCredentials, SessionStore};
 use qingmei_core::storage::sync_queue::compute_backoff_ms;
-use qingmei_core::storage::{SyncEngine, QingMeiDatabase};
+use qingmei_core::storage::{QingMeiDatabase, SyncEngine};
 use qingmei_core::{QingMeiClient, QingMeiError};
 use qingmei_shared::{
     AiSubjectiveScoreRequest, AnswerItemPayload, BusinessType, CatalogMode, ClearRecordRequest,
@@ -20,6 +17,9 @@ use qingmei_shared::{
     SubmitPracticeRequest, SyncState, TeacherVideoSignRequest, UpdateReciteCardStatusRequest,
     WrongRemovalRule,
 };
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 fn read_fixture(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -337,7 +337,9 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
             { "propertyName": "授课名师", "propertyValueInfoList": [{ "id": 59, "propertyValue": "孟献贵" }] }
         ])),
         "/api/office/zhuma/emall/getOpenClassList"
-        | "/api/office/school/emall/listProductOpenClass" => raw_fixture("live_open_class_list.json"),
+        | "/api/office/school/emall/listProductOpenClass" => {
+            raw_fixture("live_open_class_list.json")
+        }
         "/api/emall/product/detail/static" => ok_json(json!({ "skuId": "sku-p-100" })),
         "/api/office/package/lesson/selectLessonsInfo" => ok_json(json!({ "videoMark": 0 })),
         "/api/office/app/emall/getWareWithWatermarkV2" => ok_json(Value::Null),
@@ -434,9 +436,9 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
         })),
         "/api/crmUserPushMessageUnread/updateRead" => ok_json(Value::Null),
         // Domain 8: Quiz, Experience & News
-        "/api/simulation/classroom/getTypeV2" => {
-            ok_json(json!([{ "id": "topic", "name": "随堂测试" }, { "id": "mokao", "name": "模考" }, { "id": "daily", "name": "每日打卡" }]))
-        }
+        "/api/simulation/classroom/getTypeV2" => ok_json(
+            json!([{ "id": "topic", "name": "随堂测试" }, { "id": "mokao", "name": "模考" }, { "id": "daily", "name": "每日打卡" }]),
+        ),
         "/api/classroom/listUserSkuFromClassroom" => {
             ok_json(json!([{ "skuId": "sku-1", "title": "2027先锋全程班" }]))
         }
@@ -835,7 +837,8 @@ async fn all_8_domain_apis_end_to_end_against_local_mock_server() {
     assert_eq!(wares.len(), 1);
     wares[0].file_url = format!("{base_url}/mock/ware-1.pdf");
     let db = QingMeiDatabase::open_in_memory().unwrap();
-    let cache_dir = std::env::temp_dir().join(format!("qingmei_ware_test_{}", uuid::Uuid::new_v4()));
+    let cache_dir =
+        std::env::temp_dir().join(format!("qingmei_ware_test_{}", uuid::Uuid::new_v4()));
     // Default strict policy rejects loopback HTTP URLs (SSRF / plaintext downgrade protection).
     assert!(client
         .courses()
@@ -1289,8 +1292,14 @@ async fn zhuma_login_optimizations_mobile_risk_control_qr_states_and_biz_hydrati
     use qingmei_core::auth::normalize_cn_mobile;
     use qingmei_shared::QrLoginPollStatus;
 
-    assert_eq!(normalize_cn_mobile(" 138 0013-8000 ").unwrap(), "13800138000");
-    assert_eq!(normalize_cn_mobile("+86 13800138000").unwrap(), "13800138000");
+    assert_eq!(
+        normalize_cn_mobile(" 138 0013-8000 ").unwrap(),
+        "13800138000"
+    );
+    assert_eq!(
+        normalize_cn_mobile("+86 13800138000").unwrap(),
+        "13800138000"
+    );
     assert!(normalize_cn_mobile("23800138000").is_err());
     assert!(normalize_cn_mobile("1380013").is_err());
 
@@ -1712,15 +1721,16 @@ async fn live_protocol_regressions_all_8_reported_issues() {
     assert_eq!(paper_groups[0].name, "2025年法考客观题卷一");
 
     // 4. Course package detail auto-resolves skuId and expands 2-level catalog into lessons
-    let pkg = client.courses().package_detail("open-prod-1").await.unwrap();
+    let pkg = client
+        .courses()
+        .package_detail("open-prod-1")
+        .await
+        .unwrap();
     assert_eq!(pkg.sku_id.as_deref(), Some("sku-auto-88"));
     assert_eq!(pkg.chapters.len(), 1);
     assert_eq!(pkg.chapters[0].children.len(), 1);
     assert_eq!(pkg.chapters[0].children[0].lessons.len(), 1);
-    assert_eq!(
-        pkg.chapters[0].children[0].lessons[0].title,
-        "罪刑法定原则"
-    );
+    assert_eq!(pkg.chapters[0].children[0].lessons[0].title, "罪刑法定原则");
 
     // 5. Schedule parses tableDateFormat + card items + morningList
     let sched = client
@@ -1902,7 +1912,10 @@ async fn live_protocol_regressions_options_subjective_ai_grading_and_recite() {
     let subj = &paper.questions[1];
     assert_eq!(subj.sub_questions.len(), 2);
     assert_eq!(subj.sub_questions[0].id, "sub-101");
-    assert_eq!(subj.sub_questions[0].prompt_html, "刘某签订租赁合同的效力如何？");
+    assert_eq!(
+        subj.sub_questions[0].prompt_html,
+        "刘某签订租赁合同的效力如何？"
+    );
     assert_eq!(subj.sub_questions[0].max_score, Some(8.0));
     assert_eq!(subj.sub_questions[1].max_score, None);
 
@@ -2520,7 +2533,11 @@ async fn p0_and_p1_audit_regression_suite_verified_end_to_end() {
     let client = QingMeiClient::with_base_urls(store.clone(), base_url.clone(), base_url).unwrap();
 
     // P0-01
-    let stats = client.personal_bank().stats(BusinessType::Fakao).await.unwrap();
+    let stats = client
+        .personal_bank()
+        .stats(BusinessType::Fakao)
+        .await
+        .unwrap();
     assert_eq!(stats.wrong_count, 42);
     assert_eq!(stats.favorite_count, 18);
     assert_eq!(stats.note_count, 9);
@@ -2552,7 +2569,11 @@ async fn p0_and_p1_audit_regression_suite_verified_end_to_end() {
     assert!(ai_score.points[0].hit);
 
     // P0-03
-    let past = client.question_bank().past_exams(BusinessType::Fakao, false).await.unwrap();
+    let past = client
+        .question_bank()
+        .past_exams(BusinessType::Fakao, false)
+        .await
+        .unwrap();
     assert_eq!(past.len(), 1);
     assert_eq!(past[0].papers.len(), 2);
     assert_eq!(past[0].papers[0].paper_id, "paper-2025-1");
@@ -2641,7 +2662,11 @@ async fn p0_and_p1_audit_regression_suite_verified_end_to_end() {
     assert_eq!(cal[0].status, ScheduleStatus::Learned);
 
     // P0-08
-    let qtypes = client.quiz_news().quiz_types(BusinessType::Fakao).await.unwrap();
+    let qtypes = client
+        .quiz_news()
+        .quiz_types(BusinessType::Fakao)
+        .await
+        .unwrap();
     assert_eq!(qtypes.len(), 2);
     let quizzes = client
         .quiz_news()
@@ -2661,7 +2686,10 @@ async fn p0_and_p1_audit_regression_suite_verified_end_to_end() {
         )
         .await
         .unwrap();
-    assert_eq!(quizzes.records[0].practice_answer_id.as_deref(), Some("ans-quiz-1"));
+    assert_eq!(
+        quizzes.records[0].practice_answer_id.as_deref(),
+        Some("ans-quiz-1")
+    );
 
     // P0-09
     client
@@ -2714,7 +2742,11 @@ async fn p0_and_p1_audit_regression_suite_verified_end_to_end() {
         .unwrap();
 
     // P1-10 & P1-11
-    let c_types = client.courses().my_course_types(BusinessType::Fakao).await.unwrap();
+    let c_types = client
+        .courses()
+        .my_course_types(BusinessType::Fakao)
+        .await
+        .unwrap();
     assert_eq!(c_types[0].name, "系统班");
     let my_c = client
         .courses()
@@ -2722,10 +2754,17 @@ async fn p0_and_p1_audit_regression_suite_verified_end_to_end() {
         .await
         .unwrap();
     assert_eq!(my_c.records[0].learned_lessons, 25);
-    assert_eq!(my_c.records[0].expire_date.as_deref(), Some("2026-12-31到期"));
+    assert_eq!(
+        my_c.records[0].expire_date.as_deref(),
+        Some("2026-12-31到期")
+    );
 
     // P1-14: 500ms -> 0s (not 500s)
-    let ai_500 = client.courses().ai_video_summary("vid-500ms").await.unwrap();
+    let ai_500 = client
+        .courses()
+        .ai_video_summary("vid-500ms")
+        .await
+        .unwrap();
     assert_eq!(ai_500.knowledge_nodes[0].start_secs, 0);
 
     // P1-16: watch_history has_more heuristic when total omitted
@@ -2927,8 +2966,7 @@ async fn module1_data_report_overview_chapters_and_drilldown_fakao_and_fashuo() 
     });
 
     let (base_url, recorded, handle) = spawn_mock_server(handler).await;
-    let client =
-        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+    let client = QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
 
     // Fakao 104 V2 paths
     let ov104 = client
@@ -2956,7 +2994,12 @@ async fn module1_data_report_overview_chapters_and_drilldown_fakao_and_fashuo() 
 
     let detail = client
         .question_bank()
-        .data_report_chapter_detail(BusinessType::Fakao, "ch-1", Some("qt-104"), DataReportPeriod::Month)
+        .data_report_chapter_detail(
+            BusinessType::Fakao,
+            "ch-1",
+            Some("qt-104"),
+            DataReportPeriod::Month,
+        )
         .await
         .unwrap();
     assert_eq!(detail.catalog_name, "刑法总则");
@@ -3053,8 +3096,7 @@ async fn module2_law_tree_articles_and_recite_subjects_with_week_trend() {
     });
 
     let (base_url, _recorded, handle) = spawn_mock_server(handler).await;
-    let client =
-        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+    let client = QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
 
     // 1. Hierarchical law tree preserves node_type (0=category, 1=law, 2=chapter)
     let tree = client.laws_recite().fetch_law_tree().await.unwrap();
@@ -3163,8 +3205,7 @@ async fn module3_qa_full_interactions_detail_followup_modify_collect_review_clos
     });
 
     let (base_url, recorded, handle) = spawn_mock_server(handler).await;
-    let client =
-        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+    let client = QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
 
     let detail = client
         .study_center()
@@ -3200,7 +3241,10 @@ async fn module3_qa_full_interactions_detail_followup_modify_collect_review_clos
         .await
         .unwrap();
     assert!(chk.has_unanswered);
-    assert_eq!(chk.latest_unanswered_text.as_deref(), Some("原始未回复提问文本"));
+    assert_eq!(
+        chk.latest_unanswered_text.as_deref(),
+        Some("原始未回复提问文本")
+    );
 
     client
         .study_center()
@@ -3378,8 +3422,7 @@ async fn module4_quiz_subjects_calendar_task_start_and_four_books() {
     });
 
     let (base_url, recorded, handle) = spawn_mock_server(handler).await;
-    let client =
-        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+    let client = QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
 
     let skus = client
         .quiz_news()
@@ -3460,7 +3503,10 @@ async fn module4_quiz_subjects_calendar_task_start_and_four_books() {
         )
         .await
         .unwrap();
-    assert_eq!(col_by_date.records[0].date_label.as_deref(), Some("2026-12-30"));
+    assert_eq!(
+        col_by_date.records[0].date_label.as_deref(),
+        Some("2026-12-30")
+    );
 
     let notes_single = client
         .quiz_news()
@@ -3517,9 +3563,7 @@ async fn module4_quiz_subjects_calendar_task_start_and_four_books() {
 
 #[tokio::test]
 async fn module5_suji_practice_system_and_course_daily_question() {
-    use qingmei_shared::{
-        DailyQuestionSubmitRequest, SujiSubmitAnswerItem, SujiSubmitRequest,
-    };
+    use qingmei_shared::{DailyQuestionSubmitRequest, SujiSubmitAnswerItem, SujiSubmitRequest};
 
     let handler = Arc::new(|req: &RecordedRequest| match req.path.as_str() {
         "/api/x/sgn/issue" => raw_fixture("synthetic_sgn_issue_ok.json"),
@@ -3651,8 +3695,7 @@ async fn module5_suji_practice_system_and_course_daily_question() {
     });
 
     let (base_url, recorded, handle) = spawn_mock_server(handler).await;
-    let client =
-        QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
+    let client = QingMeiClient::with_base_urls(authed_store(), base_url.clone(), base_url).unwrap();
 
     // 5A: Suji overview -> children -> question set -> submit -> restart -> mine catalog
     let ov = client
@@ -3725,7 +3768,10 @@ async fn module5_suji_practice_system_and_course_daily_question() {
         .daily_questions("prod-88", Some("sku-88"), 1, 10)
         .await
         .unwrap();
-    assert_eq!(dq_page.header.as_ref().unwrap().product_name, "2026客观题尊享班");
+    assert_eq!(
+        dq_page.header.as_ref().unwrap().product_name,
+        "2026客观题尊享班"
+    );
     assert_eq!(dq_page.today.as_ref().unwrap().id, "dq-today");
     assert_eq!(dq_page.past.records.len(), 1);
 

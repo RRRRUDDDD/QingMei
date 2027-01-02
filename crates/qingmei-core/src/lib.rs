@@ -10,9 +10,9 @@ pub mod storage;
 pub mod video_cipher;
 
 pub use client::{
-    ApiEnvelope, FileSessionStore, MemorySessionStore, SessionCredentials, SessionStore,
-    QingMeiClient,
+    ApiEnvelope, FileSessionStore, MemorySessionStore, QingMeiClient, SessionCredentials,
+    SessionStore,
 };
-pub use error::{RiskControlChallenge, QingMeiError, QingMeiResult};
+pub use error::{QingMeiError, QingMeiResult, RiskControlChallenge};
 pub use html_sanitize::sanitize_html;
-pub use storage::{SyncEngine, QingMeiDatabase};
+pub use storage::{QingMeiDatabase, SyncEngine};

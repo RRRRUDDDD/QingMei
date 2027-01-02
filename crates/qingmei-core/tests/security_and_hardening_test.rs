@@ -28,7 +28,11 @@ type HandlerFn = Arc<dyn Fn(&RecordedReq) -> (u16, Vec<(String, String)>, Vec<u8
 
 async fn spawn_http_mock(
     handler: HandlerFn,
-) -> (String, Arc<Mutex<Vec<RecordedReq>>>, tokio::task::JoinHandle<()>) {
+) -> (
+    String,
+    Arc<Mutex<Vec<RecordedReq>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let recorded = Arc::new(Mutex::new(Vec::<RecordedReq>::new()));
@@ -75,7 +79,11 @@ async fn spawn_http_mock(
                 let mut lines = hdr_text.lines();
                 let first_line = lines.next().unwrap_or("");
                 let raw_target = first_line.split_whitespace().nth(1).unwrap_or("/");
-                let path = raw_target.split('?').next().unwrap_or(raw_target).to_owned();
+                let path = raw_target
+                    .split('?')
+                    .next()
+                    .unwrap_or(raw_target)
+                    .to_owned();
                 let body = String::from_utf8_lossy(&buf[end..end + content_len]).into_owned();
                 let req = RecordedReq { path, body };
                 recorded_bg.lock().unwrap().push(req.clone());
@@ -165,7 +173,10 @@ fn session_credentials_debug_redacts_tokens_and_file_store_writes_atomically() {
     let mut updated = creds;
     updated.business_type = BusinessType::Fashuo;
     store.save(&updated).unwrap();
-    assert_eq!(store.load().unwrap().unwrap().business_type, BusinessType::Fashuo);
+    assert_eq!(
+        store.load().unwrap().unwrap().business_type,
+        BusinessType::Fashuo
+    );
     let entries: Vec<_> = fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -194,7 +205,10 @@ async fn logout_succeeds_even_when_local_session_file_is_corrupted() {
 
     let store = Arc::new(FileSessionStore::new(&path));
     let client = QingMeiClient::with_base_urls(store.clone(), &base, &base).unwrap();
-    client.logout().await.expect("logout must recover from corrupt session file");
+    client
+        .logout()
+        .await
+        .expect("logout must recover from corrupt session file");
     assert!(!path.exists());
 
     handle.abort();
@@ -490,12 +504,17 @@ async fn sync_queue_recovers_stale_syncing_isolates_corrupt_json_and_marks_paper
     // SyncEngine::new must immediately recover stale `'syncing'` -> `'pending'`
     let engine = SyncEngine::new(db.clone(), client);
     let pending_before = db.list_pending_drafts().unwrap();
-    assert!(pending_before.iter().any(|d| d.id == stale_id && d.sync_state == SyncState::Pending));
+    assert!(pending_before
+        .iter()
+        .any(|d| d.id == stale_id && d.sync_state == SyncState::Pending));
 
     // Flush must replay valid drafts, isolate the corrupt draft as Failed, and mark all `paper-2` drafts Synced!
     let summary = engine.flush_pending().await.unwrap();
     assert_eq!(summary.pending_count, 0);
-    assert_eq!(summary.failed_count, 1, "only the corrupt draft should remain failed");
+    assert_eq!(
+        summary.failed_count, 1,
+        "only the corrupt draft should remain failed"
+    );
 
     let remaining = db.list_pending_drafts().unwrap();
     assert_eq!(remaining.len(), 1);
@@ -535,13 +554,23 @@ async fn ware_pdf_security_traversal_ssrf_redirect_size_limit_and_offline_cache(
     // 2. URL validation rejects HTTP, untrusted domains, private/metadata IPs, and userinfo
     let strict = WareDownloadPolicy::default();
     assert!(validate_ware_download_url("https://cdn.zhumavip.com/handout.pdf", &strict).is_ok());
-    assert!(validate_ware_download_url("https://bucket.oss-cn-beijing.aliyuncs.com/1.pdf", &strict).is_ok());
-    assert!(validate_ware_download_url("https://cos.ap-beijing.myqcloud.com/1.pdf", &strict).is_ok());
+    assert!(validate_ware_download_url(
+        "https://bucket.oss-cn-beijing.aliyuncs.com/1.pdf",
+        &strict
+    )
+    .is_ok());
+    assert!(
+        validate_ware_download_url("https://cos.ap-beijing.myqcloud.com/1.pdf", &strict).is_ok()
+    );
     assert!(validate_ware_download_url("http://cdn.zhumavip.com/handout.pdf", &strict).is_err());
     assert!(validate_ware_download_url("https://evil.example.com/a.pdf", &strict).is_err());
-    assert!(validate_ware_download_url("https://169.254.169.254/latest/meta-data", &strict).is_err());
+    assert!(
+        validate_ware_download_url("https://169.254.169.254/latest/meta-data", &strict).is_err()
+    );
     assert!(validate_ware_download_url("https://127.0.0.1/a.pdf", &strict).is_err());
-    assert!(validate_ware_download_url("https://user:pass@cdn.zhumavip.com/a.pdf", &strict).is_err());
+    assert!(
+        validate_ware_download_url("https://user:pass@cdn.zhumavip.com/a.pdf", &strict).is_err()
+    );
 
     // 3. Redirect to untrusted domain / oversized payload rejected, and cached file opens offline!
     let dl_hits = Arc::new(AtomicUsize::new(0));
@@ -736,7 +765,10 @@ async fn protocol_fixes_for_wrong_bank_notices_watch_history_news_and_live_entry
         .unwrap();
     let del_body: Value = serde_json::from_str(&del_req.body).unwrap();
     assert_eq!(del_body["businessTypeId"], 104);
-    assert_eq!(del_body["questionType"], "01", "leading zero ID must stay string");
+    assert_eq!(
+        del_body["questionType"], "01",
+        "leading zero ID must stay string"
+    );
 
     let subj_req = reqs
         .iter()

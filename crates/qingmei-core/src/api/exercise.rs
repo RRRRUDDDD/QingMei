@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use serde_json::{json, Value};
 use qingmei_shared::{
     AiSubjectivePoint, AiSubjectiveScoreRequest, AiSubjectiveScoreResult, BusinessType,
     ExercisePaper, PracticeReport, PracticeReportItem, PracticeSettings, QuestionItem,
     QuestionKind, QuestionOption, SaveAnswerRequest, SubQuestionItem, SubmitPracticeRequest,
 };
+use serde_json::{json, Value};
 
 use crate::api::question_bank::{parse_question_kind, QuestionBankApi};
 use crate::api::{
@@ -126,7 +126,8 @@ impl<'a> ExerciseApi<'a> {
                     (settings.question_count.max(15) as usize).min(100)
                 };
                 let needed = target_cap.saturating_sub(paper.questions.len());
-                let to_fetch: Vec<String> = missing_ids.drain(..needed.min(missing_ids.len())).collect();
+                let to_fetch: Vec<String> =
+                    missing_ids.drain(..needed.min(missing_ids.len())).collect();
                 let chunks: Vec<Vec<String>> = to_fetch.chunks(10).map(|c| c.to_vec()).collect();
                 let answer_id_ref = answer_id.as_str();
                 let batch_futs: Vec<_> = chunks
@@ -656,7 +657,10 @@ impl<'a> ExerciseApi<'a> {
         for attempt in 0..10 {
             let raw: Value = self
                 .client
-                .post_main("/api/office/question/answer/aiSemanticScoreStatus", &status_body)
+                .post_main(
+                    "/api/office/question/answer/aiSemanticScoreStatus",
+                    &status_body,
+                )
                 .await?;
 
             // Direct grading payload (e.g. unit test / immediate response with score/points).
@@ -858,7 +862,13 @@ pub(crate) fn parse_question_item(q: &Value) -> QuestionItem {
     let kind = parse_question_kind(val_str(q, &["kind", "questionType"]).as_deref());
     let stem_html = val_str(
         q,
-        &["questionWithHtml", "question", "stem", "content", "searchValue"],
+        &[
+            "questionWithHtml",
+            "question",
+            "stem",
+            "content",
+            "searchValue",
+        ],
     )
     .unwrap_or_default();
     let material_html = val_str(q, &["material", "materialHtml", "caseContent"]);
@@ -1181,9 +1191,11 @@ fn has_direct_ai_score_payload(raw: &Value) -> bool {
 fn parse_direct_ai_score_result(question_id: &str, raw: &Value) -> AiSubjectiveScoreResult {
     let earned_score = val_f32(raw, &["earnedScore", "score", "userScore"]).unwrap_or(0.0);
     let max_score = val_f32(raw, &["maxScore", "totalScore", "fullScore"]).unwrap_or(0.0);
-    let overall_comment =
-        val_str(raw, &["overallComment", "suggestionAnalysis", "comment", "msg"])
-            .unwrap_or_default();
+    let overall_comment = val_str(
+        raw,
+        &["overallComment", "suggestionAnalysis", "comment", "msg"],
+    )
+    .unwrap_or_default();
 
     let points = raw
         .get("points")
@@ -1340,7 +1352,12 @@ fn parse_ai_score_from_target_question(
     let hit_count = points.iter().filter(|p| p.hit).count();
     let overall_comment = val_str(
         target_sub,
-        &["suggestionAnalysis", "overallComment", "aiComment", "comment"],
+        &[
+            "suggestionAnalysis",
+            "overallComment",
+            "aiComment",
+            "comment",
+        ],
     )
     .unwrap_or_else(|| {
         if !points.is_empty() {
@@ -1352,7 +1369,10 @@ fn parse_ai_score_from_target_question(
                 max_score
             )
         } else {
-            format!("AI 语义批改完成：得分 {:.1} / {:.1} 分。", earned_score, max_score)
+            format!(
+                "AI 语义批改完成：得分 {:.1} / {:.1} 分。",
+                earned_score, max_score
+            )
         }
     });
 
@@ -1390,14 +1410,10 @@ fn parse_ai_score_from_answer_result(
         .flatten()
         .find(|q| val_str(q, &["id", "questionId"]).as_deref() == Some(question_id))
         .or_else(|| {
-            candidate_lists
-                .into_iter()
-                .flatten()
-                .flatten()
-                .find(|q| {
-                    q.get("subList").and_then(Value::as_array).is_some()
-                        || q.get("subListDtoList").and_then(Value::as_array).is_some()
-                })
+            candidate_lists.into_iter().flatten().flatten().find(|q| {
+                q.get("subList").and_then(Value::as_array).is_some()
+                    || q.get("subListDtoList").and_then(Value::as_array).is_some()
+            })
         })?;
 
     parse_ai_score_from_target_question(target_q, question_id, sub_question_id)
@@ -1424,7 +1440,9 @@ fn parse_practice_report(
         .or_else(|| val_str(raw, &["catalogId", "paperId"]))
         .unwrap_or_else(|| fallback_paper_id.to_owned());
     let title = val_str(summary, &["catalogName", "title", "paperName"])
-        .or_else(|| test_paper.and_then(|tp| val_str(tp, &["catalogName", "title", "paperName", "name"])))
+        .or_else(|| {
+            test_paper.and_then(|tp| val_str(tp, &["catalogName", "title", "paperName", "name"]))
+        })
         .or_else(|| val_str(raw, &["catalogName", "title", "paperName"]))
         .unwrap_or_default();
 
@@ -1450,12 +1468,22 @@ fn parse_practice_report(
         })
         .unwrap_or_default();
 
-    let total_count = val_u64(summary, &["questionNum", "totalCount", "count", "questionCount"])
-        .or_else(|| val_u64(raw, &["questionNum", "totalCount", "count", "questionCount"]))
-        .map(|n| n as u32)
-        .unwrap_or(items.len() as u32);
+    let total_count = val_u64(
+        summary,
+        &["questionNum", "totalCount", "count", "questionCount"],
+    )
+    .or_else(|| {
+        val_u64(
+            raw,
+            &["questionNum", "totalCount", "count", "questionCount"],
+        )
+    })
+    .map(|n| n as u32)
+    .unwrap_or(items.len() as u32);
     let wrong_count = val_u64(summary, &["faultNum", "wrongCount", "errorNum"])
-        .or_else(|| impersonality.and_then(|imp| val_u64(imp, &["faultNum", "wrongCount", "errorNum"])))
+        .or_else(|| {
+            impersonality.and_then(|imp| val_u64(imp, &["faultNum", "wrongCount", "errorNum"]))
+        })
         .or_else(|| val_u64(raw, &["faultNum", "wrongCount", "errorNum"]))
         .map(|n| n as u32)
         .unwrap_or_else(|| items.iter().filter(|i| i.is_correct == Some(false)).count() as u32);
@@ -1473,7 +1501,9 @@ fn parse_practice_report(
             }
         });
     let correct_count = val_u64(summary, &["correctCount", "rightNum", "correctNum"])
-        .or_else(|| impersonality.and_then(|imp| val_u64(imp, &["correctCount", "rightNum", "correctNum"])))
+        .or_else(|| {
+            impersonality.and_then(|imp| val_u64(imp, &["correctCount", "rightNum", "correctNum"]))
+        })
         .or_else(|| val_u64(raw, &["correctCount", "rightNum", "correctNum"]))
         .map(|n| n as u32)
         .unwrap_or_else(|| {
@@ -1486,12 +1516,22 @@ fn parse_practice_report(
 
     let score = val_f32(
         summary,
-        &["totalPoints", "score", "userScore", "impersonalityTotalPoints"],
+        &[
+            "totalPoints",
+            "score",
+            "userScore",
+            "impersonalityTotalPoints",
+        ],
     )
     .or_else(|| val_f32(raw, &["totalPoints", "score", "userScore"]));
     let max_score = val_f32(
         summary,
-        &["fullMark", "maxScore", "totalScore", "impersonalityFullMark"],
+        &[
+            "fullMark",
+            "maxScore",
+            "totalScore",
+            "impersonalityFullMark",
+        ],
     )
     .or_else(|| val_f32(raw, &["fullMark", "maxScore", "totalScore"]));
 

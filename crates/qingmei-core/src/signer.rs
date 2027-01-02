@@ -550,6 +550,9 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, QingMeiError::Sign(_)));
 
-        assert_eq!(encode_path_segment("张 三/a+b"), "%E5%BC%A0%20%E4%B8%89%2Fa%2Bb");
+        assert_eq!(
+            encode_path_segment("张 三/a+b"),
+            "%E5%BC%A0%20%E4%B8%89%2Fa%2Bb"
+        );
     }
 }

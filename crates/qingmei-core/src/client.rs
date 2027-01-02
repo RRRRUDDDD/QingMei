@@ -8,13 +8,13 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
+use qingmei_shared::{AuthSessionInfo, BusinessType};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
-use qingmei_shared::{AuthSessionInfo, BusinessType};
 
 use crate::api::{
     courses::{build_ware_download_client, CoursesApi, WareDownloadPolicy},
@@ -621,9 +621,11 @@ impl QingMeiClient {
         if envelope.is_session_expired() {
             self.clear_signing_session().await;
             let _ = self.store.clear();
-            return Err(QingMeiError::SessionExpired(envelope.msg.unwrap_or_else(
-                || "登录已过期，请重新登录".into(),
-            )));
+            return Err(QingMeiError::SessionExpired(
+                envelope
+                    .msg
+                    .unwrap_or_else(|| "登录已过期，请重新登录".into()),
+            ));
         }
         if !envelope.is_ok() {
             return Err(QingMeiError::Api {
@@ -670,8 +672,9 @@ impl QingMeiClient {
             HeaderValue::from_static(HEADER_OS),
         );
         if let Some(tok) = token.filter(|t| !t.is_empty()) {
-            let val = HeaderValue::from_str(tok)
-                .map_err(|_| QingMeiError::SessionExpired("本地登录凭证格式无效，请重新登录".into()))?;
+            let val = HeaderValue::from_str(tok).map_err(|_| {
+                QingMeiError::SessionExpired("本地登录凭证格式无效，请重新登录".into())
+            })?;
             headers.insert(HeaderName::from_static("token"), val.clone());
             headers.insert(HeaderName::from_static("mtoken"), val.clone());
             headers.insert(HeaderName::from_static("stoken"), val);
@@ -704,7 +707,8 @@ impl QingMeiClient {
         let has_device_sign_override = extra_headers.iter().any(|(k, _)| {
             k.eq_ignore_ascii_case("x-dld") || k.eq_ignore_ascii_case("x-sign-device-id")
         });
-        let should_sign = token.is_some() && !has_device_sign_override && should_sign_path(api_path);
+        let should_sign =
+            token.is_some() && !has_device_sign_override && should_sign_path(api_path);
         let body_str = body.map(serde_json::to_string).transpose()?;
         let body_bytes = body_str.as_deref().unwrap_or("").as_bytes();
         let encoded_query = canonicalize_query_pairs(query);
@@ -868,7 +872,9 @@ impl QingMeiClient {
             return Err(QingMeiError::Api {
                 status: envelope.status,
                 code: envelope.code_string(),
-                message: envelope.msg.unwrap_or_else(|| "请求失败，请稍后重试".into()),
+                message: envelope
+                    .msg
+                    .unwrap_or_else(|| "请求失败，请稍后重试".into()),
                 trace_id: envelope.trace_id,
             });
         }

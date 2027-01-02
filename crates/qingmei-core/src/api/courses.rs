@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
-use serde_json::{json, Value};
 use qingmei_shared::{
     AfterClassExerciseItem, AiKnowledgeNode, AiVideoSummary, BusinessType, CourseChapterNode,
     CourseDurationRankBoard, CourseDurationRankEntry, CourseFilterTab, CourseLessonNode,
@@ -14,6 +13,7 @@ use qingmei_shared::{
     LessonWareItem, LiveEntryInfo, OpenCourseFilterChoice, OpenCourseFilterOptions,
     OpenCourseQuery, PageResult, RankPeriod, SaveCourseNoteRequest,
 };
+use serde_json::{json, Value};
 
 use crate::api::{
     current_user_id, get_cdn_opt, get_main_opt, json_id_value, post_main_opt, post_main_unit,
@@ -169,7 +169,10 @@ pub fn validate_ware_download_url(
             .any(|suffix| domain == *suffix || domain.ends_with(&format!(".{suffix}")))
     } else {
         policy.allowed_host_suffixes.iter().any(|raw_suffix| {
-            let suffix = raw_suffix.trim().trim_start_matches('.').to_ascii_lowercase();
+            let suffix = raw_suffix
+                .trim()
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
             !suffix.is_empty() && (domain == suffix || domain.ends_with(&format!(".{suffix}")))
         })
     };
@@ -267,17 +270,15 @@ impl<'a> CoursesApi<'a> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 10 } else { page_size };
 
-        let resolved_product_type = if let Some(pt) = product_type_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(pt.to_owned())
-        } else {
-            self.my_course_types(business_type)
-                .await
-                .ok()
-                .and_then(|types| types.into_iter().find(|t| !t.id.is_empty()).map(|t| t.id))
-        };
+        let resolved_product_type =
+            if let Some(pt) = product_type_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(pt.to_owned())
+            } else {
+                self.my_course_types(business_type)
+                    .await
+                    .ok()
+                    .and_then(|types| types.into_iter().find(|t| !t.id.is_empty()).map(|t| t.id))
+            };
 
         let mut body = json!({
             "pageNum": page_num,
@@ -556,14 +557,11 @@ impl<'a> CoursesApi<'a> {
             .or(static_prod)
             .unwrap_or(&raw);
 
-        let teachers_src = prod
-            .get("teachers")
-            .and_then(Value::as_array)
-            .or_else(|| {
-                static_prod
-                    .and_then(|sp| sp.get("teachers"))
-                    .and_then(Value::as_array)
-            });
+        let teachers_src = prod.get("teachers").and_then(Value::as_array).or_else(|| {
+            static_prod
+                .and_then(|sp| sp.get("teachers"))
+                .and_then(Value::as_array)
+        });
         let teachers: Vec<CourseTeacherInfo> = teachers_src
             .map(|arr| {
                 arr.iter()
@@ -1043,13 +1041,14 @@ impl<'a> CoursesApi<'a> {
         sku_id: Option<&str>,
     ) -> QingMeiResult<LiveEntryInfo> {
         let uid = current_user_id(self.client).unwrap_or_default();
-        let resolved_sku = if sku_id.map(str::trim).is_none_or(str::is_empty)
-            && !product_id.trim().is_empty()
-        {
-            self.resolve_static_product_and_sku(product_id, None).await.0
-        } else {
-            sku_id.map(str::to_owned)
-        };
+        let resolved_sku =
+            if sku_id.map(str::trim).is_none_or(str::is_empty) && !product_id.trim().is_empty() {
+                self.resolve_static_product_and_sku(product_id, None)
+                    .await
+                    .0
+            } else {
+                sku_id.map(str::to_owned)
+            };
         let raw: Value = self
             .client
             .post_main(
@@ -1410,10 +1409,7 @@ impl<'a> CoursesApi<'a> {
         let summery_raw = summery_res.ok().flatten().unwrap_or(Value::Null);
         let knowledge_raw = knowledge_res.ok().flatten().unwrap_or(Value::Null);
 
-        let mut summary_text = val_str(
-            &summery_raw,
-            &["summary", "summaryText", "title"],
-        );
+        let mut summary_text = val_str(&summery_raw, &["summary", "summaryText", "title"]);
         let mut outline_html = val_str(&summery_raw, &["outlineHtml", "html"]);
 
         // 1. Parse `queryVideoKnowledgeList` -> `{ knowledge: [{ videoTime, knowledgeContent: [...] }] }`
@@ -1427,9 +1423,7 @@ impl<'a> CoursesApi<'a> {
                 let start_secs = if let Some(vt) = node.get("videoTime") {
                     parse_video_time_ms_to_secs(Some(vt))
                 } else {
-                    parse_video_time_secs(
-                        node.get("startSecs").or_else(|| node.get("startTime")),
-                    )
+                    parse_video_time_secs(node.get("startSecs").or_else(|| node.get("startTime")))
                 };
                 let end_secs = node
                     .get("endSecs")
@@ -1440,11 +1434,10 @@ impl<'a> CoursesApi<'a> {
                     for (item_idx, entry) in kc_arr.iter().enumerate() {
                         let text = match entry {
                             Value::String(s) => s.trim().to_owned(),
-                            Value::Object(_) => val_str(
-                                entry,
-                                &["knowledge", "title", "name", "content"],
-                            )
-                            .unwrap_or_default(),
+                            Value::Object(_) => {
+                                val_str(entry, &["knowledge", "title", "name", "content"])
+                                    .unwrap_or_default()
+                            }
                             _ => String::new(),
                         };
                         if text.is_empty() {
@@ -1467,8 +1460,8 @@ impl<'a> CoursesApi<'a> {
                     continue;
                 }
 
-                let title = val_str(node, &["title", "name", "content", "knowledge"])
-                    .unwrap_or_default();
+                let title =
+                    val_str(node, &["title", "name", "content", "knowledge"]).unwrap_or_default();
                 if !title.is_empty() {
                     knowledge_nodes.push(AiKnowledgeNode {
                         id: val_str(node, &["id", "knowledgeId", "setId"])
@@ -1595,8 +1588,11 @@ impl<'a> CoursesApi<'a> {
         Ok(items
             .iter()
             .map(|e| AfterClassExerciseItem {
-                exercise_id: val_str(e, &["afterClassExercisesId", "id", "exerciseId", "catalogId"])
-                    .unwrap_or_default(),
+                exercise_id: val_str(
+                    e,
+                    &["afterClassExercisesId", "id", "exerciseId", "catalogId"],
+                )
+                .unwrap_or_default(),
                 lesson_id: lesson_id.to_owned(),
                 paper_id: val_str(e, &["catalogId", "paperId", "id", "afterClassExercisesId"])
                     .unwrap_or_default(),
@@ -1778,12 +1774,9 @@ impl<'a> CoursesApi<'a> {
                         "pageSize": page_size,
                         "pageNum": 1,
                     });
-                    let res = post_main_opt::<Value>(
-                        self.client,
-                        "/api/mynote/my/note/list/page",
-                        &body,
-                    )
-                    .await;
+                    let res =
+                        post_main_opt::<Value>(self.client, "/api/mynote/my/note/list/page", &body)
+                            .await;
                     match res {
                         Err(QingMeiError::SessionExpired(msg)) => {
                             Err(QingMeiError::SessionExpired(msg))
@@ -1921,7 +1914,10 @@ impl<'a> CoursesApi<'a> {
     }
 
     /// Fetches the course play duration rank leaderboard (`POST /api/course/duration/rank`).
-    pub async fn duration_rank(&self, period: RankPeriod) -> QingMeiResult<CourseDurationRankBoard> {
+    pub async fn duration_rank(
+        &self,
+        period: RankPeriod,
+    ) -> QingMeiResult<CourseDurationRankBoard> {
         self.duration_rank_for_course("", None, period).await
     }
 
@@ -1941,13 +1937,12 @@ impl<'a> CoursesApi<'a> {
             RankPeriod::Monthly => 3,
             RankPeriod::Total => 0,
         };
-        let resolved_spec = if spec_id.map(str::trim).is_none_or(str::is_empty)
-            && !course_id.trim().is_empty()
-        {
-            self.resolve_static_product_and_sku(course_id, None).await.0
-        } else {
-            spec_id.map(str::to_owned)
-        };
+        let resolved_spec =
+            if spec_id.map(str::trim).is_none_or(str::is_empty) && !course_id.trim().is_empty() {
+                self.resolve_static_product_and_sku(course_id, None).await.0
+            } else {
+                spec_id.map(str::to_owned)
+            };
         let raw: Value = post_main_opt(
             self.client,
             "/api/course/duration/rank",
@@ -2003,16 +1998,15 @@ impl<'a> CoursesApi<'a> {
     ) -> QingMeiResult<DailyQuestionPage> {
         let page_num = page_num.max(1);
         let page_size = if page_size == 0 { 10 } else { page_size };
-        let resolved_sku = if sku_id.map(str::trim).is_none_or(str::is_empty)
-            && !product_id.trim().is_empty()
-        {
-            self.resolve_static_product_and_sku(product_id, None)
-                .await
-                .0
-                .unwrap_or_default()
-        } else {
-            sku_id.unwrap_or("").trim().to_owned()
-        };
+        let resolved_sku =
+            if sku_id.map(str::trim).is_none_or(str::is_empty) && !product_id.trim().is_empty() {
+                self.resolve_static_product_and_sku(product_id, None)
+                    .await
+                    .0
+                    .unwrap_or_default()
+            } else {
+                sku_id.unwrap_or("").trim().to_owned()
+            };
 
         let header_body = json!({
             "skuId": resolved_sku,
@@ -2074,10 +2068,8 @@ impl<'a> CoursesApi<'a> {
             .cloned()
             .unwrap_or_default();
 
-        let records: Vec<DailyQuestionItem> = arr
-            .iter()
-            .filter_map(parse_daily_question_item)
-            .collect();
+        let records: Vec<DailyQuestionItem> =
+            arr.iter().filter_map(parse_daily_question_item).collect();
         let total = val_u64(&past_raw, &["total"]).unwrap_or(records.len() as u64);
         let has_more = (u64::from(page_num) * u64::from(page_size)) < total;
 
@@ -2121,10 +2113,8 @@ impl<'a> CoursesApi<'a> {
         let q_body = json!({ "id": json_id_value(question_id) });
         let ans_body = json!({ "questionId": json_id_value(question_id) });
         let (q_res, ban_res, my_res, other_res) = tokio::join!(
-            self.client.post_main::<Value>(
-                "/api/office/everydayOneQuestion/getTodayQuestion",
-                &q_body,
-            ),
+            self.client
+                .post_main::<Value>("/api/office/everydayOneQuestion/getTodayQuestion", &q_body,),
             ban_fut,
             post_main_opt::<Value>(
                 self.client,
@@ -2241,22 +2231,27 @@ fn parse_daily_question_item(v: &Value) -> Option<DailyQuestionItem> {
     })
 }
 
-fn parse_daily_question_peer_answer(
-    v: &Value,
-    is_mine: bool,
-) -> Option<DailyQuestionPeerAnswer> {
+fn parse_daily_question_peer_answer(v: &Value, is_mine: bool) -> Option<DailyQuestionPeerAnswer> {
     let user_answer = val_str(v, &["userAnswer", "answer", "content"])?;
     if user_answer.trim().is_empty() {
         return None;
     }
-    let answer_time_ms = v.get("questionTime").or_else(|| v.get("createTime")).and_then(|t| {
-        t.as_i64()
-            .or_else(|| t.as_str().and_then(|s| s.parse::<i64>().ok()))
-    });
+    let answer_time_ms = v
+        .get("questionTime")
+        .or_else(|| v.get("createTime"))
+        .and_then(|t| {
+            t.as_i64()
+                .or_else(|| t.as_str().and_then(|s| s.parse::<i64>().ok()))
+        });
     Some(DailyQuestionPeerAnswer {
         id: val_str(v, &["id"]).unwrap_or_default(),
-        nickname: val_str(v, &["nickname", "userName", "name"])
-            .unwrap_or_else(|| if is_mine { "我".into() } else { "同学".into() }),
+        nickname: val_str(v, &["nickname", "userName", "name"]).unwrap_or_else(|| {
+            if is_mine {
+                "我".into()
+            } else {
+                "同学".into()
+            }
+        }),
         avatar_url: val_str(v, &["headimgUrl", "headimgurl", "avatarUrl"]),
         answer_time_ms,
         answer_time: val_str(v, &["questionTime", "createTime", "answerTime"]),
@@ -2307,7 +2302,12 @@ fn parse_course_summary(c: &Value, default_biz: BusinessType, is_open: bool) -> 
         business_type,
         category_name: val_str(
             c,
-            &["productTypeTitle", "productSpecName", "categoryName", "sellPoint"],
+            &[
+                "productTypeTitle",
+                "productSpecName",
+                "categoryName",
+                "sellPoint",
+            ],
         ),
         total_lessons,
         learned_lessons,
@@ -2471,7 +2471,9 @@ fn parse_rank_entry(e: &Value, fallback_rank: u32, default_is_me: bool) -> Cours
     let duration_secs = if e.get("hourNum").is_some() || e.get("minuteNum").is_some() {
         let hours = val_u64(e, &["hourNum"]).unwrap_or(0);
         let mins = val_u64(e, &["minuteNum"]).unwrap_or(0);
-        hours.saturating_mul(3600).saturating_add(mins.saturating_mul(60))
+        hours
+            .saturating_mul(3600)
+            .saturating_add(mins.saturating_mul(60))
     } else {
         val_u64(e, &["duration", "durationSecs", "studyDuration"]).unwrap_or(0)
     };

@@ -1,10 +1,10 @@
-use serde_json::{json, Value};
 use qingmei_shared::{
     BusinessType, ExportFormat, ExportQuestionsRequest, ExportQuestionsResult, PageResult,
     PersonalBankGroupMode, PersonalBankGroupNode, PersonalBankSection, PersonalBankStats,
     PracticeHistoryItem, PracticeHistoryTab, QuestionItem, QuestionKind, QuestionNote,
     SaveQuestionNoteRequest, TeacherVideoSignInfo, TeacherVideoSignRequest, WrongRemovalRule,
 };
+use serde_json::{json, Value};
 
 use crate::api::exercise::{build_answer_v2_question_item, parse_question_item};
 use crate::api::question_bank::QuestionBankApi;
@@ -146,17 +146,18 @@ impl<'a> PersonalBankApi<'a> {
         } else {
             None
         };
-        let qt_pairs: Vec<(Option<String>, Option<String>)> = match QuestionBankApi::new(self.client)
-            .question_types(business_type, kind_id, lqt)
-            .await
-        {
-            Ok(types) if !types.is_empty() => types
-                .into_iter()
-                .map(|t| (Some(t.id), t.subject_id))
-                .collect(),
-            Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
-            _ => vec![(None, None)],
-        };
+        let qt_pairs: Vec<(Option<String>, Option<String>)> =
+            match QuestionBankApi::new(self.client)
+                .question_types(business_type, kind_id, lqt)
+                .await
+            {
+                Ok(types) if !types.is_empty() => types
+                    .into_iter()
+                    .map(|t| (Some(t.id), t.subject_id))
+                    .collect(),
+                Err(err @ QingMeiError::SessionExpired(_)) => return Err(err),
+                _ => vec![(None, None)],
+            };
 
         let mut nodes: Vec<PersonalBankGroupNode> = Vec::new();
         let mut seen_ids = std::collections::HashSet::<String>::new();
@@ -299,10 +300,9 @@ impl<'a> PersonalBankApi<'a> {
             }
         } else {
             match section {
-                PersonalBankSection::Wrong => (
-                    "/api/question/v2/getQuestionSetFromKnowledgeList",
-                    "01",
-                ),
+                PersonalBankSection::Wrong => {
+                    ("/api/question/v2/getQuestionSetFromKnowledgeList", "01")
+                }
                 PersonalBankSection::Favorite => ("/api/question/bank/mineQuestionList", "02"),
                 PersonalBankSection::Note => ("/api/question/bank/mineQuestionList", "03"),
             }
@@ -426,8 +426,7 @@ impl<'a> PersonalBankApi<'a> {
         }
 
         let raw: Value = self.client.post_main(path, &body).await?;
-        let mut paper =
-            crate::api::exercise::parse_exercise_paper(&raw, business_type, group_id);
+        let mut paper = crate::api::exercise::parse_exercise_paper(&raw, business_type, group_id);
         if paper.title.is_empty() {
             paper.title = "错题重做".to_owned();
         }
@@ -601,7 +600,10 @@ impl<'a> PersonalBankApi<'a> {
     }
 
     /// Saves a question bank note (validated to <= 1000 characters via `student/note/insertNotes`).
-    pub async fn save_note(&self, request: &SaveQuestionNoteRequest) -> QingMeiResult<QuestionNote> {
+    pub async fn save_note(
+        &self,
+        request: &SaveQuestionNoteRequest,
+    ) -> QingMeiResult<QuestionNote> {
         let biz = current_business_type(self.client);
         self.save_note_full(request, biz, None, None, None, false)
             .await
@@ -697,9 +699,8 @@ impl<'a> PersonalBankApi<'a> {
             | PracticeHistoryTab::Objective => (1, Some(0)),
         };
 
-        let is_fakao_obj_chapter = business_type == BusinessType::Fakao
-            && lqt == Some(0)
-            && kind_id == 1;
+        let is_fakao_obj_chapter =
+            business_type == BusinessType::Fakao && lqt == Some(0) && kind_id == 1;
 
         let path = if is_fakao_obj_chapter {
             "/api/question/history/allPracticeHistoryList"
@@ -870,9 +871,7 @@ fn parse_personal_group_node(
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|c| {
-                    parse_personal_group_node(c, Some(id.clone()), question_type_id.clone())
-                })
+                .map(|c| parse_personal_group_node(c, Some(id.clone()), question_type_id.clone()))
                 .collect()
         })
         .unwrap_or_default();

@@ -1,6 +1,6 @@
+use qingmei_shared::{AuthSessionInfo, BusinessType, NavbarExpressInfo, NavbarShortcutItem};
 use serde::Deserialize;
 use serde_json::json;
-use qingmei_shared::{AuthSessionInfo, BusinessType, NavbarExpressInfo, NavbarShortcutItem};
 
 use crate::client::QingMeiClient;
 use crate::error::QingMeiResult;

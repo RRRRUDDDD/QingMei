@@ -3,10 +3,10 @@
 //! Each domain module exposes a lightweight borrowed handle (`<'a>`) constructed
 //! from [`crate::client::QingMeiClient`].
 
+use qingmei_shared::BusinessType;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use qingmei_shared::BusinessType;
 
 use crate::client::{ApiEnvelope, ApiHost, QingMeiClient};
 use crate::error::{QingMeiError, QingMeiResult};
@@ -77,7 +77,9 @@ async fn unwrap_envelope_opt<T>(
         return Err(QingMeiError::Api {
             status: envelope.status,
             code: envelope.code_string(),
-            message: envelope.msg.unwrap_or_else(|| "请求失败，请稍后重试".into()),
+            message: envelope
+                .msg
+                .unwrap_or_else(|| "请求失败，请稍后重试".into()),
             trace_id: envelope.trace_id,
         });
     }
