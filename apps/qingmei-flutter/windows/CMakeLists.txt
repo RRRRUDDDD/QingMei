@@ -32,6 +32,12 @@ set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
 # Use Unicode for all projects.
 add_definitions(-DUNICODE -D_UNICODE)
 
+# Silence MSVC 14.52+ (VS 2026) STL1011 static_assert in <experimental/coroutine>,
+# which C++17 plugins (such as flutter_inappwebview_windows via <winrt/base.h>) include.
+if(MSVC)
+  add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+endif()
+
 # Compilation settings that should be applied to most targets.
 #
 # Be cautious about adding new options here, as plugins use this function by
@@ -56,6 +62,27 @@ add_subdirectory("runner")
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
+
+# Ensure media_kit_video_plugin waits for libmpv & ANGLE archive extraction on
+# parallel clean builds, and allow C++ exceptions / non-fatal warnings in third-party
+# media_kit Windows plugin sources.
+if(TARGET media_kit_video_plugin)
+  if(TARGET media_kit_libs_windows_video_LIBMPV_EXTRACT)
+    add_dependencies(media_kit_video_plugin media_kit_libs_windows_video_LIBMPV_EXTRACT)
+  endif()
+  if(TARGET media_kit_libs_windows_video_ANGLE_EXTRACT)
+    add_dependencies(media_kit_video_plugin media_kit_libs_windows_video_ANGLE_EXTRACT)
+  endif()
+  target_compile_options(media_kit_video_plugin PRIVATE /WX-)
+  get_target_property(_MKV_DEFS media_kit_video_plugin COMPILE_DEFINITIONS)
+  if(_MKV_DEFS)
+    list(REMOVE_ITEM _MKV_DEFS "_HAS_EXCEPTIONS=0")
+    set_target_properties(media_kit_video_plugin PROPERTIES COMPILE_DEFINITIONS "${_MKV_DEFS}")
+  endif()
+endif()
+if(TARGET media_kit_libs_windows_video_plugin)
+  target_compile_options(media_kit_libs_windows_video_plugin PRIVATE /WX-)
+endif()
 
 
 # === Installation ===
