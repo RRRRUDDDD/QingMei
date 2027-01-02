@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -857,6 +859,40 @@ void main() {
   });
 
   group('UI Performance, Theme Caching & Zero-Ghosting Tab Switching Tests', () {
+    test(
+      'Cupertino & core/player modules strictly avoid package:flutter/material.dart and material_ui imports',
+      () {
+        final forbiddenPatterns = <RegExp>[
+          RegExp(r'''import\s+['"]package:flutter/material\.dart['"]'''),
+          RegExp(r'''import\s+['"]package:material_ui/'''),
+          RegExp(r'''export\s+['"]package:flutter/material\.dart['"]'''),
+          RegExp(r'''export\s+['"]package:material_ui/'''),
+        ];
+
+        for (final dirPath in <String>['lib/cupertino', 'lib/core/player']) {
+          final dir = Directory(dirPath);
+          expect(dir.existsSync(), isTrue, reason: 'Missing directory $dirPath');
+          final dartFiles = dir
+              .listSync(recursive: true)
+              .whereType<File>()
+              .where((f) => f.path.endsWith('.dart'))
+              .toList();
+          expect(dartFiles, isNotEmpty, reason: 'No Dart files in $dirPath');
+          for (final file in dartFiles) {
+            final content = file.readAsStringSync();
+            for (final pattern in forbiddenPatterns) {
+              expect(
+                pattern.hasMatch(content),
+                isFalse,
+                reason:
+                    '${file.path} violates Cupertino purity by importing/exporting Material UI',
+              );
+            }
+          }
+        }
+      },
+    );
+
     test('Material & Cupertino theme factories return cached identical instances',
         () {
       expect(identical(QingMeiTheme.light(), QingMeiTheme.light()), isTrue);

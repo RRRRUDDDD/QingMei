@@ -7,6 +7,7 @@ import 'package:qingmei/app.dart';
 import 'package:qingmei/core/ffi/qingmei_api.dart';
 import 'package:qingmei/core/ffi/qingmei_ffi.dart';
 import 'package:qingmei/core/models/models.dart';
+import 'package:qingmei/core/player/player.dart';
 import 'package:qingmei/core/state/app_providers.dart';
 import 'package:qingmei/core/theme/qingmei_theme.dart';
 import 'package:qingmei/features/auth/aliyun_captcha_dialog.dart';
@@ -382,7 +383,7 @@ void main() {
     );
   });
 
-  group('Unified InAppWebView Lesson & Teacher Player Tests', () {
+  group('Unified Native media_kit Lesson & Teacher Player Tests', () {
     test(
       'LessonPlayInfo.fromTeacherVideoSign maps encrypted VOD and direct URLs',
       () {
@@ -422,7 +423,7 @@ void main() {
     );
 
     test(
-      'buildLessonPlayerHtml builds compliant TCPlayer, direct HLS/MP4, and __qmSetRate bridge',
+      'TencentVodResolver PlayInfo v4 URI builder, SimpleAES token injection, headless fallback & watermark text resolution',
       () {
         const vodInfo = LessonPlayInfo(
           lessonId: 'L1',
@@ -448,16 +449,42 @@ void main() {
           supportsAudioOnly: true,
         );
 
-        final vodHtml = buildLessonPlayerHtml(vodInfo);
-        expect(vodHtml, contains('"mode":"tcplayer"'));
-        expect(vodHtml, contains('"fileID":"387702300000000888"'));
-        expect(vodHtml, contains('"videoPsign":"video.jwt.token"'));
-        expect(vodHtml, contains('"audioPsign":"audio.jwt.token"'));
-        expect(vodHtml, contains('v_cube.license'));
-        expect(vodHtml, contains('用户138****8000'));
-        expect(vodHtml, contains('flutter_inappwebview.callHandler'));
-        expect(vodHtml, contains('window.__qmSwitchAudioMode'));
-        expect(vodHtml, contains('window.__qmSetRate'));
+        final psignUri = TencentVodResolver.buildPlayInfoUri(
+          appId: vodInfo.appId!,
+          fileId: vodInfo.fileId!,
+          psign: vodInfo.psign,
+        );
+        expect(
+          psignUri.toString(),
+          'https://playvideo.qcloud.com/getplayinfo/v4/1256142582/387702300000000888?psign=video.jwt.token',
+        );
+
+        final signUri = TencentVodResolver.buildPlayInfoUri(
+          appId: vodInfo.appId!,
+          fileId: vodInfo.fileId!,
+          videoSign: vodInfo.videoSign,
+        );
+        expect(signUri.queryParameters['t'], '6953a100');
+        expect(signUri.queryParameters['us'], 'nonce1');
+        expect(signUri.queryParameters['sign'], 'sig1');
+
+        final tokenized = TencentVodResolver.applySimpleAesDrmToken(
+          'https://1256142582.vod2.myqcloud.com/abc/v.f100230.m3u8',
+          'drm_tok_1',
+        );
+        expect(
+          tokenized,
+          'https://1256142582.vod2.myqcloud.com/abc/voddrm.token.drm_tok_1.v.f100230.m3u8',
+        );
+
+        final fallback = TencentVodResolver.headlessFallback(vodInfo);
+        expect(fallback.qualities, hasLength(1));
+        expect(fallback.audioStreamUrl, isNotEmpty);
+        expect(fallback.httpHeaders['Referer'], 'https://www.zhumavip.com/');
+        expect(
+          LessonWatermarkOverlay.resolveWatermarkText(vodInfo),
+          '用户138****8000',
+        );
 
         const directInfo = LessonPlayInfo(
           lessonId: 'L2',
@@ -466,17 +493,11 @@ void main() {
           audioUrl: 'https://cdn.example.com/course/audio.mp3',
           supportsAudioOnly: true,
         );
-        final directHtml = buildLessonPlayerHtml(
-          directInfo,
-          audioOnly: true,
-          startPositionSecs: 45,
-        );
-        expect(directHtml, contains('"mode":"direct"'));
-        expect(directHtml, contains('stream.m3u8'));
-        expect(directHtml, contains('audio.mp3'));
-        expect(directHtml, contains('hls.min.js'));
-        expect(directHtml, contains('"audioOnly":true'));
-        expect(directHtml, contains('"startTime":45'));
+        final directFallback = TencentVodResolver.headlessFallback(directInfo);
+        expect(directFallback.primaryUrl, contains('stream.m3u8'));
+        expect(directFallback.audioStreamUrl, contains('audio.mp3'));
+        expect(formatPlaybackSpeed(1.0), '1.0x');
+        expect(formatPlaybackSpeed(1.25), '1.25x');
       },
     );
 
