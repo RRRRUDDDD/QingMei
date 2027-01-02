@@ -308,9 +308,10 @@ pub fn QuestionBankPage() -> impl IntoView {
                     }
                     let cur_sub = selected_subject_id.try_get_untracked().unwrap_or_default();
                     let still_exists = !cur_sub.is_empty()
-                        && data.subjects.iter().any(|s| {
-                            s.subject_id.as_deref().unwrap_or(&s.id) == cur_sub
-                        });
+                        && data
+                            .subjects
+                            .iter()
+                            .any(|s| s.subject_id.as_deref().unwrap_or(&s.id) == cur_sub);
                     if !still_exists {
                         if let Some(first_sub) = data.subjects.first() {
                             let _ = selected_subject_id.try_set(
@@ -327,8 +328,8 @@ pub fn QuestionBankPage() -> impl IntoView {
                 }
                 Err(err) => {
                     if crate::utils::is_current_req(lobby_seq, seq) {
-                        let _ = error_msg
-                            .try_set(Some(format!("加载题库大厅失败：{}", err.message)));
+                        let _ =
+                            error_msg.try_set(Some(format!("加载题库大厅失败：{}", err.message)));
                     }
                 }
             }
@@ -363,8 +364,7 @@ pub fn QuestionBankPage() -> impl IntoView {
                 }
                 Err(err) => {
                     if crate::utils::is_current_req(catalog_seq, seq) {
-                        let _ =
-                            error_msg.try_set(Some(format!("加载目录树失败：{}", err.message)));
+                        let _ = error_msg.try_set(Some(format!("加载目录树失败：{}", err.message)));
                     }
                 }
             }
@@ -399,8 +399,8 @@ pub fn QuestionBankPage() -> impl IntoView {
                 }
                 Err(err) => {
                     if crate::utils::is_current_req(past_seq, seq) {
-                        let _ = error_msg
-                            .try_set(Some(format!("加载历年真题失败：{}", err.message)));
+                        let _ =
+                            error_msg.try_set(Some(format!("加载历年真题失败：{}", err.message)));
                     }
                 }
             }

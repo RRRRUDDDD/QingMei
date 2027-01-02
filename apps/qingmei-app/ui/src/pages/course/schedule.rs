@@ -59,8 +59,7 @@ pub fn SchedulePage() -> impl IntoView {
                     ScheduleViewMode::Month => ipc::study_schedule_month(anchor_str).await,
                 }
             };
-            let (res, cal_res) =
-                crate::utils::join2(sched_fut, ipc::study_task_calendar(ym)).await;
+            let (res, cal_res) = crate::utils::join2(sched_fut, ipc::study_task_calendar(ym)).await;
             if !crate::utils::is_current_req(sched_seq, seq) {
                 return;
             }

@@ -15,29 +15,28 @@ use qingmei_shared::{
     ClearRecordRequest, ClientPreferences, CourseChapterNode, CourseDurationRankBoard,
     CourseFilterTab, CourseLessonNode, CourseNoteItem, CoursePackageDetail, CourseProductType,
     CourseSummary, DailyQuestionDetail, DailyQuestionPage, DailyQuestionSubmitRequest,
-    DataReportChapterDetail, DataReportChapterItem, DataReportOverview,
-    DataReportPeriod, DiagnosticAnswerInput, DiagnosticQuestion, ExercisePaper,
-    ExperienceCategoryTab, ExperiencePostDetail, ExperiencePostSummary, ExportQuestionsRequest,
-    ExportQuestionsResult, HotTagItem, LawArticle, LawSearchHit, LawSearchQuery, LawTreeNode,
-    LawVersionInfo,
+    DataReportChapterDetail, DataReportChapterItem, DataReportOverview, DataReportPeriod,
+    DiagnosticAnswerInput, DiagnosticQuestion, ExercisePaper, ExperienceCategoryTab,
+    ExperiencePostDetail, ExperiencePostSummary, ExportQuestionsRequest, ExportQuestionsResult,
+    HotTagItem, LawArticle, LawSearchHit, LawSearchQuery, LawTreeNode, LawVersionInfo,
     LessonHeartbeatRequest, LessonPlayInfo, LessonWareItem, LiveEntryInfo, NavbarExpressInfo,
     NewsCategory, NewsDetail, NewsSummary, NoticeGroupSummary, NoticeItem, OfflineDraftItem,
-    OpenCourseFilterOptions, OpenCourseQuery, PageResult, PastExamYearGroup,
-    PersonalBankGroupMode, PersonalBankGroupNode, PersonalBankSection, PersonalBankStats,
-    PracticeHistoryItem, PracticeHistoryTab, PracticeReport, PracticeSettings, QaAnswerRequest,
-    QaAskRequest, QaItem, QaModifyRequest, QaReviewConfig, QaReviewSubmitRequest, QaSubjectFilter,
-    QaTab, QaThankCloseRequest, QaThreadDetail, QaUnansweredCheck, QaUnreadStatus, QrCodePayload,
+    OpenCourseFilterOptions, OpenCourseQuery, PageResult, PastExamYearGroup, PersonalBankGroupMode,
+    PersonalBankGroupNode, PersonalBankSection, PersonalBankStats, PracticeHistoryItem,
+    PracticeHistoryTab, PracticeReport, PracticeSettings, QaAnswerRequest, QaAskRequest, QaItem,
+    QaModifyRequest, QaReviewConfig, QaReviewSubmitRequest, QaSubjectFilter, QaTab,
+    QaThankCloseRequest, QaThreadDetail, QaUnansweredCheck, QaUnreadStatus, QrCodePayload,
     QrLoginPollResult, QuestionBankLobby, QuestionItem, QuestionNote, QuestionSearchItem,
     QuestionSearchRequest, QuizBookGroupMode, QuizBookPageResult, QuizBookSection,
     QuizFilterParams, QuizItem, QuizSkuOption, QuizSubjectOption, QuizTaskStartResult,
-    QuizTaskStatusOption, QuizTypeOption, RankPeriod,
-    ReciteCardItem, ReciteGraspStats, ReciteSubjectGroup, SaveAnswerRequest, SaveCourseNoteRequest,
-    SaveQuestionNoteRequest, ScheduleDayCard, ScheduleViewMode, SelectedCaseCatalogItem,
-    SelectedCaseMode, SmartVolumeCatalogItem, SmartVolumeFilterOptions, SmartVolumeRequest,
-    SmsLoginResult, StudyPlanSummary, SubmitPracticeRequest, SujiCatalogItem, SujiCompletionStats,
-    SujiOverview, SujiQuestionSet, SujiSubmitRequest, SyncQueueSummary, TaskCalendarDay,
-    TeacherVideoSignInfo, TeacherVideoSignRequest, TodayTaskItem, UpdateReciteCardStatusRequest,
-    WatchHistoryItem, WrongRemovalRule,
+    QuizTaskStatusOption, QuizTypeOption, RankPeriod, ReciteCardItem, ReciteGraspStats,
+    ReciteSubjectGroup, SaveAnswerRequest, SaveCourseNoteRequest, SaveQuestionNoteRequest,
+    ScheduleDayCard, ScheduleViewMode, SelectedCaseCatalogItem, SelectedCaseMode,
+    SmartVolumeCatalogItem, SmartVolumeFilterOptions, SmartVolumeRequest, SmsLoginResult,
+    StudyPlanSummary, SubmitPracticeRequest, SujiCatalogItem, SujiCompletionStats, SujiOverview,
+    SujiQuestionSet, SujiSubmitRequest, SyncQueueSummary, TaskCalendarDay, TeacherVideoSignInfo,
+    TeacherVideoSignRequest, TodayTaskItem, UpdateReciteCardStatusRequest, WatchHistoryItem,
+    WrongRemovalRule,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -607,10 +606,7 @@ impl QingMeiService {
             .unwrap_or_else(|| paper.paper_id.clone());
         let cache_key = format!("{}:{}:smart", request.business_type.id(), id);
         if let Ok(json) = serde_json::to_string(&paper) {
-            let _ = self
-                .state
-                .db
-                .put_cached_json("question", &cache_key, &json);
+            let _ = self.state.db.put_cached_json("question", &cache_key, &json);
         }
 
         Ok(SmartVolumeCatalogItem {
@@ -643,10 +639,7 @@ impl QingMeiService {
             .unwrap_or(&paper.paper_id);
         let cache_key = format!("{}:{}:smart", request.business_type.id(), id);
         if let Ok(json) = serde_json::to_string(&paper) {
-            let _ = self
-                .state
-                .db
-                .put_cached_json("question", &cache_key, &json);
+            let _ = self.state.db.put_cached_json("question", &cache_key, &json);
         }
         Ok(paper)
     }
@@ -733,15 +726,9 @@ impl QingMeiService {
         {
             Ok(paper) => {
                 if let Ok(json) = serde_json::to_string(&paper) {
-                    let _ = self
-                        .state
-                        .db
-                        .put_cached_json("question", &cache_key, &json);
+                    let _ = self.state.db.put_cached_json("question", &cache_key, &json);
                     if is_smart {
-                        let _ = self
-                            .state
-                            .db
-                            .put_cached_json("question", &smart_key, &json);
+                        let _ = self.state.db.put_cached_json("question", &smart_key, &json);
                     }
                 }
                 Ok(paper)
@@ -753,7 +740,8 @@ impl QingMeiService {
                     }
                 }
                 if is_smart {
-                    if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &smart_key) {
+                    if let Ok(Some(cached)) = self.state.db.get_cached_json("question", &smart_key)
+                    {
                         if let Ok(paper) = serde_json::from_str::<ExercisePaper>(&cached) {
                             if !paper.questions.is_empty() {
                                 return Ok(paper);
@@ -835,7 +823,10 @@ impl QingMeiService {
         }
     }
 
-    pub async fn exercise_get_report(&self, record_id: &str) -> Result<PracticeReport, ApiErrorDto> {
+    pub async fn exercise_get_report(
+        &self,
+        record_id: &str,
+    ) -> Result<PracticeReport, ApiErrorDto> {
         self.state
             .client
             .exercise()
@@ -1095,11 +1086,10 @@ impl QingMeiService {
 
     pub async fn law_check_version(&self) -> Result<LawVersionInfo, ApiErrorDto> {
         let db = self.state.db.clone();
-        let (local_ver, local_laws, local_articles) = tokio::task::spawn_blocking(move || {
-            db.statute_summary().unwrap_or((None, 0, 0))
-        })
-        .await
-        .unwrap_or((None, 0, 0));
+        let (local_ver, local_laws, local_articles) =
+            tokio::task::spawn_blocking(move || db.statute_summary().unwrap_or((None, 0, 0)))
+                .await
+                .unwrap_or((None, 0, 0));
 
         match self.state.client.laws_recite().law_version().await {
             Ok(mut remote) => {
@@ -1154,9 +1144,9 @@ impl QingMeiService {
         let (inserted, distinct_laws) = tokio::task::spawn_blocking(move || {
             let inserted = db.replace_statutes(&version, &articles)?;
             let _ = db.cache_law_tree(&tree);
-            let (_, distinct_laws, _) = db
-                .statute_summary()
-                .unwrap_or((None, tree_len, inserted as u32));
+            let (_, distinct_laws, _) =
+                db.statute_summary()
+                    .unwrap_or((None, tree_len, inserted as u32));
             QingMeiResult::Ok((inserted, distinct_laws))
         })
         .await
@@ -1193,8 +1183,8 @@ impl QingMeiService {
             Ok(tree) if !tree.is_empty() => {
                 let db_cache = self.state.db.clone();
                 let tree_clone = tree.clone();
-                let _ = tokio::task::spawn_blocking(move || db_cache.cache_law_tree(&tree_clone))
-                    .await;
+                let _ =
+                    tokio::task::spawn_blocking(move || db_cache.cache_law_tree(&tree_clone)).await;
                 Ok(tree)
             }
             Ok(_) => {
@@ -1284,7 +1274,10 @@ impl QingMeiService {
         Ok(live)
     }
 
-    pub fn law_search_offline(&self, query: &LawSearchQuery) -> Result<Vec<LawSearchHit>, ApiErrorDto> {
+    pub fn law_search_offline(
+        &self,
+        query: &LawSearchQuery,
+    ) -> Result<Vec<LawSearchHit>, ApiErrorDto> {
         self.state.db.search_statutes(query).map_err(Into::into)
     }
 
@@ -1431,7 +1424,12 @@ impl QingMeiService {
         self.state
             .client
             .laws_recite()
-            .suji_mine_catalog(business_type, mine_type, question_type_id, parent_catalog_id)
+            .suji_mine_catalog(
+                business_type,
+                mine_type,
+                question_type_id,
+                parent_catalog_id,
+            )
             .await
             .map_err(Into::into)
     }
@@ -2403,7 +2401,11 @@ impl QingMeiService {
     // Unified JSON-RPC Dispatcher (all 125 methods)
     // =========================================================================
 
-    pub async fn dispatch_json(&self, method: &str, params_json: &str) -> Result<Value, ApiErrorDto> {
+    pub async fn dispatch_json(
+        &self,
+        method: &str,
+        params_json: &str,
+    ) -> Result<Value, ApiErrorDto> {
         let trimmed = params_json.trim();
         let params: Value = if trimmed.is_empty() || trimmed == "null" {
             json!({})
@@ -2842,7 +2844,8 @@ impl QingMeiService {
                     kind_id: Option<i32>,
                 }
                 let p: P = parse_params(method, params)?;
-                if p.business_type.is_some() || p.question_type_id.is_some() || p.kind_id.is_some() {
+                if p.business_type.is_some() || p.question_type_id.is_some() || p.kind_id.is_some()
+                {
                     let biz = p
                         .business_type
                         .unwrap_or_else(|| self.state.client.current_business_type());
@@ -2918,20 +2921,19 @@ impl QingMeiService {
                     page_size: u32,
                 }
                 let p: P = parse_params(method, params)?;
-                ok_json!(
-                    self.state
-                        .client
-                        .personal_bank()
-                        .practice_history_full(
-                            p.business_type,
-                            p.tab,
-                            p.question_type_id.as_deref(),
-                            p.page_num,
-                            p.page_size,
-                        )
-                        .await
-                        .map_err(ApiErrorDto::from)?
-                )
+                ok_json!(self
+                    .state
+                    .client
+                    .personal_bank()
+                    .practice_history_full(
+                        p.business_type,
+                        p.tab,
+                        p.question_type_id.as_deref(),
+                        p.page_num,
+                        p.page_size,
+                    )
+                    .await
+                    .map_err(ApiErrorDto::from)?)
             }
             "pb_teacher_video_sign" => {
                 #[derive(Deserialize)]
@@ -3002,14 +3004,13 @@ impl QingMeiService {
                 }
                 let p: P = parse_params(method, params)?;
                 if let Some(biz) = p.business_type {
-                    ok_json!(
-                        self.state
-                            .client
-                            .laws_recite()
-                            .recite_subjects_for(biz)
-                            .await
-                            .map_err(ApiErrorDto::from)?
-                    )
+                    ok_json!(self
+                        .state
+                        .client
+                        .laws_recite()
+                        .recite_subjects_for(biz)
+                        .await
+                        .map_err(ApiErrorDto::from)?)
                 } else {
                     ok_json!(self.law_recite_subjects().await?)
                 }
@@ -3033,12 +3034,8 @@ impl QingMeiService {
                     business_type: Option<BusinessType>,
                 }
                 let p: P = parse_params(method, params)?;
-                self.law_mark_recite_card_full(
-                    &p.request,
-                    p.answer_id.as_deref(),
-                    p.business_type,
-                )
-                .await?;
+                self.law_mark_recite_card_full(&p.request, p.answer_id.as_deref(), p.business_type)
+                    .await?;
                 Ok(Value::Null)
             }
             "suji_overview" => {
@@ -3058,12 +3055,8 @@ impl QingMeiService {
                 }
                 let p: P = parse_params(method, params)?;
                 ok_json!(
-                    self.suji_children(
-                        p.business_type,
-                        &p.parent_catalog_id,
-                        &p.question_type_id
-                    )
-                    .await?
+                    self.suji_children(p.business_type, &p.parent_catalog_id, &p.question_type_id)
+                        .await?
                 )
             }
             "suji_question_list" => {
@@ -3103,12 +3096,8 @@ impl QingMeiService {
                     question_type_id: String,
                 }
                 let p: P = parse_params(method, params)?;
-                self.suji_restart_catalog(
-                    p.business_type,
-                    &p.catalog_id,
-                    &p.question_type_id,
-                )
-                .await?;
+                self.suji_restart_catalog(p.business_type, &p.catalog_id, &p.question_type_id)
+                    .await?;
                 Ok(Value::Null)
             }
             "suji_mine_catalog" => {
@@ -3535,23 +3524,22 @@ impl QingMeiService {
                     let biz = p
                         .business_type
                         .unwrap_or_else(|| self.state.client.current_business_type());
-                    ok_json!(
-                        self.state
-                            .client
-                            .study_center()
-                            .qa_list_full(
-                                biz,
-                                p.tab,
-                                p.subject_id.as_deref(),
-                                p.product_id.as_deref(),
-                                p.sku_id.as_deref(),
-                                p.keyword.as_deref(),
-                                p.page_num,
-                                p.page_size,
-                            )
-                            .await
-                            .map_err(ApiErrorDto::from)?
-                    )
+                    ok_json!(self
+                        .state
+                        .client
+                        .study_center()
+                        .qa_list_full(
+                            biz,
+                            p.tab,
+                            p.subject_id.as_deref(),
+                            p.product_id.as_deref(),
+                            p.sku_id.as_deref(),
+                            p.keyword.as_deref(),
+                            p.page_num,
+                            p.page_size,
+                        )
+                        .await
+                        .map_err(ApiErrorDto::from)?)
                 } else {
                     ok_json!(
                         self.study_qa_list(p.tab, p.subject_id.as_deref(), p.page_num, p.page_size)
@@ -3593,20 +3581,19 @@ impl QingMeiService {
                     || p.lesson_id.is_some()
                     || !p.icon_list.is_empty()
                 {
-                    ok_json!(
-                        self.state
-                            .client
-                            .study_center()
-                            .qa_ask_full(
-                                &p.request,
-                                p.product_id.as_deref(),
-                                p.sku_id.as_deref(),
-                                p.lesson_id.as_deref(),
-                                &p.icon_list,
-                            )
-                            .await
-                            .map_err(ApiErrorDto::from)?
-                    )
+                    ok_json!(self
+                        .state
+                        .client
+                        .study_center()
+                        .qa_ask_full(
+                            &p.request,
+                            p.product_id.as_deref(),
+                            p.sku_id.as_deref(),
+                            p.lesson_id.as_deref(),
+                            &p.icon_list,
+                        )
+                        .await
+                        .map_err(ApiErrorDto::from)?)
                 } else {
                     ok_json!(self.study_qa_ask(&p.request).await?)
                 }
@@ -3756,18 +3743,17 @@ impl QingMeiService {
                 }
                 let p: P = parse_params(method, params)?;
                 if p.explicit_type_id.is_some() || p.keyword.is_some() {
-                    ok_json!(
-                        self.state
-                            .client
-                            .quiz_news()
-                            .quizzes_full(
-                                &p.params,
-                                p.explicit_type_id.as_deref(),
-                                p.keyword.as_deref()
-                            )
-                            .await
-                            .map_err(ApiErrorDto::from)?
-                    )
+                    ok_json!(self
+                        .state
+                        .client
+                        .quiz_news()
+                        .quizzes_full(
+                            &p.params,
+                            p.explicit_type_id.as_deref(),
+                            p.keyword.as_deref()
+                        )
+                        .await
+                        .map_err(ApiErrorDto::from)?)
                 } else {
                     ok_json!(self.quiz_list(&p.params).await?)
                 }
@@ -3900,13 +3886,8 @@ impl QingMeiService {
                 let p: P = parse_params(method, params)?;
                 if let Some(biz) = p.business_type {
                     ok_json!(
-                        self.exp_list_for(
-                            biz,
-                            p.category_id.as_deref(),
-                            p.page_num,
-                            p.page_size
-                        )
-                        .await?
+                        self.exp_list_for(biz, p.category_id.as_deref(), p.page_num, p.page_size)
+                            .await?
                     )
                 } else {
                     ok_json!(
@@ -4353,11 +4334,9 @@ mod tests {
         .expect("course_list_notes with spec_id");
         assert_eq!(p8.spec_id.as_deref(), Some("s-1"));
 
-        let p9: StudyTaskCalendarParams = parse_params(
-            "study_task_calendar",
-            json!({ "year_month": "2026-05" }),
-        )
-        .expect("study_task_calendar default calendar_type");
+        let p9: StudyTaskCalendarParams =
+            parse_params("study_task_calendar", json!({ "year_month": "2026-05" }))
+                .expect("study_task_calendar default calendar_type");
         assert_eq!(p9.calendar_type, 2);
     }
 

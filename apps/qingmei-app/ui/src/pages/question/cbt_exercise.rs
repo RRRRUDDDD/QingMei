@@ -360,8 +360,8 @@ pub fn CbtExercisePage() -> impl IntoView {
                         let queued = summary.pending_count > 0 || summary.failed_count > 0;
                         let _ = ctx.sync_summary.try_set(summary);
                         if queued {
-                            let _ = save_status
-                                .try_set("离线草稿已暂存（联网自动同步）".to_string());
+                            let _ =
+                                save_status.try_set("离线草稿已暂存（联网自动同步）".to_string());
                         } else {
                             let _ = save_status.try_set("已实时云端保存".to_string());
                         }

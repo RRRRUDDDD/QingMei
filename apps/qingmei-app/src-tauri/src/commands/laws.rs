@@ -36,10 +36,7 @@ pub async fn law_recite_cards(
     state: State<'_, AppState>,
     subject_id: Option<String>,
 ) -> Result<Vec<ReciteCardItem>, ApiErrorDto> {
-    state
-        .service
-        .law_recite_cards(subject_id.as_deref())
-        .await
+    state.service.law_recite_cards(subject_id.as_deref()).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

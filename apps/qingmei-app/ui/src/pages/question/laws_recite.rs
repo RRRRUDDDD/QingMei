@@ -168,74 +168,73 @@ pub fn LawsRecitePage() -> impl IntoView {
         }
     });
 
-    let mark_card = move |status: Option<ReciteGraspStatus>,
-                          important: Option<bool>,
-                          advance_if_kept: bool| {
-        let Some(card) = current_card.get_untracked() else {
-            return;
-        };
-        let cid = card.id.clone();
-        let prev_status = card.grasp_status;
-        let prev_important = card.is_important;
-        let active_filter = card_filter.get_untracked();
-        let new_status = status.unwrap_or(prev_status);
-        let new_important = important.unwrap_or(prev_important);
+    let mark_card =
+        move |status: Option<ReciteGraspStatus>, important: Option<bool>, advance_if_kept: bool| {
+            let Some(card) = current_card.get_untracked() else {
+                return;
+            };
+            let cid = card.id.clone();
+            let prev_status = card.grasp_status;
+            let prev_important = card.is_important;
+            let active_filter = card_filter.get_untracked();
+            let new_status = status.unwrap_or(prev_status);
+            let new_important = important.unwrap_or(prev_important);
 
-        let stays_in_filter = match active_filter {
-            CardFilter::All => true,
-            CardFilter::UnlearnedOrNotGrasped => new_status != ReciteGraspStatus::Grasped,
-            CardFilter::Grasped => new_status == ReciteGraspStatus::Grasped,
-            CardFilter::Important => new_important,
-        };
+            let stays_in_filter = match active_filter {
+                CardFilter::All => true,
+                CardFilter::UnlearnedOrNotGrasped => new_status != ReciteGraspStatus::Grasped,
+                CardFilter::Grasped => new_status == ReciteGraspStatus::Grasped,
+                CardFilter::Important => new_important,
+            };
 
-        all_cards.update(|list| {
-            if let Some(item) = list.iter_mut().find(|c| c.id == cid) {
-                item.grasp_status = new_status;
-                item.is_important = new_important;
-            }
-        });
-
-        let new_len = filtered_cards.get_untracked().len();
-        if advance_if_kept {
-            if stays_in_filter {
-                card_index.update(|i| {
-                    if *i + 1 < new_len {
-                        *i += 1;
-                    }
-                });
-            } else {
-                card_index.update(|i| *i = (*i).min(new_len.saturating_sub(1)));
-            }
-            flipped.set(false);
-        } else if !stays_in_filter {
-            card_index.update(|i| *i = (*i).min(new_len.saturating_sub(1)));
-        }
-
-        let req = UpdateReciteCardStatusRequest {
-            card_id: cid.clone(),
-            grasp_status: status,
-            is_important: important,
-        };
-        spawn_local(async move {
-            match ipc::law_mark_recite_card(req).await {
-                Ok(()) => {
-                    if let Ok(st) = ipc::law_recite_stats().await {
-                        let _ = recite_stats.try_set(st);
-                    }
+            all_cards.update(|list| {
+                if let Some(item) = list.iter_mut().find(|c| c.id == cid) {
+                    item.grasp_status = new_status;
+                    item.is_important = new_important;
                 }
-                Err(err) => {
-                    // Roll back optimistic state on IPC failure
-                    let _ = all_cards.try_update(|list| {
-                        if let Some(item) = list.iter_mut().find(|c| c.id == cid) {
-                            item.grasp_status = prev_status;
-                            item.is_important = prev_important;
+            });
+
+            let new_len = filtered_cards.get_untracked().len();
+            if advance_if_kept {
+                if stays_in_filter {
+                    card_index.update(|i| {
+                        if *i + 1 < new_len {
+                            *i += 1;
                         }
                     });
-                    ctx.notify(format!("标记卡片失败：{}", err.message));
+                } else {
+                    card_index.update(|i| *i = (*i).min(new_len.saturating_sub(1)));
                 }
+                flipped.set(false);
+            } else if !stays_in_filter {
+                card_index.update(|i| *i = (*i).min(new_len.saturating_sub(1)));
             }
-        });
-    };
+
+            let req = UpdateReciteCardStatusRequest {
+                card_id: cid.clone(),
+                grasp_status: status,
+                is_important: important,
+            };
+            spawn_local(async move {
+                match ipc::law_mark_recite_card(req).await {
+                    Ok(()) => {
+                        if let Ok(st) = ipc::law_recite_stats().await {
+                            let _ = recite_stats.try_set(st);
+                        }
+                    }
+                    Err(err) => {
+                        // Roll back optimistic state on IPC failure
+                        let _ = all_cards.try_update(|list| {
+                            if let Some(item) = list.iter_mut().find(|c| c.id == cid) {
+                                item.grasp_status = prev_status;
+                                item.is_important = prev_important;
+                            }
+                        });
+                        ctx.notify(format!("标记卡片失败：{}", err.message));
+                    }
+                }
+            });
+        };
 
     let on_recite_keydown = move |ev: leptos::ev::KeyboardEvent| {
         if active_tab.get_untracked() != LawsTab::ReciteCards {
@@ -244,7 +243,10 @@ pub fn LawsRecitePage() -> impl IntoView {
         if let Some(target) = ev.target() {
             if let Ok(el) = wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target) {
                 let tag = el.tag_name().to_ascii_uppercase();
-                if matches!(tag.as_str(), "INPUT" | "TEXTAREA" | "SELECT" | "BUTTON" | "A") {
+                if matches!(
+                    tag.as_str(),
+                    "INPUT" | "TEXTAREA" | "SELECT" | "BUTTON" | "A"
+                ) {
                     return;
                 }
             }

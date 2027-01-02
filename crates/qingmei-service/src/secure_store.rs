@@ -176,7 +176,9 @@ pub fn atomic_write_restricted(dest: &Path, data: &[u8]) -> QingMeiResult<()> {
         }
     }
 
-    let base_name = dest.file_name().unwrap_or_else(|| OsStr::new("session.enc"));
+    let base_name = dest
+        .file_name()
+        .unwrap_or_else(|| OsStr::new("session.enc"));
     let pid = std::process::id();
 
     let (tmp_path, mut file) = loop {
@@ -247,8 +249,7 @@ mod dpapi {
             if !self.ptr.is_null() {
                 if self.zeroize_len > 0 {
                     // SAFETY: `self.ptr` was allocated by DPAPI with at least `self.zeroize_len` bytes.
-                    let buf =
-                        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.zeroize_len) };
+                    let buf = unsafe { std::slice::from_raw_parts_mut(self.ptr, self.zeroize_len) };
                     zeroize_bytes(buf);
                 }
                 // SAFETY: `self.ptr` was allocated by `CryptProtectData` / `CryptUnprotectData`
@@ -450,7 +451,9 @@ pub(crate) mod aes_store {
         let key_path = storage_dir.join(KEY_FILENAME);
         let key_bytes = ZeroizeVec(fs::read(&key_path)?);
         if key_bytes.as_slice().len() != KEY_LEN {
-            return Err(QingMeiError::Storage("invalid session encryption key".into()));
+            return Err(QingMeiError::Storage(
+                "invalid session encryption key".into(),
+            ));
         }
 
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key_bytes.as_slice()));

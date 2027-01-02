@@ -2,8 +2,6 @@
 //!
 //! Every argument struct uses `snake_case` field names matching `#[tauri::command(rename_all = "snake_case")]`.
 
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 use qingmei_shared::{
     AfterClassExerciseItem, AiSubjectiveScoreRequest, AiSubjectiveScoreResult, AiVideoSummary,
     ApiErrorDto, AuthSessionInfo, BusinessType, CacheStats, CatalogMode, CatalogNode,
@@ -25,6 +23,8 @@ use qingmei_shared::{
     TeacherVideoSignInfo, TeacherVideoSignRequest, TodayTaskItem, UpdateReciteCardStatusRequest,
     WatchHistoryItem, WrongRemovalRule,
 };
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 #[cfg(target_arch = "wasm32")]
 mod bridge {

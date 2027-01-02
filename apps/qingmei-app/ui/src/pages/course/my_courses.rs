@@ -106,9 +106,7 @@ pub fn MyCoursesPage() -> impl IntoView {
         });
     });
 
-    let teacher_options = Memo::new(move |_| {
-        known_teachers.get().into_iter().collect::<Vec<_>>()
-    });
+    let teacher_options = Memo::new(move |_| known_teachers.get().into_iter().collect::<Vec<_>>());
 
     let has_more = Signal::derive(move || page_data.get().has_more);
     let total = Signal::derive(move || page_data.get().total);

@@ -218,7 +218,11 @@ mod tests {
         assert_eq!(after.cached_ware_count, 0);
         assert!(!state.wares_dir().exists());
         assert_eq!(
-            state.sync_engine().summary().expect("summary").pending_count,
+            state
+                .sync_engine()
+                .summary()
+                .expect("summary")
+                .pending_count,
             1
         );
         assert_eq!(

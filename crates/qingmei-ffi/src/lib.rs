@@ -319,10 +319,7 @@ mod tests {
     fn take_and_free(ptr: *mut c_char) -> String {
         assert!(!ptr.is_null());
         unsafe {
-            let s = CStr::from_ptr(ptr)
-                .to_str()
-                .expect("utf8")
-                .to_owned();
+            let s = CStr::from_ptr(ptr).to_str().expect("utf8").to_owned();
             qingmei_ffi_free_string(ptr);
             s
         }
@@ -367,8 +364,7 @@ mod tests {
         prefs.ui_theme_mode = UiThemeMode::Light;
         prefs.sidebar_collapsed = true;
         let method_save = CString::new("prefs_save").unwrap();
-        let save_params =
-            CString::new(serde_json::json!({ "prefs": prefs }).to_string()).unwrap();
+        let save_params = CString::new(serde_json::json!({ "prefs": prefs }).to_string()).unwrap();
         let save_raw = unsafe {
             take_and_free(qingmei_ffi_invoke(
                 method_save.as_ptr(),

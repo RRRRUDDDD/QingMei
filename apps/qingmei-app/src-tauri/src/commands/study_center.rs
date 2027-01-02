@@ -55,10 +55,7 @@ pub async fn study_watch_history(
     page_num: u32,
     page_size: u32,
 ) -> Result<PageResult<WatchHistoryItem>, ApiErrorDto> {
-    state
-        .service
-        .study_watch_history(page_num, page_size)
-        .await
+    state.service.study_watch_history(page_num, page_size).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

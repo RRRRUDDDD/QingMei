@@ -68,10 +68,7 @@ pub fn LoginPage() -> impl IntoView {
             return;
         }
         let expected_qr_epoch = qr_epoch.try_get_untracked().unwrap_or(0);
-        let my_poll_epoch = poll_epoch
-            .try_get_untracked()
-            .unwrap_or(0)
-            .wrapping_add(1);
+        let my_poll_epoch = poll_epoch.try_get_untracked().unwrap_or(0).wrapping_add(1);
         let _ = poll_epoch.try_set(my_poll_epoch);
         let nav = nav_poll.clone();
 
@@ -103,25 +100,20 @@ pub fn LoginPage() -> impl IntoView {
                                     .as_deref()
                                     .map(|c| format!(" (状态码 {c})"))
                                     .unwrap_or_default();
-                                let _ = qr_status
-                                    .try_set(format!("等待众合 App 扫码{code_hint}"));
+                                let _ = qr_status.try_set(format!("等待众合 App 扫码{code_hint}"));
                             }
                             QrLoginPollStatus::Scanned => {
-                                let _ = qr_status.try_set(
-                                    "已扫码，请在众合 App 中点击确认登录".to_string(),
-                                );
+                                let _ = qr_status
+                                    .try_set("已扫码，请在众合 App 中点击确认登录".to_string());
                             }
                             QrLoginPollStatus::Confirmed => {
-                                let _ = qr_status
-                                    .try_set("登录成功，正在进入工作台...".to_string());
+                                let _ =
+                                    qr_status.try_set("登录成功，正在进入工作台...".to_string());
                                 if let Some(session) = res.session {
-                                    let _ = ctx
-                                        .business_type
-                                        .try_set(session.business_type);
+                                    let _ = ctx.business_type.try_set(session.business_type);
                                     let _ = ctx.auth.try_set(Some(session));
                                 } else if let Ok(status) = ipc::auth_status().await {
-                                    let _ =
-                                        ctx.business_type.try_set(status.business_type);
+                                    let _ = ctx.business_type.try_set(status.business_type);
                                     let _ = ctx.auth.try_set(Some(status));
                                 }
                                 ctx.notify("众合 App 扫码登录成功");
@@ -131,15 +123,13 @@ pub fn LoginPage() -> impl IntoView {
                             QrLoginPollStatus::Expired => {
                                 let _ = qr_expired.try_set(true);
                                 let _ = qr_countdown.try_set(0);
-                                let _ = qr_status
-                                    .try_set("二维码已过期，请刷新重试".to_string());
+                                let _ = qr_status.try_set("二维码已过期，请刷新重试".to_string());
                                 break;
                             }
                             QrLoginPollStatus::Cancelled => {
                                 let _ = qr_expired.try_set(true);
-                                let _ = qr_status.try_set(
-                                    "您已在手机端取消登录，请刷新重试".to_string(),
-                                );
+                                let _ = qr_status
+                                    .try_set("您已在手机端取消登录，请刷新重试".to_string());
                                 break;
                             }
                         }
@@ -150,8 +140,7 @@ pub fn LoginPage() -> impl IntoView {
                         {
                             break;
                         }
-                        let _ = qr_status
-                            .try_set(format!("轮询状态暂不可用：{}", err.message));
+                        let _ = qr_status.try_set(format!("轮询状态暂不可用：{}", err.message));
                     }
                 }
             }

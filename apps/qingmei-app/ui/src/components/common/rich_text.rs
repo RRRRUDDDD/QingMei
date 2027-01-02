@@ -584,9 +584,7 @@ pub fn sanitize_html(raw: &str) -> String {
 
         // Currently inside a dropped dangerous block (e.g. `<script>`, `<svg>`)
         if let Some((ref skip_name, ref mut depth)) = skip_tag {
-            if &tag_name == skip_name
-                && (!self_closing || ignores_self_close_in_html(&tag_name))
-            {
+            if &tag_name == skip_name && (!self_closing || ignores_self_close_in_html(&tag_name)) {
                 *depth += 1;
             }
             continue;
@@ -674,7 +672,9 @@ pub fn sanitize_html(raw: &str) -> String {
                         out.push('"');
                     }
                 }
-                ("th" | "td", "colspan" | "rowspan") | ("col" | "colgroup", "span") | ("ol", "start") => {
+                ("th" | "td", "colspan" | "rowspan")
+                | ("col" | "colgroup", "span")
+                | ("ol", "start") => {
                     let v = decoded_val.trim();
                     if is_ascii_digits(v) {
                         out.push(' ');
@@ -982,7 +982,9 @@ mod tests {
     #[test]
     fn strips_dangerous_tags_and_contents() {
         assert_eq!(
-            sanitize_html("<p>Hello</p><script>window.__TAURI__.core.invoke('x')</script><p>World</p>"),
+            sanitize_html(
+                "<p>Hello</p><script>window.__TAURI__.core.invoke('x')</script><p>World</p>"
+            ),
             "<p>Hello</p><p>World</p>"
         );
         assert_eq!(
@@ -990,7 +992,9 @@ mod tests {
             "<div>Ok</div>"
         );
         assert_eq!(
-            sanitize_html("<iframe src=\"https://evil.example\">fallback</iframe><span>Safe</span>"),
+            sanitize_html(
+                "<iframe src=\"https://evil.example\">fallback</iframe><span>Safe</span>"
+            ),
             "<span>Safe</span>"
         );
         assert_eq!(

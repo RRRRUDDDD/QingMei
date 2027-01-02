@@ -104,8 +104,8 @@ pub fn HomePage() -> impl IntoView {
                 }
                 Err(err) => {
                     if err.session_expired {
-                        let _ = load_error
-                            .try_set(Some("登录会话已过期，请重新登录。".to_string()));
+                        let _ =
+                            load_error.try_set(Some("登录会话已过期，请重新登录。".to_string()));
                     }
                 }
             }

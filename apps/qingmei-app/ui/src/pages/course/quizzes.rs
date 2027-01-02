@@ -134,8 +134,10 @@ pub fn QuizzesPage() -> impl IntoView {
                 Ok(page_res) => {
                     let _ = known_subjects.try_update(|set| {
                         for item in &page_res.records {
-                            if let Some(s) =
-                                item.subject_name.as_deref().filter(|v| !v.trim().is_empty())
+                            if let Some(s) = item
+                                .subject_name
+                                .as_deref()
+                                .filter(|v| !v.trim().is_empty())
                             {
                                 set.insert(s.to_string());
                             }
@@ -151,9 +153,7 @@ pub fn QuizzesPage() -> impl IntoView {
         });
     });
 
-    let subject_options = Memo::new(move |_| {
-        known_subjects.get().into_iter().collect::<Vec<_>>()
-    });
+    let subject_options = Memo::new(move |_| known_subjects.get().into_iter().collect::<Vec<_>>());
 
     let has_exportable = Memo::new(move |_| {
         category.get() == QuizCategory::DailyCheckin

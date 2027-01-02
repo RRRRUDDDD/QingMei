@@ -216,7 +216,9 @@ mod tests {
         assert_eq!(loaded_prefs.cbt_theme, CbtTheme::Theme3);
         assert_eq!(loaded_prefs.default_business_type, BusinessType::Fashuo);
         assert_eq!(
-            new_db.get_cached_json("question", "k1").expect("read cached"),
+            new_db
+                .get_cached_json("question", "k1")
+                .expect("read cached"),
             Some(r#"{"wal":true}"#.to_owned())
         );
 

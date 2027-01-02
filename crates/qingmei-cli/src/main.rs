@@ -320,7 +320,9 @@ async fn run_login(args: LoginArgs, store: Arc<SecureSessionStore>) -> Result<()
                         }
                         QrLoginPollStatus::Scanned => {
                             if !scanned_notified {
-                                println!("QR code scanned! Please confirm sign-in on your phone...");
+                                println!(
+                                    "QR code scanned! Please confirm sign-in on your phone..."
+                                );
                                 scanned_notified = true;
                             }
                             tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -467,9 +469,7 @@ async fn run_smoke(args: SmokeArgs, store: Arc<SecureSessionStore>) -> Result<()
                 );
             }
             None => {
-                println!(
-                    "[SKIP] No local session stored; skipped authenticated read-only probes."
-                );
+                println!("[SKIP] No local session stored; skipped authenticated read-only probes.");
             }
         }
     }
@@ -486,9 +486,7 @@ mod tests {
     fn sms_flags_require_sms_mode() {
         assert!(Cli::try_parse_from(["qingmei-cli", "login", "--phone", "13800138000"]).is_err());
         assert!(Cli::try_parse_from(["qingmei-cli", "login", "--code", "1234"]).is_err());
-        assert!(
-            Cli::try_parse_from(["qingmei-cli", "login", "--captcha-param", "abc"]).is_err()
-        );
+        assert!(Cli::try_parse_from(["qingmei-cli", "login", "--captcha-param", "abc"]).is_err());
         assert!(Cli::try_parse_from([
             "qingmei-cli",
             "login",
